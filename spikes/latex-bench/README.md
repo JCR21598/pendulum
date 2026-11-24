@@ -9,6 +9,7 @@ Requirements: TeX Live 2026 with `latexmk`, `biber` and `synctex`, Tectonic 0.17
 ```sh
 ./run_matrix.sh /path/to/empty/workdir   # full sequential matrix (about 2 h on an M3 Pro)
 ./verify_matrix.sh /path/to/empty/workdir2  # every combination, 3 runs each, all checks on every run
+./run_original.sh /path/to/empty/workdir3   # the exact earlier fixture (fixtures/original-small)
 python3 summarize.py /path/to/workdir/results.jsonl
 ```
 
