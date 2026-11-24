@@ -5,3 +5,4 @@ target/
 .claude/worktrees/
 .codex/worktrees/
 __pycache__/
+spikes/shell-probe/src-tauri/gen/
