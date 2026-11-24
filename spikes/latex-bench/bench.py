@@ -36,15 +36,16 @@ from pathlib import Path
 
 import psutil
 
+# Imported projects are untrusted: latexmk -norc skips (Perl) rc files, shell_escape=f (env, kpathsea)
+# disables \write18, and Tectonic runs with --untrusted.
 TOOLCHAINS = {
-    # name: (argv builder, uses tectonic cache)
-    "tl-pdflatex": lambda main: ["latexmk", "-pdf", "-synctex=1", "-interaction=nonstopmode",
+    "tl-pdflatex": lambda main: ["latexmk", "-norc", "-pdf", "-synctex=1", "-interaction=nonstopmode",
                                  "-halt-on-error", "-file-line-error", "-outdir=build", main],
-    "tl-xelatex": lambda main: ["latexmk", "-xelatex", "-synctex=1", "-interaction=nonstopmode",
+    "tl-xelatex": lambda main: ["latexmk", "-norc", "-xelatex", "-synctex=1", "-interaction=nonstopmode",
                                 "-halt-on-error", "-file-line-error", "-outdir=build", main],
-    "tl-lualatex": lambda main: ["latexmk", "-lualatex", "-synctex=1", "-interaction=nonstopmode",
+    "tl-lualatex": lambda main: ["latexmk", "-norc", "-lualatex", "-synctex=1", "-interaction=nonstopmode",
                                  "-halt-on-error", "-file-line-error", "-outdir=build", main],
-    "tectonic": lambda main: ["tectonic", "-X", "compile", "--synctex", "--keep-logs",
+    "tectonic": lambda main: ["tectonic", "-X", "compile", "--untrusted", "--synctex", "--keep-logs",
                               "--keep-intermediates", "--outdir", "build", main],
     # Single engine pass with existing aux: what a "fast preview" loop would run.
     "tl-pdflatex-1pass": lambda main: ["pdflatex", "-synctex=1", "-interaction=nonstopmode",
@@ -67,26 +68,37 @@ class TreeSampler(threading.Thread):
         super().__init__(daemon=True)
         self.pid, self.interval = pid, interval
         self.peak = 0
+        self.peak_single = 0
         self.peak_procs = 0
+        self.samples = 0
+        self.errors = 0
         self.stop = threading.Event()
 
     def run(self):
         try:
             root = psutil.Process(self.pid)
         except psutil.Error:
+            self.errors += 1
             return
         while not self.stop.is_set():
             total, n = 0, 0
             try:
                 procs = [root] + root.children(recursive=True)
             except psutil.Error:
+                self.errors += 1
                 break
             for p in procs:
                 try:
-                    total += p.memory_info().rss
+                    r = p.memory_info().rss
+                    total += r
                     n += 1
-                except psutil.Error:
+                    self.peak_single = max(self.peak_single, r)
+                except psutil.NoSuchProcess:
                     pass
+                except psutil.Error:
+                    self.errors += 1
+            if n:
+                self.samples += 1
             if total > self.peak:
                 self.peak, self.peak_procs = total, n
             self.stop.wait(self.interval)
@@ -94,6 +106,7 @@ class TreeSampler(threading.Thread):
 
 def run_cmd(argv, cwd, env, timeout):
     before = resource.getrusage(resource.RUSAGE_CHILDREN)
+    env = dict(env, shell_escape="f")
     t0 = time.perf_counter()
     p = subprocess.Popen(argv, cwd=cwd, env=env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
                          start_new_session=True)
@@ -115,10 +128,13 @@ def run_cmd(argv, cwd, env, timeout):
         "wall_s": round(wall, 4),
         "cpu_user_s": round(after.ru_utime - before.ru_utime, 3),
         "cpu_sys_s": round(after.ru_stime - before.ru_stime, 3),
-        # macOS ru_maxrss is bytes; it is the max over all waited-for children so far.
-        "max_single_rss_mb": round(after.ru_maxrss / 2**20, 1),
-        "tree_peak_rss_mb": round(s.peak / 2**20, 1),
+        # Sampled every 10 ms (MiB): sum of RSS over the process tree (overcounts shared pages, can
+        # miss sub-10 ms peaks) and the largest single process seen. None if sampling failed.
+        "max_single_rss_mib": round(s.peak_single / 2**20, 1) if s.samples and not s.errors else None,
+        "tree_peak_rss_mib": round(s.peak / 2**20, 1) if s.samples and not s.errors else None,
         "tree_peak_procs": s.peak_procs,
+        "mem_samples": s.samples,
+        "mem_errors": s.errors,
         "tail": out.decode("utf-8", "replace")[-3000:],
     }
 
@@ -144,17 +160,33 @@ def checks(work: Path, main: str, manifest: dict, marker: str, deep: bool):
     logtext = log.read_text(errors="replace") if log.exists() else ""
     res["log_found"] = log.exists()
     res["log_bad"] = sorted({p.pattern for p in BAD_LOG if p.search(logtext)})
-    info = subprocess.run(["pdfinfo", str(pdf)], capture_output=True, text=True).stdout
-    m = re.search(r"Pages:\s+(\d+)", info)
-    res["pages"] = int(m.group(1)) if m else None
+    info = subprocess.run(["pdfinfo", str(pdf)], capture_output=True, text=True)
+    m = re.search(r"Pages:\s+(\d+)", info.stdout)
+    res["pages"] = int(m.group(1)) if m and info.returncode == 0 else None
+    lo, hi = manifest["pages"]
+    res["pages_ok"] = res["pages"] is not None and lo <= res["pages"] <= hi
     res["pdf_kb"] = round(pdf.stat().st_size / 1024, 1)
+    # positive citation check: numeric in-text citations [n] / [n, m] and a bibliography title present
+    res["citations_found"] = len(re.findall(r"\[\d+(?:[,\u2013\u2014-]\s?\d+)*\]", text))
+    flat = " ".join(text.split())
+    res["bib_title_found"] = any(t in flat for t in manifest["bib_probe"])
+    res["citations_ok"] = res["citations_found"] >= manifest["expect_citations"] and res["bib_title_found"]
+    ok_deep = True
     if deep:
-        fonts = subprocess.run(["pdffonts", str(pdf)], capture_output=True, text=True).stdout.splitlines()[2:]
+        # raster figures must be embedded as image XObjects (PDF figures are forms, pgfplots are vector)
+        im = subprocess.run(["pdfimages", "-list", str(pdf)], capture_output=True, text=True)
+        n_img = max(0, len(im.stdout.splitlines()) - 2) if im.returncode == 0 else None
+        res["images"] = n_img
+        res["images_ok"] = n_img is not None and n_img >= manifest["raster_figures"]
+        pf = subprocess.run(["pdffonts", str(pdf)], capture_output=True, text=True)
+        fonts = pf.stdout.splitlines()[2:] if pf.returncode == 0 else []
         rows = [l.split() for l in fonts if l.strip()]
         res["fonts"] = sorted({r[0].split("+")[-1] for r in rows})
         # pdffonts columns: name type... emb sub uni object ID; emb is 5th from the end
         res["fonts_not_embedded"] = [r[0] for r in rows if len(r) >= 5 and r[-5] != "yes"]
+        res["fonts_ok"] = bool(rows) and not res["fonts_not_embedded"]
         probe = manifest.get("synctex_probe")
+        res["synctex_ok"] = False
         if probe:
             sy = subprocess.run(["synctex", "view", "-i", f"{probe['line']}:1:{work / probe['file']}",
                                  "-o", str(pdf), "-d", str(work / "build")],
@@ -169,9 +201,24 @@ def checks(work: Path, main: str, manifest: dict, marker: str, deep: bool):
                                      "-d", str(work / "build")], capture_output=True, text=True, cwd=work)
                 im = re.search(r"Input:(.*)", ed.stdout)
                 lm = re.search(r"Line:(\d+)", ed.stdout)
-                res["synctex_reverse"] = (Path(im.group(1).strip()).name if im else None, int(lm.group(1)) if lm else None)
+                src = im.group(1).strip() if im else None
+                # canonical comparison: the reverse hit must resolve to the probed nested file and line
+                canon = None
+                if src:
+                    sp = Path(src)
+                    sp = sp if sp.is_absolute() else (work / "build" / sp)
+                    try:
+                        canon = os.path.relpath(sp.resolve(), work.resolve())
+                    except (OSError, ValueError):
+                        canon = src
+                res["synctex_reverse"] = (canon, int(lm.group(1)) if lm else None)
+                res["synctex_ok"] = (sy.returncode == 0 and ed.returncode == 0 and canon == probe["file"]
+                                     and res["synctex_reverse"][1] == probe["line"])
+        ok_deep = res["images_ok"] and res["fonts_ok"] and res["synctex_ok"]
+    res["deep"] = deep
     res["ok"] = bool(res["pdf"] and not missing and res["unresolved_qq"] == 0 and res["unresolved_cite"] == 0
-                     and not res["log_bad"] and (res["marker_ok"] in (None, True)))
+                     and not res["log_bad"] and res["log_found"] and res["pages_ok"] and res["citations_ok"]
+                     and (res["marker_ok"] in (None, True)) and ok_deep)
     return res
 
 
@@ -213,6 +260,7 @@ def main():
     ap.add_argument("--timeout", type=int, default=1800)
     ap.add_argument("--tectonic-cache", help="warm Tectonic cache dir for clean/incr")
     ap.add_argument("--label", default="")
+    ap.add_argument("--deep-all", action="store_true", help="run font/image/SyncTeX checks on every run")
     a = ap.parse_args()
 
     fx = Path(a.fixtures) / a.fixture
@@ -275,7 +323,7 @@ def main():
             # make sure mtime moves forward even on coarse clocks
             os.utime(ef, None)
         r = run_cmd(argv, work, env, a.timeout)
-        deep = i == 1 or a.mode == "cold"
+        deep = a.deep_all or i == 1 or a.mode == "cold"
         chk = checks(work, main_tex, manifest, marker, deep) if r["rc"] == 0 else {"ok": False}
         cache_mb = None
         if cold_dirs:
@@ -289,7 +337,7 @@ def main():
         results.write(json.dumps(rec) + "\n")
         results.flush()
         print(f"{a.toolchain:18} {a.fixture:7} {a.main:6} {a.mode:5} #{i:<2} rc={r['rc']} "
-              f"wall={r['wall_s']:.3f}s tree_peak={r['tree_peak_rss_mb']}MB ok={chk.get('ok')} "
+              f"wall={r['wall_s']:.3f}s tree_peak={r['tree_peak_rss_mib']}MiB ok={chk.get('ok')} "
               f"pages={chk.get('pages')} cache={cache_mb}", flush=True)
         if a.mode != "incr":
             shutil.rmtree(work, ignore_errors=True)

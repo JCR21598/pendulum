@@ -63,8 +63,12 @@ PREAMBLE = r"""% Shared engine-portable preamble
 """
 
 
+TITLES = {}  # key -> title of the most recently generated bibliography (manifest probes only)
+
+
 def bib_entries(rng, n):
     out = []
+    TITLES.clear()
     for i in range(n):
         key = f"ref{i:04d}"
         kind = ("article", "book", "inproceedings")[i % 3]
@@ -74,6 +78,7 @@ def bib_entries(rng, n):
             for _ in range(rng.randint(1, 3))
         )
         title = sentence(rng, rng.randint(4, 9)).rstrip(".")
+        TITLES[key] = title
         year = 1950 + (i * 7) % 75
         if kind == "article":
             extra = f"  journal = {{Journal of {rng.choice(WORDS).capitalize()} Studies}},\n  volume = {{{i % 40 + 1}}},\n  pages = {{{i}--{i + 12}}},\n"
@@ -176,8 +181,10 @@ def gen_small(root: Path):
         "edit_file": "sections/intro.tex",
         "expect_text": ["Pendulum small fixture", "Figure 1", "Small fixture figure"],
         "expect_citations": 1,
+        "bib_probe": [TITLES["ref0000"]],
+        "raster_figures": 1,
         "synctex_probe": {"file": "sections/intro.tex", "line": 2},
-        "pages": [1, 2],
+        "pages": [1, 1],
     }
 
 
@@ -186,6 +193,9 @@ def gen_doc(root: Path, kind: str, chapters: int, sections: int, paras: int, fig
     rng = random.Random(seed)
     write(root / "preamble.tex", PREAMBLE)
     write(root / "bib/refs.bib", bib_entries(rng, nbib))
+    titles = dict(TITLES)
+    cited = []
+    raster = 0
     inputs = []
     fig_count = tab_count = eq_count = 0
     edit_file = None
@@ -203,6 +213,7 @@ def gen_doc(root: Path, kind: str, chapters: int, sections: int, paras: int, fig
                 txt = paragraph(rng)
                 if rng.random() < cites_per_para:
                     keys = ",".join(f"ref{rng.randrange(nbib):04d}" for _ in range(rng.randint(1, 3)))
+                    cited.append(keys)
                     txt += f" See \\cite{{{keys}}}."
                 if labels and rng.random() < 0.3:
                     txt += f" As shown in \\cref{{{rng.choice(labels)}}}."
@@ -224,6 +235,7 @@ def gen_doc(root: Path, kind: str, chapters: int, sections: int, paras: int, fig
                     fname = f"ch{c:02d}/fig{fig_count:03d}." + ("png", "pdf", "jpg")[kind_fig]
                     fpath = root / "figures" / fname
                     (make_png, make_pdf_fig, make_jpg)[kind_fig](fpath, seed + fig_count)
+                    raster += kind_fig != 1  # PNG and JPG become image XObjects; PDF figures are forms
                     body = f"\\includegraphics[width=.7\\linewidth]{{{fname}}}"
                 lines.append(f"\\begin{{figure}}[htbp]\\centering\n{body}\n"
                              f"\\caption{{Figure caption number {fig_count}.}}\\label{{fig:{fig_count}}}\n\\end{{figure}}")
@@ -256,7 +268,11 @@ def gen_doc(root: Path, kind: str, chapters: int, sections: int, paras: int, fig
         "mains": ["main-bibtex.tex", "main-biber.tex"],
         "edit_file": edit_file,
         "expect_text": [title, "EDITMARKER0", f"Figure caption number {fig_count}", f"Table caption {tab_count}"],
-        "expect_citations": 1,
+        # lower bound on bracketed numeric citations visible in the text (in-text + bibliography labels)
+        "expect_citations": len(cited) // 2,
+        "bib_probe": [titles[k.split(",")[0]] for k in cited[:8]],
+        "raster_figures": raster,
+        "pages": [29, 33] if kind == "paper" else [170, 185],
         "synctex_probe": sync_probe,
         "counts": {"figures": fig_count, "tables": tab_count, "equations": eq_count, "bib_entries": nbib},
     }
