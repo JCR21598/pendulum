@@ -60,11 +60,21 @@ def parse(path):
     return pkgs
 
 
+def archs(pkgs):
+    return {a for p in pkgs.values() for a in p["bin"]}
+
+
 def closure(pkgs, roots, arch):
+    """Dependency closure for one target platform. Like TeX Live, explicit platform-specific
+    dependencies (e.g. 'wintools.windows') are only followed for that platform."""
+    known = archs(pkgs)
     seen, stack = set(), list(roots)
     while stack:
         n = stack.pop()
         n = n.replace(".ARCH", f".{arch}")
+        suffix = n.rsplit(".", 1)[1] if "." in n else None
+        if suffix in known and suffix != arch:
+            continue
         if n in seen or n not in pkgs:
             continue
         seen.add(n)
@@ -119,12 +129,18 @@ def main():
             elif not rel.endswith((".fmt", ".map", ".cnf")):
                 unknown.add(rel)
     base = closure(pkgs, ["scheme-infraonly"], a.arch)
-    engines = closure(pkgs, sorted(used) + ["latexmk", "biber", "bibtex", "pdftex", "xetex", "luatex", "latex-bin",
-                                            "kpathsea", "texlive-scripts", "l3backend"], a.arch)
+    runtime = ["latexmk", "biber", "bibtex", "synctex", "pdftex", "xetex", "luatex", "latex-bin",
+               "kpathsea", "texlive-scripts", "l3backend", "tlmgrbasics" if "tlmgrbasics" in pkgs else "texlive.infra"]
+    engines = closure(pkgs, sorted(used) + runtime, a.arch)
     names = base | engines
     i, d = sizes(pkgs, names, a.arch, a.docs)
-    print(f"fixture-needed packages (direct)={len(used)} with deps+engines={len(names)} "
-          f"installed={i/2**20:.0f} MiB download={d/2**20:.0f} MiB unknown_files={len(unknown)}")
+    print(f"fixture closure (scheme-infraonly + used packages + runtime tools incl. synctex): "
+          f"pkgs={len(names)} installed={i/2**20:.0f} MiB download={d/2**20:.0f} MiB "
+          f"(direct used={len(used)}, unmapped files={len(unknown)})")
+    prof = closure(pkgs, ["scheme-basic"], a.arch) | names
+    i2, d2 = sizes(pkgs, prof, a.arch, a.docs)
+    print(f"proposed profile (scheme-basic + fixture closure): pkgs={len(prof)} "
+          f"installed={i2/2**20:.0f} MiB download={d2/2**20:.0f} MiB")
     print("direct:", " ".join(sorted(used)))
     if unknown:
         print("unmapped sample:", sorted(unknown)[:10], file=sys.stderr)
