@@ -81,6 +81,9 @@ def main():
     size = sum(f.stat().st_size for f in app.rglob("*") if f.is_file() and not f.is_symlink())
     with open(a.out, "a") as out:
         for i in range(1, a.runs + 1):
+            stale = [q.pid for q in psutil.process_iter(["exe"]) if q.info["exe"] == str(exe.resolve())]
+            if stale:
+                sys.exit(f"stale instances of {app.name} running: {stale}; quit them first")
             base = webkit_pids()
             log = Path(a.out).with_suffix(f".run{i}.log")
             log.write_text("")
@@ -138,9 +141,15 @@ def main():
                 opener.wait(timeout=30)
             except subprocess.TimeoutExpired:
                 opener.kill()
+            # never leave the app running into the next trial (opener kill alone does not stop it)
+            if pid and psutil.pid_exists(pid):
+                psutil.Process(pid).kill()
             stop.set()
             th.join()
-            rec = {"app": app.name, "run": i, "app_bytes": size, "ready_s": events.get("ready", {}).get("wall_s"),
+            rec = {"app": app.name, "run": i, "pid": pid, "app_bytes": size,
+                   "ready_s": events.get("ready", {}).get("wall_s"),
+                   "ready_hidden": events.get("ready", {}).get("hidden"), "dpr": events.get("ready", {}).get("dpr"),
+                   "completed": "result" in events,
                    "ua": events.get("ready", {}).get("ua"), "memory": mem, "peak_rss": peak,
                    "results": events.get("result", {}).get("results"), "error": events.get("error")}
             out.write(json.dumps(rec) + "\n")
