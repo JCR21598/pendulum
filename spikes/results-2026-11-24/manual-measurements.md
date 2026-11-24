@@ -31,3 +31,17 @@ kpsewhich). latexmk -norc skips system/user/project rc files (which are Perl). T
 - The texmf-dist ls-R index is 104,719 B in that TinyTeX and 4,643,447 B in Homebrew TL.
 - One pdflatex pass on the original fixture with Homebrew binaries (8 runs each): full Homebrew tree 0.212-0.256 s; minimal tree (21 files copied from the .fls, ls-R 1,450 B) 0.182-0.213 s, about 40 ms (~16%) faster.
 - Tectonic reproduces the earlier record (0.236 / 0.227 s vs 0.221 / 0.223 s). The rest of the TeX Live gap (1.235 s vs 0.381 s clean) is attributed to unseparated environment differences: TinyTeX build vs Homebrew build, latexmk 4.88 vs 4.87, and possibly a different machine. Exact-run timing equivalence is not established.
+
+## Host-file read containment (after the T3 Code spike's reviewed findings)
+Benign probes, Homebrew TeX Live 2026, pdflatex:
+- Reads: `\input{<absolute path outside the project>}` and `\openin` of `../outside.txt` both read the file and put its
+  sentinel text in the PDF with openin_any=a AND with openin_any=p. TeX Live 2026's texmf.cnf documents that
+  "as of 2026, openin_any no longer has any effect" (kpse_in_name_ok always returns true). TeX settings cannot
+  restrict host-file reads.
+- Writes: the default openout_any=p blocked `\openout` to `../../escaped2.txt` ("I can't write on file"); with
+  openout_any=a the file escaped the project. Keep openout_any=p and never relax it for untrusted projects.
+- OS sandbox (macOS `sandbox-exec`, deprecated but functional on 26.6.2), with a profile that denies reads and writes under the parent
+  dir except the project (reads) and build dir (writes): the absolute `\input` failed ("not found"). The
+  original fixture built correctly under the same kind of profile in 1.224 s, versus 1.235 s unsandboxed.
+  A production allow-list profile and the Windows (AppContainer / restricted token) and Linux
+  (bubblewrap / Landlock) equivalents depend on a prototype.
