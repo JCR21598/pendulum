@@ -25,3 +25,9 @@ pre-creating the mirrored subdirectory fixes it. The fixtures use \input, so the
 ## Untrusted-build settings
 TeX Live default shell_escape = p (restricted); kpathsea honours shell_escape=f from the environment (verified with
 kpsewhich). latexmk -norc skips system/user/project rc files (which are Perl). Tectonic: --untrusted.
+
+## Earlier fixture vs earlier record (environment comparison)
+- The earlier scratch dir held the original fixture (tiny-paper/, identical to paper/). It was built with TeX Live 2026 via TinyTeX: 122 packages, 234 MB installed, 67,211,812 B tinytex.tar.xz. Tectonic cache 42 MB.
+- The texmf-dist ls-R index is 104,719 B in that TinyTeX and 4,643,447 B in Homebrew TL.
+- One pdflatex pass on the original fixture with Homebrew binaries (8 runs each): full Homebrew tree 0.212-0.256 s; minimal tree (21 files copied from the .fls, ls-R 1,450 B) 0.182-0.213 s, about 40 ms (~16%) faster.
+- Tectonic reproduces the earlier record (0.236 / 0.227 s vs 0.221 / 0.223 s). The rest of the TeX Live gap (1.235 s vs 0.381 s clean) is attributed to unseparated environment differences: TinyTeX build vs Homebrew build, latexmk 4.88 vs 4.87, and possibly a different machine. Exact-run timing equivalence is not established.
