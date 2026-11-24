@@ -1,0 +1,7 @@
+node_modules/
+dist/
+out/
+target/
+.claude/worktrees/
+.codex/worktrees/
+__pycache__/
