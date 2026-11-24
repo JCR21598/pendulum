@@ -1,0 +1,27 @@
+tlpdb packages=8312 ['release/2026'] arch=universal-darwin docs=no
+scheme-infraonly   pkgs=    8 installed=       7 MiB  download=       2 MiB
+scheme-minimal     pkgs=   62 installed=      77 MiB  download=      19 MiB
+scheme-basic       pkgs=  141 installed=     146 MiB  download=      33 MiB
+scheme-small       pkgs=  431 installed=     666 MiB  download=     226 MiB
+scheme-medium      pkgs= 1661 installed=    1301 MiB  download=     497 MiB
+scheme-full        pkgs= 5302 installed=    4915 MiB  download=    1785 MiB
+tlpdb packages=8312 ['release/2026'] arch=windows docs=no
+scheme-infraonly   pkgs=    8 installed=      15 MiB  download=       5 MiB
+scheme-minimal     pkgs=   61 installed=      64 MiB  download=      19 MiB
+scheme-basic       pkgs=  140 installed=     133 MiB  download=      33 MiB
+scheme-small       pkgs=  430 installed=     582 MiB  download=     174 MiB
+scheme-medium      pkgs= 1647 installed=    1176 MiB  download=     437 MiB
+scheme-full        pkgs= 5283 installed=    4714 MiB  download=    1664 MiB
+tlpdb packages=8312 ['release/2026'] arch=x86_64-linux docs=no
+scheme-infraonly   pkgs=    8 installed=       6 MiB  download=       1 MiB
+scheme-minimal     pkgs=   62 installed=      52 MiB  download=      13 MiB
+scheme-basic       pkgs=  141 installed=     121 MiB  download=      27 MiB
+scheme-small       pkgs=  431 installed=     551 MiB  download=     166 MiB
+scheme-medium      pkgs= 1661 installed=    1087 MiB  download=     415 MiB
+scheme-full        pkgs= 5302 installed=    4623 MiB  download=    1640 MiB
+universal-darwin
+fixture-needed packages (direct)=56 with deps+engines=111 installed=284 MiB download=117 MiB unknown_files=5
+windows
+fixture-needed packages (direct)=56 with deps+engines=111 installed=215 MiB download=66 MiB unknown_files=5
+x86_64-linux
+fixture-needed packages (direct)=56 with deps+engines=111 installed=189 MiB download=62 MiB unknown_files=5
