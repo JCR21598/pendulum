@@ -9,8 +9,9 @@ Example:
 Modes
   cold   fresh copy of the fixture, no aux files, *empty user caches*:
          Tectonic -> new empty TECTONIC_CACHE_DIR (bundle index, files and
-         format are downloaded/generated); TeX Live -> new empty TEXMFVAR and
-         XDG_CACHE_HOME (luaotfload/fontconfig user caches). The OS page cache
+         format are downloaded/generated); TeX Live -> new empty TEXMFVAR,
+         TEXMFCACHE and XDG_CACHE_HOME (luaotfload/fontconfig caches). TeX Live
+         packages are installed locally, so "package-cache-empty" has no TL analogue. The OS page cache
          is NOT purged (needs root), so TeX Live "cold" is a lower bound.
   clean  fresh copy of the fixture, no aux files, warm caches.
   incr   one warm build directory; each run changes EDITMARKER<n-1> to
@@ -259,6 +260,9 @@ def main():
                     c1 = Path(tempfile.mkdtemp(prefix="texmfvar-", dir=work_root))
                     c2 = Path(tempfile.mkdtemp(prefix="xdgcache-", dir=work_root))
                     env["TEXMFVAR"] = str(c1)
+                    # luaotfload writes to the first writable TEXMFCACHE entry, which can be a
+                    # user-writable TEXMFSYSVAR (e.g. Homebrew); point it at the empty dir too.
+                    env["TEXMFCACHE"] = str(c1)
                     env["XDG_CACHE_HOME"] = str(c2)
                     cold_dirs += [c1, c2]
         else:
