@@ -5,6 +5,9 @@ scheme-basic       pkgs=  141 installed=     146 MiB  download=      33 MiB
 scheme-small       pkgs=  431 installed=     666 MiB  download=     226 MiB
 scheme-medium      pkgs= 1661 installed=    1301 MiB  download=     497 MiB
 scheme-full        pkgs= 5302 installed=    4915 MiB  download=    1785 MiB
+fixture closure (scheme-infraonly + used packages + runtime tools incl. synctex): pkgs=114 installed=284 MiB download=117 MiB (direct used=56, unmapped files=5)
+proposed profile (scheme-basic + fixture closure): pkgs=168 installed=302 MiB download=120 MiB
+direct: amsfonts amsmath biblatex bigintcalc bitset booktabs cleveref cm ec epstopdf-pkg etoolbox fontname fontspec gettitlestring graphics graphics-cfg graphics-def grfext hycolor hyperref iftex infwarerr intcalc kpathsea kvdefinekeys kvoptions kvsetkeys l3kernel l3packages latex latexconfig lm logreq ltxcmds lua-uni-algos lualibs luaotfload microtype mptopdf natbib pdfescape pdftexcmds pgf pgfplots refcount rerunfilecheck siunitx stringenc tex-ini-files tools translations unicode-data uniquecounter url xcolor zapfding
 tlpdb packages=8312 ['release/2026'] arch=windows docs=no
 scheme-infraonly   pkgs=    8 installed=      15 MiB  download=       5 MiB
 scheme-minimal     pkgs=   61 installed=      64 MiB  download=      19 MiB
@@ -12,6 +15,9 @@ scheme-basic       pkgs=  140 installed=     133 MiB  download=      33 MiB
 scheme-small       pkgs=  430 installed=     582 MiB  download=     174 MiB
 scheme-medium      pkgs= 1647 installed=    1176 MiB  download=     437 MiB
 scheme-full        pkgs= 5283 installed=    4714 MiB  download=    1664 MiB
+fixture closure (scheme-infraonly + used packages + runtime tools incl. synctex): pkgs=114 installed=215 MiB download=66 MiB (direct used=56, unmapped files=5)
+proposed profile (scheme-basic + fixture closure): pkgs=167 installed=231 MiB download=71 MiB
+direct: amsfonts amsmath biblatex bigintcalc bitset booktabs cleveref cm ec epstopdf-pkg etoolbox fontname fontspec gettitlestring graphics graphics-cfg graphics-def grfext hycolor hyperref iftex infwarerr intcalc kpathsea kvdefinekeys kvoptions kvsetkeys l3kernel l3packages latex latexconfig lm logreq ltxcmds lua-uni-algos lualibs luaotfload microtype mptopdf natbib pdfescape pdftexcmds pgf pgfplots refcount rerunfilecheck siunitx stringenc tex-ini-files tools translations unicode-data uniquecounter url xcolor zapfding
 tlpdb packages=8312 ['release/2026'] arch=x86_64-linux docs=no
 scheme-infraonly   pkgs=    8 installed=       6 MiB  download=       1 MiB
 scheme-minimal     pkgs=   62 installed=      52 MiB  download=      13 MiB
@@ -19,9 +25,6 @@ scheme-basic       pkgs=  141 installed=     121 MiB  download=      27 MiB
 scheme-small       pkgs=  431 installed=     551 MiB  download=     166 MiB
 scheme-medium      pkgs= 1661 installed=    1087 MiB  download=     415 MiB
 scheme-full        pkgs= 5302 installed=    4623 MiB  download=    1640 MiB
-universal-darwin
-fixture-needed packages (direct)=56 with deps+engines=111 installed=284 MiB download=117 MiB unknown_files=5
-windows
-fixture-needed packages (direct)=56 with deps+engines=111 installed=215 MiB download=66 MiB unknown_files=5
-x86_64-linux
-fixture-needed packages (direct)=56 with deps+engines=111 installed=189 MiB download=62 MiB unknown_files=5
+fixture closure (scheme-infraonly + used packages + runtime tools incl. synctex): pkgs=114 installed=189 MiB download=62 MiB (direct used=56, unmapped files=5)
+proposed profile (scheme-basic + fixture closure): pkgs=168 installed=201 MiB download=64 MiB
+direct: amsfonts amsmath biblatex bigintcalc bitset booktabs cleveref cm ec epstopdf-pkg etoolbox fontname fontspec gettitlestring graphics graphics-cfg graphics-def grfext hycolor hyperref iftex infwarerr intcalc kpathsea kvdefinekeys kvoptions kvsetkeys l3kernel l3packages latex latexconfig lm logreq ltxcmds lua-uni-algos lualibs luaotfload microtype mptopdf natbib pdfescape pdftexcmds pgf pgfplots refcount rerunfilecheck siunitx stringenc tex-ini-files tools translations unicode-data uniquecounter url xcolor zapfding

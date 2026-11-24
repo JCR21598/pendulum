@@ -16,3 +16,12 @@
 ## Shell package sizes (unsigned, arm64, same 2.9 MB web bundle, no test assets)
 - Electron 45.4.1 (@electron/packager 20.3.0, asar): .app 254 MiB (Frameworks 252 MiB), UDZO DMG 131,009,599 B, zip 119,871,101 B
 - Tauri 2.12.5 (release, LTO, opt-level s, strip): .app 4.6 MiB, UDZO DMG 2,331,210 B, zip 1,969,650 B
+
+## Nested \include with an out-of-tree build dir (post-review check)
+latexmk 4.87 -outdir creates only one directory level: \include{chapters/nested/part} fails with
+"Couldn't create directory .../chapters/nested" and "I can't write on file chapters/nested/part.aux";
+pre-creating the mirrored subdirectory fixes it. The fixtures use \input, so the matrix did not hit this.
+
+## Untrusted-build settings
+TeX Live default shell_escape = p (restricted); kpathsea honours shell_escape=f from the environment (verified with
+kpsewhich). latexmk -norc skips system/user/project rc files (which are Perl). Tectonic: --untrusted.
