@@ -100,6 +100,8 @@ def main():
     # map texmf-dist relative file -> package
     owner = {}
     for n, p in pkgs.items():
+        if n.startswith("00texlive."):  # installer pseudo-packages, not installed content
+            continue
         for f in p["files"]:
             owner[f.replace("RELOC/", "texmf-dist/")] = n
     used, unknown = set(), set()
