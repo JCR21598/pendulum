@@ -150,7 +150,8 @@ def checks(work: Path, main: str, manifest: dict, marker: str, deep: bool):
     if not pdf.exists():
         return res
     text = pdf_text(pdf)
-    expected = [s.replace("EDITMARKER0", marker) for s in manifest["expect_text"]]
+    initial = manifest.get("edit_initial", "EDITMARKER0")
+    expected = [s.replace(initial, marker) for s in manifest["expect_text"]]
     missing = [s for s in expected if s not in text]
     res["missing_text"] = missing
     res["marker_ok"] = marker in text if manifest.get("edit_file") else None
@@ -265,7 +266,7 @@ def main():
 
     fx = Path(a.fixtures) / a.fixture
     manifest = json.loads((fx / "fixture.json").read_text())
-    main_tex = f"main-{a.main}.tex"
+    main_tex = manifest.get("main_map", {}).get(a.main, f"main-{a.main}.tex")
     if main_tex not in manifest["mains"]:
         sys.exit(f"{a.fixture} has no {main_tex}")
     work_root = Path(a.work)
@@ -296,7 +297,7 @@ def main():
     for i in range(1, a.runs + 1):
         env = dict(base_env)
         cold_dirs = []
-        marker = "EDITMARKER0"
+        marker = manifest.get("edit_initial", "EDITMARKER0")
         if a.mode in ("cold", "clean"):
             work = fresh_copy(a.mode)
             if a.mode == "cold":
@@ -317,8 +318,9 @@ def main():
             work = incr_dir
             ef = work / manifest["edit_file"]
             src = ef.read_text()
-            old = re.search(r"EDITMARKER\d+", src).group(0)
-            marker = f"EDITMARKER{i}"
+            pat = manifest.get("edit_pattern", r"EDITMARKER\d+")
+            old = re.search(pat, src).group(0)
+            marker = manifest.get("edit_template", "EDITMARKER{n}").format(n=1000 + i)
             ef.write_text(src.replace(old, marker))
             # make sure mtime moves forward even on coarse clocks
             os.utime(ef, None)
