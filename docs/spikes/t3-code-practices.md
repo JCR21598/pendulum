@@ -229,7 +229,7 @@ Not inspected: mobile, relay, marketing, and most provider packages. I did not b
 - AI review bots: **none for now.** Kept as an option: revisit if a free tier covers this repo (CodeRabbit is free for public OSS).
 - Signing budget: **none at the start.** Revisit before shipping to other people.
 - First agent provider: **Claude.** Before S4, confirm how a third-party app may authenticate to Claude (subscription login vs API key) and what quotas apply.
-- Whether the backend is network-capable from day one: open.
+- Whether the backend is network-capable from day one: **no, local only for now.** The online version and live coauthoring are separate later designs.
 
 **Validation needed:**
 - Provider token counts for Pendulum prompts and the log fixtures.
