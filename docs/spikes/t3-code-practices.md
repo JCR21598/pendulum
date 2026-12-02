@@ -226,8 +226,8 @@ Not inspected: mobile, relay, marketing, and most provider packages. I did not b
 **Owner decisions (as of 2026-12-02):**
 - Repo visibility and plan: **private, GitHub Free.** CI stays within the 2,000 free Linux minutes. `check` reports results but can't block merges until there's a paid plan.
 - Stack, including Electron vs Tauri: being decided in the stack spike.
-- AI review bots: **not used.** Reviews come from Codex Sol.
-- Signing budget: **deferred** until the app ships to other people.
+- AI review bots: recommend none, since Codex Sol already reviews (awaiting confirmation).
+- Signing budget: recommend deferring until the app ships to other people (awaiting confirmation).
 - First agent provider: open, any provider works. Check that provider's allowed authentication before S4.
 - Whether the backend is network-capable from day one: open.
 
