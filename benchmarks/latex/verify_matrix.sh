@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Correctness re-verification after review: every toolchain x fixture x bib backend, clean and incr,
+# Compilation correctness verification: every toolchain x fixture x bib backend, clean and incr,
 # 3 runs each, with ALL checks on EVERY run (--deep-all) and the untrusted-build flags in bench.py.
 # Also cancels thesis Biber builds while biber itself is running. Usage: ./verify_matrix.sh WORKDIR
 set -euo pipefail
