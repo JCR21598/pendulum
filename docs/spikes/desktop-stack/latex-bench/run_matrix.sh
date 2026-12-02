@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Full sequential compilation benchmark matrix. Runs are sequential on purpose
+# Full sequential benchmark matrix used for the spike. Runs are sequential on purpose
 # (no concurrent builds) except the explicit "concurrent" scenario at the end.
 # Usage: ./run_matrix.sh WORKDIR   (needs latexmk/TeX Live, biber, tectonic, poppler, python3+psutil+PIL+matplotlib)
 set -euo pipefail

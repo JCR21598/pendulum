@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Pendulum LaTeX compilation benchmark.
+"""Pendulum LaTeX compilation benchmark (spike, disposable harness).
 
 Example:
   python3 gen_fixtures.py /tmp/fx
@@ -36,8 +36,8 @@ from pathlib import Path
 
 import psutil
 
-# Benchmark fixtures use latexmk -norc to skip rc files, shell_escape=f to disable
-# shell escape, and tectonic --untrusted. Host-file isolation needs an OS sandbox.
+# Imported projects are untrusted: latexmk -norc skips (Perl) rc files, shell_escape=f (env, kpathsea)
+# disables \write18, and Tectonic runs with --untrusted.
 TOOLCHAINS = {
     "tl-pdflatex": lambda main: ["latexmk", "-norc", "-pdf", "-synctex=1", "-interaction=nonstopmode",
                                  "-halt-on-error", "-file-line-error", "-outdir=build", main],
