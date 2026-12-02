@@ -4,11 +4,14 @@
   python3 drive.py --app out/PendulumProbeElectron-darwin-arm64/PendulumProbeElectron.app --runs 10 --out electron.jsonl
   python3 drive.py --app src-tauri/target/release/bundle/macos/PendulumProbeTauri.app --runs 10 --out tauri.jsonl
 
+Edit-to-PDF and project-switch traces: --fixtures points at gen_fixtures.py output; paper and thesis
+are copied to --work and given a warm latexmk build first, then the app gets PROBE_WORK/PROBE_TEXBIN.
+
 Memory: summed RSS and summed `footprint` (macOS phys_footprint) of the app's process tree PLUS any
 com.apple.WebKit.* processes that appeared after launch (WKWebView runs out of process, not as a
 child). Other apps starting WebKit processes concurrently would be misattributed; keep the machine quiet.
 """
-import argparse, json, plistlib, re, subprocess, sys, threading, time
+import argparse, json, os, plistlib, re, shutil, subprocess, sys, threading, time
 from pathlib import Path
 import psutil
 
@@ -69,12 +72,45 @@ def sample(pid, base_webkit):
             "procs": len(procs), "names": sorted(set(names))}
 
 
+LATEXMK = ["-norc", "-pdf", "-synctex=1", "-interaction=nonstopmode", "-halt-on-error", "-file-line-error",
+           "-outdir=build", "main-bibtex.tex"]
+
+
+def prepare(fixtures, work, texbin):
+    """Fresh paper/thesis copies with a warm incremental build (same command and env as the app hosts)."""
+    work.mkdir(parents=True, exist_ok=True)
+    env = {"PATH": f"{texbin}:/usr/bin:/bin:/usr/sbin:/sbin", "HOME": os.environ["HOME"], "shell_escape": "f"}
+    for name in ("paper", "thesis"):
+        d = work / name
+        shutil.rmtree(d, ignore_errors=True)
+        shutil.copytree(fixtures / name, d)
+        (d / "build").mkdir()
+        r = subprocess.run([f"{texbin}/latexmk", *LATEXMK], cwd=d, env=env, capture_output=True, text=True)
+        if r.returncode != 0:
+            sys.exit(f"warm build of {name} failed:\n{r.stdout[-2000:]}")
+        print(f"warm build {name} ok", flush=True)
+
+
+def keep_user_active(stop):
+    """Declare user activity every 20 s so the screensaver/display sleep never hides the window mid-run."""
+    while not stop.is_set():
+        subprocess.run(["caffeinate", "-u", "-t", "1"])
+        stop.wait(20)
+
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--app", required=True)
     ap.add_argument("--runs", type=int, default=10)
     ap.add_argument("--out", required=True)
+    ap.add_argument("--fixtures", required=True, help="gen_fixtures.py output folder")
+    ap.add_argument("--work", required=True, help="scratch folder for the traced projects")
+    ap.add_argument("--texbin", default="/opt/homebrew/bin")
     a = ap.parse_args()
+    work = Path(a.work).resolve()
+    prepare(Path(a.fixtures).resolve(), work, a.texbin)
+    active_stop = threading.Event()
+    threading.Thread(target=keep_user_active, args=(active_stop,), daemon=True).start()
     app = Path(a.app)
     info = plistlib.loads((app / "Contents/Info.plist").read_bytes())
     exe = app / "Contents/MacOS" / info["CFBundleExecutable"]
@@ -90,7 +126,8 @@ def main():
             t0 = time.perf_counter()
             # Launch through LaunchServices (like a double-click) so the window is frontmost;
             # WebKit pauses requestAnimationFrame for windows it considers hidden.
-            opener = subprocess.Popen(["open", "-n", "-W", "--stdout", str(log), "--stderr", "/dev/null", str(app)])
+            opener = subprocess.Popen(["open", "-n", "-W", "--env", f"PROBE_WORK={work}", "--env", f"PROBE_TEXBIN={a.texbin}",
+                                       "--stdout", str(log), "--stderr", "/dev/null", str(app)])
             pid = None
             while pid is None and time.perf_counter() - t0 < 30:
                 for q in psutil.process_iter(["exe"]):
@@ -99,7 +136,7 @@ def main():
                         break
                 time.sleep(0.01)
             p = type("P", (), {"pid": pid})()
-            events, mem = {}, {}
+            events, mem, vis_events = {}, {}, []
             peak = {"rss_mb": 0}
             stop = threading.Event()
 
@@ -114,15 +151,18 @@ def main():
             th = threading.Thread(target=peaker, daemon=True)
             th.start()
             def lines():
-                seen = 0
+                seen, last = 0, time.perf_counter()
                 while True:
                     data = log.read_text().splitlines()
                     for line in data[seen:]:
+                        last = time.perf_counter()
                         yield line
                     seen = len(data)
+                    if time.perf_counter() - last > 180:  # stalled (e.g. window hidden): give up on this run
+                        return
                     if opener.poll() is not None and seen == len(log.read_text().splitlines()):
                         return
-                    if time.perf_counter() - t0 > 180:
+                    if time.perf_counter() - t0 > 900:
                         return
                     time.sleep(0.005)
 
@@ -130,10 +170,15 @@ def main():
                 if not line.startswith("PROBE "):
                     continue
                 ev = json.loads(line[6:])
+                if ev["kind"] == "visibility":
+                    vis_events.append({"wall_s": round(time.perf_counter() - t0, 3), "hidden": ev.get("hidden")})
+                    continue
                 events[ev["kind"]] = {"wall_s": round(time.perf_counter() - t0, 4), **ev}
                 if ev["kind"] == "ready":
                     time.sleep(4)
                     mem["idle"] = sample(p.pid, base)
+                elif ev["kind"] == "trace-start":
+                    mem["before_trace"] = sample(p.pid, base)
                 elif ev["kind"] == "result":
                     time.sleep(1.5)
                     mem["after_work"] = sample(p.pid, base)
@@ -149,7 +194,7 @@ def main():
             rec = {"app": app.name, "run": i, "pid": pid, "app_bytes": size,
                    "ready_s": events.get("ready", {}).get("wall_s"),
                    "ready_hidden": events.get("ready", {}).get("hidden"), "dpr": events.get("ready", {}).get("dpr"),
-                   "completed": "result" in events,
+                   "completed": "result" in events, "visibility_changes": vis_events,
                    "ua": events.get("ready", {}).get("ua"), "memory": mem, "peak_rss": peak,
                    "results": events.get("result", {}).get("results"), "error": events.get("error")}
             out.write(json.dumps(rec) + "\n")
