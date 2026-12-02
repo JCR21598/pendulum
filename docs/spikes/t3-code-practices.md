@@ -223,13 +223,13 @@ Not inspected: mobile, relay, marketing, and most provider packages. I did not b
 - macOS and Windows builds launch on main or nightly.
 - Minute cost is recorded.
 
-**Owner decisions:**
-- Repo visibility and plan.
-- Stack, including Electron vs Tauri.
-- Whether to use AI review bots.
-- Signing budget.
-- First agent provider, and its allowed authentication and quotas.
-- Whether the backend is network-capable from day one.
+**Owner decisions (as of 2026-12-02):**
+- Repo visibility and plan: **private, GitHub Free.** CI stays within the 2,000 free Linux minutes. `check` reports results but can't block merges until there's a paid plan.
+- Stack, including Electron vs Tauri: being decided in the stack spike.
+- AI review bots: **not used.** Reviews come from Codex Sol.
+- Signing budget: **deferred** until the app ships to other people.
+- First agent provider: open, any provider works. Check that provider's allowed authentication before S4.
+- Whether the backend is network-capable from day one: open.
 
 **Validation needed:**
 - Provider token counts for Pendulum prompts and the log fixtures.
