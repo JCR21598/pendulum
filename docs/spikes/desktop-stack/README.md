@@ -7,7 +7,7 @@
 
 ## Conclusions (reviewed)
 
-- **Shell:** Tauri 2 first, with a Rust core and a TypeScript/React UI. Electron stays the fallback. Shipping is final only after the P0-1 prototype also passes on Windows 11.
+- **Shell:** Tauri 2 first, with a Rust core and a TypeScript/React UI. Electron stays the fallback. P0-1 includes validation of the platform-specific web views on Windows and Linux.
   - Tauri's unsigned arm64 DMG is 2.2 MiB against Electron's 125 MiB. It starts faster (0.38 s against 0.66 s warm) and idles about 18% lower.
   - Tauri's weak spot is PDF.js in WebKit. Open and render take about 2× as long, and the paper's synced-page reload is 154 ms, just over the 150 ms budget. P0-1 should address this with caching or a worker/OffscreenCanvas render.
 - **Edit → visible PDF is compile-bound in both shells.** latexmk is about 97% of the time; the shell adds under 50 ms. Both shells meet the budgets: paper p95 about 2.0–2.2 s against 2.5 s, thesis p95 about 4.3–4.4 s against 5 s, with 300/300 edits rendered correctly.
@@ -28,7 +28,7 @@
 ## Owner decisions (2026-12-02, current)
 
 1. **Shell:** Tauri-first prototype with a Rust core. Accepted.
-2. **OS scope:** macOS, Windows and Linux. Mobile and an online version are future considerations. Mobile would depend on hosted compilation.
+2. **OS scope:** macOS, Windows and Linux. Mobile and an online version are future considerations.
 3. **GitHub sign-in:** the conventional browser OAuth flow with PKCE.
 4. **Licence:** closed source for now. Keep it open-able:
    - no secrets in the repo;
