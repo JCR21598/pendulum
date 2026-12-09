@@ -86,6 +86,19 @@ export function Workspace() {
 
   usePaneShortcuts(editorRef, pdfRef);
 
+  // WebKit pauses animation frames, and with them pdf.js rendering, while the window is hidden or
+  // fully covered. Measurement runs log visibility so a stalled run can be told apart from a hang.
+  useEffect(() => {
+    if (platform.diagnostics === "off") return;
+    const report = () =>
+      void platform
+        .reportDiagnostics("visibility", { hidden: document.visibilityState === "hidden" ? 1 : 0 })
+        .catch(() => {});
+    report(); // the starting state too: a window can open hidden
+    document.addEventListener("visibilitychange", report);
+    return () => document.removeEventListener("visibilitychange", report);
+  }, [platform]);
+
   useEffect(() => {
     let cancelled = false;
     loadWorkspace(platform).then(

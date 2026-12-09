@@ -114,7 +114,10 @@ pub fn run() {
                 .inner_size(1280.0, 800.0)
                 .min_inner_size(720.0, 480.0);
             if let Some(script) = mode.init_script() {
-                window = window.initialization_script(script);
+                // Web views pause rendering in windows that are hidden or fully covered, and macOS may
+                // open a newly launched app behind the active one. Keep diagnostics windows on top and
+                // on every Space so runs measure the app, not the window stacking.
+                window = window.initialization_script(script).always_on_top(true).visible_on_all_workspaces(true);
             }
             window.build()?;
             Ok(())

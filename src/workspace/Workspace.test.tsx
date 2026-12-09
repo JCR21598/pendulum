@@ -125,6 +125,22 @@ describe("Workspace", () => {
     await waitFor(() => expect(reportDiagnostics).not.toHaveBeenCalled());
   });
 
+  it("reports window visibility, including the starting state, in diagnostics runs", async () => {
+    // WebKit pauses animation frames, and so pdf.js rendering, while the window is hidden; a
+    // measurement run must be able to tell a hidden window from a hang.
+    const reportDiagnostics = vi.fn(async () => {});
+    renderWorkspace(fakePlatform({ diagnostics: "measure", reportDiagnostics }));
+    await screen.findByRole("heading", { name: "Sample paper" });
+    expect(reportDiagnostics).toHaveBeenCalledWith("visibility", { hidden: 0 });
+    reportDiagnostics.mockClear();
+    Object.defineProperty(document, "visibilityState", { value: "hidden", configurable: true });
+    act(() => void document.dispatchEvent(new Event("visibilitychange")));
+    expect(reportDiagnostics).toHaveBeenCalledWith("visibility", { hidden: 1 });
+    Object.defineProperty(document, "visibilityState", { value: "visible", configurable: true });
+    act(() => void document.dispatchEvent(new Event("visibilitychange")));
+    expect(reportDiagnostics).toHaveBeenCalledWith("visibility", { hidden: 0 });
+  });
+
   it("reports readiness and exits in a smoke run", async () => {
     const reportDiagnostics = vi.fn(async () => {});
     renderWorkspace(fakePlatform({ diagnostics: "smoke", reportDiagnostics }));

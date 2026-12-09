@@ -20,19 +20,19 @@ const DEFAULT_APP = {
   linux: "target/release/pendulum",
   win32: "target/release/pendulum.exe",
 }[process.platform];
-const RUN_TIMEOUT_MS = 180_000;
 
 const { values: opts } = parseArgs({
   options: {
     smoke: { type: "boolean", default: false },
-    runs: { type: "string", default: "5" },
+    runs: { type: "string" },
     app: { type: "string" },
     out: { type: "string" },
   },
 });
 const app = resolve(root, opts.app ?? DEFAULT_APP ?? "");
 const mode = opts.smoke ? "smoke" : "measure";
-const runs = opts.smoke ? 1 : Number(opts.runs);
+const runs = Number(opts.runs ?? (opts.smoke ? 1 : 5));
+const RUN_TIMEOUT_MS = mode === "smoke" ? 60_000 : 180_000;
 
 /** pid → { ppid, rssKb, comm } for every process, where `ps` exists (macOS, Linux). */
 function processes() {
@@ -70,7 +70,7 @@ function memoryMb(pid, before) {
   }
   let kb = 0;
   for (const p of tree) kb += table.get(p)?.rssKb ?? 0;
-  return Math.round((kb / 1024) * 10) / 10;
+  return kb ? Math.round((kb / 1024) * 10) / 10 : null; // 0 means the process was already exiting
 }
 
 function launch(run) {
@@ -81,14 +81,25 @@ function launch(run) {
       env: { ...process.env, PENDULUM_DIAGNOSTICS: mode },
       stdio: ["ignore", "pipe", "inherit"],
     });
-    const result = { run, mode, events: {}, memory: { readyMb: null, peakMb: null }, exitCode: null, error: null };
+    const result = {
+      run,
+      mode,
+      events: {},
+      memory: { readyMb: null, peakMb: null },
+      hiddenEvents: 0,
+      exitCode: null,
+      error: null,
+    };
     let peak = 0;
     const sampler = setInterval(() => {
       const mb = memoryMb(child.pid, before);
       if (mb !== null) peak = Math.max(peak, mb);
     }, 250);
     const timer = setTimeout(() => {
-      result.error = `timed out after ${RUN_TIMEOUT_MS / 1000} s`;
+      result.error =
+        result.events.visibility?.hidden === 1
+          ? `timed out after ${RUN_TIMEOUT_MS / 1000} s with the window hidden: WebKit pauses rendering for hidden windows, so keep it visible`
+          : `timed out after ${RUN_TIMEOUT_MS / 1000} s`;
       child.kill("SIGKILL");
     }, RUN_TIMEOUT_MS);
 
@@ -101,6 +112,7 @@ function launch(run) {
         if (!line.startsWith("PENDULUM_DIAG ")) continue;
         const report = JSON.parse(line.slice("PENDULUM_DIAG ".length));
         result.events[report.event] = { ...report.metrics, sinceProcessStartMs: report.sinceProcessStartMs };
+        if (report.event === "visibility" && report.metrics.hidden === 1) result.hiddenEvents++;
         if (report.event === "ready") {
           result.launchToReadyMs = Math.round((performance.now() - started) * 10) / 10;
           result.memory.readyMb = memoryMb(child.pid, before);
@@ -152,8 +164,12 @@ function flatten(result) {
   return flat;
 }
 
+const complete = (r) => r.exitCode === 0 && !r.error && !!r.events.done;
+
 function summarize(results) {
-  const flats = results.map(flatten);
+  const used = results.filter(complete);
+  const excluded = results.filter((r) => !complete(r)).map((r) => `run ${r.run} (${r.error ?? `exit ${r.exitCode}`})`);
+  const flats = used.map(flatten);
   const keys = [...new Set(flats.flatMap(Object.keys))].sort();
   const warm = flats.slice(1);
   const rows = keys.map((key) => {
@@ -161,7 +177,9 @@ function summarize(results) {
     return `| \`${key}\` | ${fmt(flats[0]?.[key])} | ${fmt(median(warm.map((f) => f[key])))} |`;
   });
   return [
-    `Runs: ${results.length} (first launch reported separately; "later" is the median of the rest).`,
+    `Complete runs: ${used.length} of ${results.length}. The first complete run is reported separately; ` +
+      `"later" is the median of the rest.`,
+    ...(excluded.length ? [`Excluded: ${excluded.join("; ")}.`] : []),
     "",
     "| Metric | First launch | Later launches (median) |",
     "|---|---:|---:|",
@@ -174,6 +192,12 @@ if (!DEFAULT_APP && !opts.app) {
   process.exit(2);
 }
 
+// Keep the display awake (macOS): a sleeping display hides the window and pauses rendering.
+const keepAwake =
+  process.platform === "darwin"
+    ? setInterval(() => spawn("caffeinate", ["-u", "-t", "1"], { stdio: "ignore" }).on("error", () => {}), 20_000)
+    : null;
+
 const results = [];
 for (let run = 1; run <= runs; run++) {
   const result = await launch(run);
@@ -182,10 +206,12 @@ for (let run = 1; run <= runs; run++) {
   console.log(
     `run ${run}: exit=${result.exitCode} launch→ready=${result.launchToReadyMs ?? "–"} ms ` +
       `pages=${ready?.["pdf.pages"] ?? "–"} memory(ready/peak)=${result.memory.readyMb ?? "–"}/${result.memory.peakMb ?? "–"} MB` +
+      (result.hiddenEvents ? ` window-hidden×${result.hiddenEvents}` : "") +
       (result.error ? ` error=${result.error}` : ""),
   );
 }
 
+clearInterval(keepAwake);
 const env = environment();
 if (opts.out || mode === "measure") {
   const out = resolve(root, opts.out ?? join("target", "measure", `${mode}-${Date.now()}.jsonl`));
@@ -195,13 +221,18 @@ if (opts.out || mode === "measure") {
 }
 
 if (mode === "smoke") {
-  const [r] = results;
-  const ready = r.events.ready;
-  const ok = r.exitCode === 0 && !r.error && r.events.done && ready?.["pdf.pages"] > 0 && ready?.["source.chars"] > 0;
-  console.log(ok ? "SMOKE OK: the workspace loaded the source and the PDF, and the app exited cleanly." : "SMOKE FAILED");
+  const passed = results.filter(
+    (r) => complete(r) && r.events.ready?.["pdf.pages"] > 0 && r.events.ready?.["source.chars"] > 0,
+  ).length;
+  const ok = passed === results.length;
+  console.log(
+    ok
+      ? `SMOKE OK (${passed}/${results.length}): the workspace loaded the source and the PDF, and the app exited cleanly.`
+      : `SMOKE FAILED (${passed}/${results.length} passed)`,
+  );
   process.exit(ok ? 0 : 1);
 } else {
   console.log(`\n${env.platform}/${env.arch}, ${env.cpu}, ${env.cores} cores, ${env.memoryGiB} GiB, OS ${env.osRelease}\n`);
   console.log(summarize(results));
-  process.exit(results.every((r) => r.exitCode === 0 && r.events.done) ? 0 : 1);
+  process.exit(results.every(complete) ? 0 : 1);
 }
