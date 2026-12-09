@@ -21,7 +21,10 @@ GlobalWorkerOptions.rendererSrc = rendererUrl;
 
 export const MIN_SCALE = 0.25;
 export const MAX_SCALE = 4;
-/** Rendered pages kept in memory. Pages are about 4 MB each at 2x and fit-width on a laptop. */
+/**
+ * Rendered pages kept in memory. A Letter page at fit-width on a 2x laptop display is roughly
+ * 2000 x 2600 px, about 20 MB of bitmap, so this caps page bitmaps around 250 MB.
+ */
 const MAX_CACHED_PAGES = 12;
 const PAGE_GAP_PX = 12;
 
@@ -72,6 +75,8 @@ export class PdfViewer {
   #resize: ResizeObserver;
   #listeners = new Set<() => void>();
   #pumping = false;
+  #renders = 0;
+  #workerRenders = 0;
   #destroyed = false;
   #resolveFirst!: (ms: number) => void;
 
@@ -118,6 +123,11 @@ export class PdfViewer {
 
   get scale(): number {
     return this.#scale;
+  }
+
+  /** Share of page renders that ran in pdf.js's renderer worker rather than on the main thread. */
+  get workerRenderShare(): number {
+    return this.#renders ? this.#workerRenders / this.#renders : 0;
   }
 
   get fitWidth(): boolean {
@@ -243,6 +253,8 @@ export class PdfViewer {
         transform: ratio === 1 ? undefined : [ratio, 0, 0, ratio, 0, 0],
       });
       slot.task = task;
+      this.#renders++;
+      if (task.isWorkerRendering) this.#workerRenders++;
       try {
         await task.promise;
       } finally {

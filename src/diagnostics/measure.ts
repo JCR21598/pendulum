@@ -106,7 +106,11 @@ async function measureViewer(ctx: DiagnosticsContext): Promise<Metrics> {
     viewer.scrollToPage(page);
     cold.push(await viewer.renderPage(page));
   }
-  const metrics: Metrics = { ...stats("pdf.pageRender", cold), "pdf.scale": Math.round(viewer.scale * 1000) / 1000 };
+  const metrics: Metrics = {
+    ...stats("pdf.pageRender", cold),
+    "pdf.pageRender.workerShare": viewer.workerRenderShare,
+    "pdf.scale": Math.round(viewer.scale * 1000) / 1000,
+  };
   // The last pages are still cached: revisiting one only needs a frame.
   metrics["pdf.cachedRevisitMs"] = await toFrame(() => viewer.scrollToPage(viewer.pageCount - 1));
   // Page 1 was evicted: revisiting it re-renders.
@@ -130,6 +134,7 @@ async function measureReload(platform: Platform, ctx: DiagnosticsContext, scale:
   const ipc: number[] = [];
   for (const mode of ["worker", "main"] as const) {
     const totals: number[] = [];
+    let inWorker = 0;
     for (let run = 0; run < RELOAD_RUNS; run++) {
       const started = performance.now();
       const ipcStarted = performance.now();
@@ -142,11 +147,15 @@ async function measureReload(platform: Platform, ctx: DiagnosticsContext, scale:
       canvas.width = Math.floor(viewport.width * devicePixelRatio);
       canvas.height = Math.floor(viewport.height * devicePixelRatio);
       const transform = devicePixelRatio === 1 ? undefined : [devicePixelRatio, 0, 0, devicePixelRatio, 0, 0];
-      await page.render({ canvas, viewport, transform }).promise;
+      const task = page.render({ canvas, viewport, transform });
+      if (task.isWorkerRendering) inWorker++;
+      await task.promise;
       totals.push(performance.now() - started);
       await closePdf(doc);
     }
-    Object.assign(metrics, stats(`pdf.reload.${mode}`, totals));
+    Object.assign(metrics, stats(`pdf.reload.${mode}`, totals), {
+      [`pdf.reload.${mode}.workerShare`]: inWorker / RELOAD_RUNS,
+    });
   }
   return { ...metrics, ...stats("ipc.readPdf", ipc) };
 }
