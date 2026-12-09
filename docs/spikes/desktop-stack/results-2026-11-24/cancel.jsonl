@@ -1,0 +1,13 @@
+{"toolchain": "tl-pdflatex", "fixture": "thesis", "main": "bibtex", "signal": "TERM", "tree_at_kill": ["perl", "pdftex"], "teardown_ms": 2.4, "leftovers": []}
+{"toolchain": "tl-pdflatex", "fixture": "thesis", "main": "bibtex", "signal": "TERM", "tree_at_kill": ["perl", "pdftex"], "teardown_ms": 2.4, "leftovers": []}
+{"toolchain": "tl-pdflatex", "fixture": "thesis", "main": "bibtex", "signal": "TERM", "tree_at_kill": ["perl", "pdftex"], "teardown_ms": 2.4, "leftovers": []}
+{"toolchain": "tl-pdflatex", "fixture": "thesis", "main": "bibtex", "signal": "TERM", "tree_at_kill": ["perl", "pdftex"], "teardown_ms": 2.4, "leftovers": []}
+{"toolchain": "tl-pdflatex", "fixture": "thesis", "main": "bibtex", "signal": "TERM", "tree_at_kill": ["perl", "pdftex"], "teardown_ms": 2.4, "leftovers": []}
+{"toolchain": "tectonic", "fixture": "thesis", "main": "bibtex", "signal": "TERM", "tree_at_kill": ["tectonic"], "teardown_ms": 9.8, "leftovers": []}
+{"toolchain": "tectonic", "fixture": "thesis", "main": "bibtex", "signal": "TERM", "tree_at_kill": ["tectonic"], "teardown_ms": 9.7, "leftovers": []}
+{"toolchain": "tectonic", "fixture": "thesis", "main": "bibtex", "signal": "TERM", "tree_at_kill": ["tectonic"], "teardown_ms": 9.7, "leftovers": []}
+{"toolchain": "tectonic", "fixture": "thesis", "main": "bibtex", "signal": "TERM", "tree_at_kill": ["tectonic"], "teardown_ms": 19.4, "leftovers": []}
+{"toolchain": "tectonic", "fixture": "thesis", "main": "bibtex", "signal": "TERM", "tree_at_kill": ["tectonic"], "teardown_ms": 9.7, "leftovers": []}
+{"toolchain": "tl-pdflatex", "fixture": "thesis", "main": "biber", "signal": "TERM", "tree_at_kill": ["perl", "pdftex"], "teardown_ms": 2.4, "leftovers": []}
+{"toolchain": "tl-pdflatex", "fixture": "thesis", "main": "biber", "signal": "TERM", "tree_at_kill": ["perl", "pdftex"], "teardown_ms": 2.4, "leftovers": []}
+{"toolchain": "tl-pdflatex", "fixture": "thesis", "main": "biber", "signal": "TERM", "tree_at_kill": ["perl", "pdftex"], "teardown_ms": 2.4, "leftovers": []}
