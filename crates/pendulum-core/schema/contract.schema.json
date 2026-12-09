@@ -1,0 +1,347 @@
+{
+  "$defs": {
+    "CoreError": {
+      "additionalProperties": false,
+      "properties": {
+        "code": {
+          "$ref": "#/$defs/ErrorCode"
+        },
+        "message": {
+          "description": "Human-readable detail. Never contains absolute paths from the user's machine.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "code",
+        "message"
+      ],
+      "type": "object"
+    },
+    "DiagnosticsReport": {
+      "additionalProperties": false,
+      "properties": {
+        "event": {
+          "description": "Short event name: starts with a lowercase letter, then ASCII letters, digits, `.`, `-`, `_`.",
+          "type": "string"
+        },
+        "metrics": {
+          "additionalProperties": {
+            "format": "double",
+            "type": "number"
+          },
+          "description": "Named measurements, in milliseconds unless the name says otherwise.",
+          "type": "object"
+        }
+      },
+      "required": [
+        "event",
+        "metrics"
+      ],
+      "type": "object"
+    },
+    "ErrorCode": {
+      "description": "Machine-readable reason a command failed. The UI branches on this, never on `message`.",
+      "oneOf": [
+        {
+          "const": "invalidRequest",
+          "description": "The payload is not a known command with well-formed arguments.",
+          "type": "string"
+        },
+        {
+          "const": "payloadTooLarge",
+          "description": "The serialized payload is over [`crate::contract::MAX_REQUEST_BYTES`].",
+          "type": "string"
+        },
+        {
+          "const": "pathRejected",
+          "description": "The path is not a plain project-relative path, or it resolves outside its scope.",
+          "type": "string"
+        },
+        {
+          "const": "notFound",
+          "description": "The path is well-formed but no file exists there.",
+          "type": "string"
+        },
+        {
+          "const": "fileTooLarge",
+          "description": "The file is over the size limit for its kind.",
+          "type": "string"
+        },
+        {
+          "const": "notText",
+          "description": "The file is not valid UTF-8 text.",
+          "type": "string"
+        },
+        {
+          "const": "notPdf",
+          "description": "The file is not a PDF.",
+          "type": "string"
+        },
+        {
+          "const": "processRejected",
+          "description": "The program or its arguments are not on the process allowlist.",
+          "type": "string"
+        },
+        {
+          "const": "processFailed",
+          "description": "An allowlisted program could not be run to completion.",
+          "type": "string"
+        },
+        {
+          "const": "forbidden",
+          "description": "The command exists but is disabled in this session.",
+          "type": "string"
+        },
+        {
+          "const": "io",
+          "description": "An unexpected I/O failure.",
+          "type": "string"
+        }
+      ]
+    },
+    "FileArgs": {
+      "additionalProperties": false,
+      "properties": {
+        "path": {
+          "description": "A `/`-separated path relative to the scope's root, e.g. `sections/01/index.tex`.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "path"
+      ],
+      "type": "object"
+    },
+    "Request": {
+      "description": "A command from the UI. Serialized as `{ \"command\": \"<name>\", \"args\": { ... } }`.",
+      "oneOf": [
+        {
+          "additionalProperties": false,
+          "description": "Describe the open workspace: its name, main source file and compiled PDF.",
+          "properties": {
+            "command": {
+              "const": "workspace.open",
+              "type": "string"
+            }
+          },
+          "required": [
+            "command"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "Read a UTF-8 source file from the project folder.",
+          "properties": {
+            "args": {
+              "$ref": "#/$defs/FileArgs"
+            },
+            "command": {
+              "const": "file.readText",
+              "type": "string"
+            }
+          },
+          "required": [
+            "command",
+            "args"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "Read a compiled PDF from the build output folder. The reply is raw bytes.",
+          "properties": {
+            "args": {
+              "$ref": "#/$defs/FileArgs"
+            },
+            "command": {
+              "const": "file.readPdf",
+              "type": "string"
+            }
+          },
+          "required": [
+            "command",
+            "args"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "Check whether the LaTeX toolchain (latexmk) is installed.",
+          "properties": {
+            "command": {
+              "const": "toolchain.detect",
+              "type": "string"
+            }
+          },
+          "required": [
+            "command"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "Report timings for measurement runs. Forbidden unless the app was started for measurement.",
+          "properties": {
+            "args": {
+              "$ref": "#/$defs/DiagnosticsReport"
+            },
+            "command": {
+              "const": "diagnostics.report",
+              "type": "string"
+            }
+          },
+          "required": [
+            "command",
+            "args"
+          ],
+          "type": "object"
+        }
+      ]
+    },
+    "Response": {
+      "description": "A successful JSON reply. Serialized as `{ \"kind\": \"<name>\", \"data\": { ... } }`.",
+      "oneOf": [
+        {
+          "properties": {
+            "data": {
+              "$ref": "#/$defs/WorkspaceInfo"
+            },
+            "kind": {
+              "const": "workspace",
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind",
+            "data"
+          ],
+          "type": "object"
+        },
+        {
+          "properties": {
+            "data": {
+              "$ref": "#/$defs/TextFile"
+            },
+            "kind": {
+              "const": "text",
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind",
+            "data"
+          ],
+          "type": "object"
+        },
+        {
+          "properties": {
+            "data": {
+              "$ref": "#/$defs/ToolchainStatus"
+            },
+            "kind": {
+              "const": "toolchain",
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind",
+            "data"
+          ],
+          "type": "object"
+        },
+        {
+          "properties": {
+            "kind": {
+              "const": "ack",
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind"
+          ],
+          "type": "object"
+        }
+      ]
+    },
+    "TextFile": {
+      "properties": {
+        "path": {
+          "type": "string"
+        },
+        "text": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "path",
+        "text"
+      ],
+      "type": "object"
+    },
+    "ToolStatus": {
+      "properties": {
+        "found": {
+          "type": "boolean"
+        },
+        "version": {
+          "description": "The version it reported, if it ran and printed one.",
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "found"
+      ],
+      "type": "object"
+    },
+    "ToolchainStatus": {
+      "properties": {
+        "latexmk": {
+          "$ref": "#/$defs/ToolStatus"
+        }
+      },
+      "required": [
+        "latexmk"
+      ],
+      "type": "object"
+    },
+    "WorkspaceInfo": {
+      "properties": {
+        "mainFile": {
+          "description": "The main source file, relative to the project folder.",
+          "type": "string"
+        },
+        "name": {
+          "type": "string"
+        },
+        "pdfFile": {
+          "description": "The compiled PDF, relative to the build output folder.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "name",
+        "mainFile",
+        "pdfFile"
+      ],
+      "type": "object"
+    }
+  },
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "description": "Requests the UI may send, and the JSON replies and errors it gets back. `file.readPdf` replies with raw PDF bytes instead of JSON. Generated from crates/pendulum-core; do not edit by hand.",
+  "properties": {
+    "error": {
+      "$ref": "#/$defs/CoreError"
+    },
+    "request": {
+      "$ref": "#/$defs/Request"
+    },
+    "response": {
+      "$ref": "#/$defs/Response"
+    }
+  },
+  "title": "Pendulum core contract"
+}

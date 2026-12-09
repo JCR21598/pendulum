@@ -1,0 +1,13 @@
+//! Pendulum's platform core.
+//!
+//! The UI never touches the filesystem or starts processes itself. It sends [`contract::Request`]s,
+//! which [`dispatch::Core`] validates and runs under the file ([`scope`]) and process
+//! ([`process`]) policies. Nothing here depends on Tauri, so other transports can reuse it.
+
+pub mod artifacts;
+pub mod contract;
+pub mod dispatch;
+pub mod error;
+pub mod files;
+pub mod process;
+pub mod scope;

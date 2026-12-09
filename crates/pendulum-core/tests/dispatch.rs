@@ -1,0 +1,138 @@
+//! The dispatcher end to end: raw JSON in, typed reply or typed error out. This is the single
+//! entry point every transport (Tauri IPC today) calls.
+
+use pendulum_core::contract::{DiagnosticsReport, Reply, Response};
+use pendulum_core::dispatch::{Core, CoreConfig};
+use pendulum_core::error::ErrorCode;
+use pendulum_core::process::ToolchainSearch;
+use serde_json::json;
+use std::fs;
+use std::sync::{Arc, Mutex};
+
+struct Fixture {
+    _project: tempfile::TempDir,
+    _output: tempfile::TempDir,
+    config: CoreConfig,
+}
+
+fn fixture() -> Fixture {
+    let project = tempfile::tempdir().unwrap();
+    let output = tempfile::tempdir().unwrap();
+    fs::write(project.path().join("main.tex"), "\\documentclass{article}").unwrap();
+    fs::write(output.path().join("main.pdf"), b"%PDF-1.7\n%%EOF").unwrap();
+    // A PDF in the project folder must not be reachable through the output scope, and vice versa.
+    fs::write(project.path().join("stray.pdf"), b"%PDF-1.7\n").unwrap();
+    let config = CoreConfig {
+        name: "Sample".into(),
+        project_root: project.path().to_path_buf(),
+        output_root: output.path().to_path_buf(),
+        main_file: "main.tex".into(),
+        pdf_file: "main.pdf".into(),
+        toolchain: ToolchainSearch::new(vec![]),
+    };
+    Fixture { _project: project, _output: output, config }
+}
+
+fn json_reply(reply: Reply) -> Response {
+    match reply {
+        Reply::Json(r) => r,
+        Reply::Bytes(_) => panic!("expected a JSON reply"),
+    }
+}
+
+#[test]
+fn opens_the_workspace() {
+    let f = fixture();
+    let core = Core::new(f.config).unwrap();
+    let Response::Workspace(info) = json_reply(core.handle_value(json!({ "command": "workspace.open" })).unwrap())
+    else {
+        panic!("wrong response kind")
+    };
+    assert_eq!(info.name, "Sample");
+    assert_eq!(info.main_file, "main.tex");
+    assert_eq!(info.pdf_file, "main.pdf");
+}
+
+#[test]
+fn reads_source_text_from_the_project_scope() {
+    let f = fixture();
+    let core = Core::new(f.config.clone()).unwrap();
+    let reply = core.handle_value(json!({ "command": "file.readText", "args": { "path": "main.tex" } }));
+    let Response::Text(file) = json_reply(reply.unwrap()) else { panic!("wrong response kind") };
+    assert_eq!(file.path, "main.tex");
+    assert_eq!(file.text, "\\documentclass{article}");
+}
+
+#[test]
+fn reads_pdf_bytes_from_the_output_scope_only() {
+    let f = fixture();
+    let core = Core::new(f.config).unwrap();
+    let Reply::Bytes(bytes) =
+        core.handle_value(json!({ "command": "file.readPdf", "args": { "path": "main.pdf" } })).unwrap()
+    else {
+        panic!("expected bytes")
+    };
+    assert!(bytes.starts_with(b"%PDF-"));
+    let err = core.handle_value(json!({ "command": "file.readPdf", "args": { "path": "stray.pdf" } })).unwrap_err();
+    assert_eq!(err.code, ErrorCode::NotFound);
+    let err = core.handle_value(json!({ "command": "file.readText", "args": { "path": "main.pdf" } })).unwrap_err();
+    assert_eq!(err.code, ErrorCode::NotFound);
+}
+
+#[test]
+fn rejects_invalid_payloads_without_touching_disk() {
+    let f = fixture();
+    let core = Core::new(f.config.clone()).unwrap();
+    for payload in [
+        json!({ "command": "process.spawn", "args": { "program": "sh", "args": ["-c", "id"] } }),
+        json!({ "command": "file.readText", "args": { "path": "main.tex", "write": true } }),
+        json!({ "command": "file.readText", "args": { "path": 1 } }),
+        json!("file.readText"),
+    ] {
+        assert_eq!(core.handle_value(payload.clone()).unwrap_err().code, ErrorCode::InvalidRequest, "{payload}");
+    }
+}
+
+#[test]
+fn rejects_unauthorized_file_requests() {
+    let f = fixture();
+    let core = Core::new(f.config.clone()).unwrap();
+    for path in ["../main.tex", "/etc/passwd", "C:/Windows/win.ini", ".git/config"] {
+        let err = core.handle_value(json!({ "command": "file.readText", "args": { "path": path } })).unwrap_err();
+        assert_eq!(err.code, ErrorCode::PathRejected, "{path}");
+    }
+}
+
+#[test]
+fn toolchain_detection_reports_missing_tools_without_failing() {
+    let f = fixture();
+    let core = Core::new(f.config.clone()).unwrap();
+    let Response::Toolchain(status) = json_reply(core.handle_value(json!({ "command": "toolchain.detect" })).unwrap())
+    else {
+        panic!("wrong response kind")
+    };
+    assert!(!status.latexmk.found);
+}
+
+#[test]
+fn diagnostics_are_forbidden_unless_a_sink_is_installed() {
+    let report = json!({ "command": "diagnostics.report", "args": { "event": "ready", "metrics": { "x": 1.0 } } });
+    let f = fixture();
+    let core = Core::new(f.config.clone()).unwrap();
+    assert_eq!(core.handle_value(report.clone()).unwrap_err().code, ErrorCode::Forbidden);
+
+    let seen: Arc<Mutex<Vec<DiagnosticsReport>>> = Arc::default();
+    let sink = seen.clone();
+    let core = Core::new(f.config)
+        .unwrap()
+        .with_diagnostics(Box::new(move |r: &DiagnosticsReport| sink.lock().unwrap().push(r.clone())));
+    assert_eq!(json_reply(core.handle_value(report).unwrap()), Response::Ack);
+    assert_eq!(seen.lock().unwrap()[0].event, "ready");
+}
+
+#[test]
+fn refuses_to_start_with_missing_roots() {
+    let mut f = fixture();
+    f.config.output_root = f.config.project_root.join("does-not-exist");
+    assert!(Core::new(f.config).is_err());
+}
