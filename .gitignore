@@ -1,3 +1,14 @@
-# Local agent worktrees
+node_modules/
+dist/
+out/
+target/
 .claude/worktrees/
 .codex/worktrees/
+__pycache__/
+
+# Local spike scratch space (tracked spike material lives in docs/spikes/).
+/spikes/
+
+# Transient output from rerunning the desktop-stack spike.
+/docs/spikes/desktop-stack/runs/
+/docs/spikes/desktop-stack/shell-probe/src-tauri/gen/

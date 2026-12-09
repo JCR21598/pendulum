@@ -1,0 +1,16 @@
+{
+  "name": "original-small",
+  "note": "Exact sources of the earlier exploratory fixture (recovered from the earlier spike scratch dir tiny-paper/; paper/ had identical sources).",
+  "mains": ["main.tex"],
+  "main_map": {"bibtex": "main.tex"},
+  "edit_file": "chapters/intro.tex",
+  "edit_pattern": "marker \\d+",
+  "edit_template": "marker {n}",
+  "edit_initial": "marker 41",
+  "expect_text": ["Pendulum source fixture", "Figure 1", "Sample figure"],
+  "expect_citations": 1,
+  "bib_probe": ["A Book for Testing"],
+  "raster_figures": 1,
+  "pages": [1, 1],
+  "synctex_probe": {"file": "chapters/intro.tex", "line": 1}
+}
