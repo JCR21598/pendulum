@@ -1,5 +1,7 @@
 # Agent guidelines
 
+This repo will be public: never commit secrets, personal contact details or local machine paths.
+
 ## Trello workflow
 
 Stories are tracked on the Pendulum Trello board.
