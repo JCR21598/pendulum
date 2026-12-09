@@ -3,7 +3,6 @@ name = "pendulum-core"
 description = "Pendulum's platform core: the typed command contract and the file and process policies behind it."
 version.workspace = true
 edition.workspace = true
-rust-version.workspace = true
 publish.workspace = true
 
 [dependencies]

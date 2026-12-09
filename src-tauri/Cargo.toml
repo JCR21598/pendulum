@@ -3,7 +3,6 @@ name = "pendulum-desktop"
 description = "Pendulum's Tauri host: wires the platform core to the desktop window."
 version.workspace = true
 edition.workspace = true
-rust-version.workspace = true
 publish.workspace = true
 default-run = "pendulum"
 

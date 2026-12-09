@@ -9,7 +9,7 @@ compiled PDF. Project opening, compiling and saving come in later stories.
 ## Requirements
 
 - **Node.js 24** or newer, with npm.
-- **Rust**, stable toolchain 1.88 or newer ([rustup](https://rustup.rs)).
+- **Rust**, the current stable toolchain ([rustup](https://rustup.rs)). Tested with 1.100.
 - The platform prerequisites for Tauri 2 ([details](https://v2.tauri.app/start/prerequisites/)):
   - **macOS:** Xcode Command Line Tools (`xcode-select --install`).
   - **Linux (Debian/Ubuntu):**
