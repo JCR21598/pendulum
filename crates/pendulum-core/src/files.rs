@@ -2,7 +2,6 @@
 
 use crate::error::{CoreError, ErrorCode};
 use crate::scope::Scope;
-use std::fs::File;
 use std::io::Read;
 use std::path::Path;
 
@@ -32,9 +31,8 @@ pub fn read_pdf(scope: &Scope, rel: &str, max_bytes: u64) -> Result<Vec<u8>, Cor
 }
 
 fn read_limited(scope: &Scope, rel: &str, max_bytes: u64) -> Result<Vec<u8>, CoreError> {
-    let path = scope.resolve(rel)?;
+    let file = scope.open(rel)?;
     let io = |_| CoreError::new(ErrorCode::Io, format!("{rel} could not be read"));
-    let file = File::open(&path).map_err(io)?;
     let len = file.metadata().map_err(io)?.len();
     if len > max_bytes {
         return Err(too_large(rel, max_bytes));

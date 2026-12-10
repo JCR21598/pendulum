@@ -96,6 +96,31 @@ fn allows_symlinks_that_stay_inside_the_root() {
     let (dir, scope) = project();
     std::os::unix::fs::symlink(dir.path().join("main.tex"), dir.path().join("alias.tex")).unwrap();
     assert!(scope.resolve("alias.tex").is_ok());
+    assert!(scope.open("alias.tex").is_ok());
+}
+
+#[cfg(unix)]
+#[test]
+fn rejects_symlinks_that_lead_into_a_git_folder() {
+    let (dir, scope) = project();
+    std::os::unix::fs::symlink(dir.path().join(".git/config"), dir.path().join("alias.tex")).unwrap();
+    std::os::unix::fs::symlink(dir.path().join(".git"), dir.path().join("history")).unwrap();
+    std::os::unix::fs::symlink(".git/config", dir.path().join("relative.tex")).unwrap();
+    for path in ["alias.tex", "history/config", "relative.tex"] {
+        assert_eq!(rejected(&scope, path), ErrorCode::PathRejected, "{path}");
+        assert_eq!(scope.open(path).unwrap_err().code, ErrorCode::PathRejected, "{path}");
+    }
+}
+
+#[test]
+fn opens_files_inside_the_root() {
+    use std::io::Read;
+    let (_dir, scope) = project();
+    let mut text = String::new();
+    scope.open("chapters/deep/intro.tex").unwrap().read_to_string(&mut text).unwrap();
+    assert_eq!(text, "Intro");
+    assert_eq!(scope.open("../main.tex").unwrap_err().code, ErrorCode::PathRejected);
+    assert_eq!(scope.open("chapters").unwrap_err().code, ErrorCode::NotFound);
 }
 
 #[test]
