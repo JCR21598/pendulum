@@ -18,6 +18,7 @@ const viewer = vi.hoisted(() => ({
   destroy: vi.fn(),
 }));
 vi.mock("./pdf/viewer", () => ({
+  loadPdf: vi.fn(() => ({ promise: Promise.resolve({ numPages: 31 }), destroy: vi.fn(async () => {}) })),
   openPdf: vi.fn(async () => ({ numPages: 31 })),
   closePdf: vi.fn(async () => {}),
   PdfViewer: { create: vi.fn(async () => viewer) },

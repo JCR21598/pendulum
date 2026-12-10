@@ -1,7 +1,6 @@
-import type { PDFDocumentProxy } from "pdfjs-dist";
 import { type KeyboardEvent, type Ref, useEffect, useImperativeHandle, useRef, useState } from "react";
 import { modLabel } from "./EditorPane";
-import { closePdf, openPdf, PdfViewer } from "./pdf/viewer";
+import { loadPdf, PdfViewer } from "./pdf/viewer";
 
 export interface PdfHandle {
   focus(): void;
@@ -43,11 +42,12 @@ export function PdfPane({
 
   useEffect(() => {
     let cancelled = false;
-    let doc: PDFDocumentProxy | null = null;
     let unsubscribe = () => {};
+    // Destroying the loading task releases the document whether it is still loading or open.
+    const loading = loadPdf(data);
     (async () => {
       const started = performance.now();
-      doc = await openPdf(data);
+      const doc = await loading.promise;
       const openMs = performance.now() - started;
       if (cancelled) return;
       const viewer = await PdfViewer.create(scrollRef.current!, doc);
@@ -66,7 +66,7 @@ export function PdfPane({
       unsubscribe();
       viewerRef.current?.destroy();
       viewerRef.current = null;
-      if (doc) void closePdf(doc);
+      void loading.destroy();
     };
   }, [data]);
 

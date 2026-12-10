@@ -8,6 +8,7 @@
 import {
   getDocument,
   GlobalWorkerOptions,
+  type PDFDocumentLoadingTask,
   type PDFDocumentProxy,
   type PDFPageProxy,
   type RenderTask,
@@ -38,13 +39,21 @@ export function closePdf(doc: PDFDocumentProxy): Promise<void> {
   return doc.loadingTask.destroy();
 }
 
-export async function openPdf(data: Uint8Array, options: OpenOptions = {}): Promise<PDFDocumentProxy> {
+/**
+ * Start loading a document. `destroy()` on the returned task releases it whether it is still
+ * loading or already open, so callers that may go away mid-load should keep the task.
+ */
+export function loadPdf(data: Uint8Array, options: OpenOptions = {}): PDFDocumentLoadingTask {
   return getDocument({
     // pdf.js transfers the buffer to its worker; keep the caller's copy usable.
     data: data.slice(),
     enableXfa: false,
     disableWorkerRendering: options.workerRendering === false,
-  }).promise;
+  });
+}
+
+export async function openPdf(data: Uint8Array, options: OpenOptions = {}): Promise<PDFDocumentProxy> {
+  return loadPdf(data, options).promise;
 }
 
 interface PageSlot {
