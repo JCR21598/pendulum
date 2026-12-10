@@ -1,0 +1,82 @@
+import type { ErrorCode, Request, Response } from "./bindings";
+import { type DiagnosticsMode, type Platform, PlatformError } from "./platform";
+
+/** The shape of `invoke` from `@tauri-apps/api/core`, injected so tests can fake it. */
+export type Invoke = (cmd: string, args?: Record<string, unknown>) => Promise<unknown>;
+
+const ERROR_CODES: ReadonlySet<string> = new Set<ErrorCode>([
+  "invalidRequest",
+  "payloadTooLarge",
+  "pathRejected",
+  "notFound",
+  "fileTooLarge",
+  "notText",
+  "notPdf",
+  "processRejected",
+  "processFailed",
+  "forbidden",
+  "io",
+]);
+
+function toPlatformError(error: unknown): PlatformError {
+  if (typeof error === "object" && error !== null && "code" in error && "message" in error) {
+    const { code, message } = error as { code: unknown; message: unknown };
+    if (typeof code === "string" && ERROR_CODES.has(code) && typeof message === "string") {
+      return new PlatformError(code as ErrorCode, message);
+    }
+  }
+  return new PlatformError("transport", typeof error === "string" ? error : "The core could not be reached.");
+}
+
+function expectKind<K extends Response["kind"]>(reply: unknown, kind: K): Extract<Response, { kind: K }> {
+  if (typeof reply === "object" && reply !== null && (reply as { kind?: unknown }).kind === kind) {
+    return reply as Extract<Response, { kind: K }>;
+  }
+  throw new PlatformError("unexpectedReply", `Expected a "${kind}" reply from the core.`);
+}
+
+function expectPdf(reply: unknown): Uint8Array {
+  // Tag checks rather than `instanceof`, which fails for buffers created in another realm.
+  const tag = Object.prototype.toString.call(reply);
+  const bytes =
+    tag === "[object ArrayBuffer]"
+      ? new Uint8Array(reply as ArrayBuffer)
+      : tag === "[object Uint8Array]"
+        ? (reply as Uint8Array)
+        : null;
+  if (!bytes) throw new PlatformError("unexpectedReply", "Expected PDF bytes from the core.");
+  const head = new TextDecoder("latin1").decode(bytes.subarray(0, 1024));
+  if (!head.includes("%PDF-")) throw new PlatformError("unexpectedReply", "The core returned bytes that are not a PDF.");
+  return bytes;
+}
+
+/** The platform over Tauri IPC: every call is one `core_call` carrying a typed {@link Request}. */
+export function createTauriPlatform(invoke: Invoke, diagnostics: DiagnosticsMode): Platform {
+  const call = async (request: Request): Promise<unknown> => {
+    try {
+      return await invoke("core_call", { request });
+    } catch (error) {
+      throw toPlatformError(error);
+    }
+  };
+
+  return {
+    diagnostics,
+    async openWorkspace() {
+      return expectKind(await call({ command: "workspace.open" }), "workspace").data;
+    },
+    async readText(path) {
+      return expectKind(await call({ command: "file.readText", args: { path } }), "text").data;
+    },
+    async readPdf(path) {
+      return expectPdf(await call({ command: "file.readPdf", args: { path } }));
+    },
+    async detectToolchain() {
+      return expectKind(await call({ command: "toolchain.detect" }), "toolchain").data;
+    },
+    async reportDiagnostics(event, metrics) {
+      if (diagnostics === "off") throw new PlatformError("forbidden", "Diagnostics are off in this session.");
+      expectKind(await call({ command: "diagnostics.report", args: { event, metrics } }), "ack");
+    },
+  };
+}

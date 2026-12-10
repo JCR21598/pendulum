@@ -1,0 +1,182 @@
+// The measurement workload (PENDULUM_DIAGNOSTICS=measure), run once the workspace is on screen.
+// Editor timings follow the spike's probe: dispatch an edit, then wait for the next animation frame.
+// That is not keypress-to-photon latency, but it is comparable across runs and platforms.
+import type { EditorView } from "@codemirror/view";
+import type { Platform } from "../platform";
+import { closePdf, openPdf } from "../workspace/pdf/viewer";
+import type { DiagnosticsContext } from "./run";
+
+type Metrics = Record<string, number>;
+
+// Every source file of the sample project; concatenated (and repeated) for the large-document case.
+const SAMPLE_SOURCES = [
+  "main.tex",
+  "preamble.tex",
+  ...[1, 2, 3, 4, 5, 6].flatMap((s) => [
+    `sections/0${s}/index.tex`,
+    ...[1, 2, 3].map((n) => `sections/0${s}/sub/s0${n}.tex`),
+  ]),
+];
+const LARGE_DOC_MIN_LINES = 10_000;
+const TYPING_EDITS = 200;
+const RELOAD_RUNS = 10;
+
+let rafFired = 0;
+let rafMissed = 0;
+
+/** Next animation frame, or null after 100 ms (WebKit pauses frames for hidden windows). */
+function frame(): Promise<number | null> {
+  return new Promise((resolve) => {
+    let done = false;
+    requestAnimationFrame(() => {
+      if (done) return;
+      done = true;
+      rafFired++;
+      resolve(performance.now());
+    });
+    setTimeout(() => {
+      if (done) return;
+      done = true;
+      rafMissed++;
+      resolve(null);
+    }, 100);
+  });
+}
+
+/** Time from `action` to the next frame (falls back to the synchronous time if frames are paused). */
+async function toFrame(action: () => unknown | Promise<unknown>): Promise<number> {
+  const started = performance.now();
+  await action();
+  const painted = await frame();
+  return (painted ?? performance.now()) - started;
+}
+
+function quantile(values: number[], q: number): number {
+  const sorted = [...values].sort((a, b) => a - b);
+  return sorted[Math.min(sorted.length - 1, Math.max(0, Math.ceil(q * sorted.length) - 1))] ?? 0;
+}
+
+function stats(prefix: string, values: number[]): Metrics {
+  const r = (x: number) => Math.round(x * 100) / 100;
+  return {
+    [`${prefix}.n`]: values.length,
+    [`${prefix}.p50`]: r(quantile(values, 0.5)),
+    [`${prefix}.p95`]: r(quantile(values, 0.95)),
+    [`${prefix}.max`]: r(Math.max(...values)),
+  };
+}
+
+async function typing(view: EditorView, at: number, prefix: string): Promise<Metrics> {
+  const latencies: number[] = [];
+  for (let i = 0; i < TYPING_EDITS; i++) {
+    latencies.push(
+      await toFrame(() => view.dispatch({ changes: { from: at + i, insert: "x" }, selection: { anchor: at + i + 1 } })),
+    );
+  }
+  view.dispatch({ changes: { from: at, to: at + TYPING_EDITS } }); // undo the typing
+  return stats(prefix, latencies);
+}
+
+async function measureEditor(platform: Platform, view: EditorView): Promise<Metrics> {
+  const original = view.state.doc.toString();
+  const metrics: Metrics = { ...(await typing(view, Math.floor(original.length / 2), "editor.typing")) };
+
+  const sources = await Promise.all(SAMPLE_SOURCES.map((path) => platform.readText(path)));
+  const project = sources.map((s) => `% ${s.path}\n${s.text}`).join("\n");
+  const projectLines = project.split("\n").length;
+  const large = Array.from({ length: Math.ceil(LARGE_DOC_MIN_LINES / projectLines) }, () => project).join("\n");
+  metrics["editor.large.lines"] = large.split("\n").length;
+  metrics["editor.large.loadMs"] = await toFrame(() =>
+    view.dispatch({ changes: { from: 0, to: view.state.doc.length, insert: large } }),
+  );
+  metrics["editor.large.jumpEndMs"] = await toFrame(() =>
+    view.dispatch({ selection: { anchor: view.state.doc.length }, scrollIntoView: true }),
+  );
+  Object.assign(metrics, await typing(view, Math.floor(large.length / 2), "editor.large.typing"));
+  view.dispatch({ changes: { from: 0, to: view.state.doc.length, insert: original }, selection: { anchor: 0 } });
+  return metrics;
+}
+
+async function measureViewer(ctx: DiagnosticsContext): Promise<Metrics> {
+  const viewer = ctx.pdfRef.current?.viewer();
+  if (!viewer) throw new Error("PDF viewer is not ready");
+  viewer.clearCache();
+  const cold: number[] = [];
+  for (let page = 1; page <= viewer.pageCount; page++) {
+    viewer.scrollToPage(page);
+    cold.push(await viewer.renderPage(page));
+  }
+  const metrics: Metrics = {
+    ...stats("pdf.pageRender", cold),
+    "pdf.pageRender.workerShare": viewer.workerRenderShare,
+    "pdf.scale": Math.round(viewer.scale * 1000) / 1000,
+  };
+  // The last pages are still cached: revisiting one only needs a frame.
+  metrics["pdf.cachedRevisitMs"] = await toFrame(() => viewer.scrollToPage(viewer.pageCount - 1));
+  // Page 1 was evicted: revisiting it re-renders.
+  metrics["pdf.evictedRevisitMs"] = await toFrame(async () => {
+    viewer.scrollToPage(1);
+    await viewer.renderPage(1);
+  });
+  // Zoom: the stretched bitmap shows on the next frame; the sharp render follows.
+  metrics["pdf.zoomPreviewMs"] = await toFrame(() => viewer.zoomBy(1.2));
+  metrics["pdf.zoomSharpMs"] = await viewer.renderPage(1);
+  viewer.fitToWidth();
+  return metrics;
+}
+
+/**
+ * The spike's "synced page reload" in isolation: fetch the PDF over IPC, open it, render one page.
+ * Run with pdf.js's renderer worker and on the main thread to compare them in this web view.
+ */
+async function measureReload(platform: Platform, ctx: DiagnosticsContext, scale: number): Promise<Metrics> {
+  const metrics: Metrics = {};
+  const ipc: number[] = [];
+  for (const mode of ["worker", "main"] as const) {
+    const totals: number[] = [];
+    let inWorker = 0;
+    for (let run = 0; run < RELOAD_RUNS; run++) {
+      const started = performance.now();
+      const ipcStarted = performance.now();
+      const bytes = await platform.readPdf(ctx.info.pdfFile);
+      ipc.push(performance.now() - ipcStarted);
+      const doc = await openPdf(bytes, { workerRendering: mode === "worker" });
+      const page = await doc.getPage(Math.min(5, doc.numPages));
+      const viewport = page.getViewport({ scale });
+      const canvas = document.createElement("canvas");
+      canvas.width = Math.floor(viewport.width * devicePixelRatio);
+      canvas.height = Math.floor(viewport.height * devicePixelRatio);
+      const transform = devicePixelRatio === 1 ? undefined : [devicePixelRatio, 0, 0, devicePixelRatio, 0, 0];
+      const task = page.render({ canvas, viewport, transform });
+      if (task.isWorkerRendering) inWorker++;
+      await task.promise;
+      totals.push(performance.now() - started);
+      await closePdf(doc);
+    }
+    Object.assign(metrics, stats(`pdf.reload.${mode}`, totals), {
+      [`pdf.reload.${mode}.workerShare`]: inWorker / RELOAD_RUNS,
+    });
+  }
+  return { ...metrics, ...stats("ipc.readPdf", ipc) };
+}
+
+export async function measureWorkload(platform: Platform, ctx: DiagnosticsContext): Promise<Array<[string, Metrics]>> {
+  const view = ctx.editorRef.current?.view();
+  if (!view) throw new Error("editor is not ready");
+  const editor = await measureEditor(platform, view);
+  const viewer = await measureViewer(ctx);
+  const reload = await measureReload(platform, ctx, viewer["pdf.scale"] ?? 1);
+  const env: Metrics = {
+    "env.devicePixelRatio": devicePixelRatio,
+    "env.offscreenCanvas": typeof OffscreenCanvas === "undefined" ? 0 : 1,
+    "env.hidden": document.visibilityState === "hidden" ? 1 : 0,
+    "env.rafFired": rafFired,
+    "env.rafMissed": rafMissed,
+  };
+  return [
+    ["measure.editor", editor],
+    ["measure.pdf", viewer],
+    ["measure.reload", reload],
+    ["measure.env", env],
+  ];
+}

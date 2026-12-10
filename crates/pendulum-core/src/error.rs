@@ -1,0 +1,56 @@
+//! The one error type every command can return. It crosses the boundary as `{ code, message }`.
+
+use schemars::JsonSchema;
+use serde::{Deserialize, Serialize};
+use ts_rs::TS;
+
+/// Machine-readable reason a command failed. The UI branches on this, never on `message`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub enum ErrorCode {
+    /// The payload is not a known command with well-formed arguments.
+    InvalidRequest,
+    /// The serialized payload is over [`crate::contract::MAX_REQUEST_BYTES`].
+    PayloadTooLarge,
+    /// The path is not a plain project-relative path, or it resolves outside its scope.
+    PathRejected,
+    /// The path is well-formed but no file exists there.
+    NotFound,
+    /// The file is over the size limit for its kind.
+    FileTooLarge,
+    /// The file is not valid UTF-8 text.
+    NotText,
+    /// The file is not a PDF.
+    NotPdf,
+    /// The program or its arguments are not on the process allowlist.
+    ProcessRejected,
+    /// An allowlisted program could not be run to completion.
+    ProcessFailed,
+    /// The command exists but is disabled in this session.
+    Forbidden,
+    /// An unexpected I/O failure.
+    Io,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS, JsonSchema, thiserror::Error)]
+#[error("{code:?}: {message}")]
+#[serde(deny_unknown_fields)]
+pub struct CoreError {
+    pub code: ErrorCode,
+    /// Human-readable detail. Never contains absolute paths from the user's machine.
+    pub message: String,
+}
+
+impl CoreError {
+    pub fn new(code: ErrorCode, message: impl Into<String>) -> Self {
+        Self { code, message: message.into() }
+    }
+
+    pub fn invalid(message: impl Into<String>) -> Self {
+        Self::new(ErrorCode::InvalidRequest, message)
+    }
+
+    pub fn path(message: impl Into<String>) -> Self {
+        Self::new(ErrorCode::PathRejected, message)
+    }
+}

@@ -1,0 +1,58 @@
+//! Generated contract artifacts: TypeScript types for the UI and a JSON Schema for reviewers and
+//! other transports. `tests/artifacts.rs` fails when the committed copies are stale; run
+//! `npm run contract` to regenerate them.
+
+use crate::contract::{
+    DiagnosticsReport, FileArgs, Request, Response, TextFile, ToolStatus, ToolchainStatus, WorkspaceInfo,
+};
+use crate::error::{CoreError, ErrorCode};
+use ts_rs::TS;
+
+/// Committed TypeScript bindings, relative to the repository root.
+pub const TYPESCRIPT_PATH: &str = "src/platform/bindings.ts";
+/// Committed JSON Schema, relative to the repository root.
+pub const SCHEMA_PATH: &str = "crates/pendulum-core/schema/contract.schema.json";
+
+pub fn typescript_bindings() -> String {
+    let cfg = ts_rs::Config::new();
+    let decls = [
+        Request::decl(&cfg),
+        FileArgs::decl(&cfg),
+        DiagnosticsReport::decl(&cfg),
+        Response::decl(&cfg),
+        WorkspaceInfo::decl(&cfg),
+        TextFile::decl(&cfg),
+        ToolchainStatus::decl(&cfg),
+        ToolStatus::decl(&cfg),
+        CoreError::decl(&cfg),
+        ErrorCode::decl(&cfg),
+    ];
+    let mut out =
+        String::from("// Generated from crates/pendulum-core by `npm run contract`. Do not edit by hand.\n\n");
+    for decl in decls {
+        out.push_str("export ");
+        out.push_str(&decl);
+        out.push_str("\n\n");
+    }
+    out.truncate(out.trim_end().len());
+    out.push('\n');
+    out
+}
+
+pub fn json_schema() -> String {
+    let mut generator = schemars::generate::SchemaSettings::draft2020_12().into_generator();
+    let request = generator.subschema_for::<Request>();
+    let response = generator.subschema_for::<Response>();
+    let error = generator.subschema_for::<CoreError>();
+    let defs = generator.take_definitions(true);
+    let schema = serde_json::json!({
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "title": "Pendulum core contract",
+        "description": "Requests the UI may send, and the JSON replies and errors it gets back. `file.readPdf` replies with raw PDF bytes instead of JSON. Generated from crates/pendulum-core; do not edit by hand.",
+        "properties": { "request": request, "response": response, "error": error },
+        "$defs": defs,
+    });
+    let mut text = serde_json::to_string_pretty(&schema).expect("schema serializes");
+    text.push('\n');
+    text
+}

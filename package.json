@@ -1,0 +1,56 @@
+{
+  "name": "pendulum",
+  "private": true,
+  "version": "0.1.0",
+  "description": "Pendulum: a local-first LaTeX editor for the desktop.",
+  "type": "module",
+  "engines": {
+    "node": ">=24"
+  },
+  "scripts": {
+    "dev": "tauri dev",
+    "dev:web": "vite",
+    "build": "tauri build",
+    "build:app": "tauri build --bundles app",
+    "build:web": "tsc --noEmit && vite build",
+    "test": "npm run test:web && npm run test:core",
+    "test:web": "vitest run",
+    "test:core": "cargo test --workspace",
+    "lint": "eslint . && tsc --noEmit && cargo fmt --all --check && cargo clippy --workspace --all-targets -- -D warnings",
+    "contract": "node scripts/contract.mjs",
+    "smoke": "node scripts/measure/run.mjs --smoke",
+    "measure": "node scripts/measure/run.mjs",
+    "tauri": "tauri"
+  },
+  "dependencies": {
+    "@codemirror/language": "6.13.1",
+    "@codemirror/legacy-modes": "6.5.5",
+    "@codemirror/state": "6.7.6",
+    "@codemirror/view": "6.44.2",
+    "@tauri-apps/api": "2.13.0",
+    "codemirror": "6.0.2",
+    "pdfjs-dist": "6.5.438",
+    "react": "19.3.1",
+    "react-dom": "19.3.1",
+    "react-resizable-panels": "4.27.2"
+  },
+  "devDependencies": {
+    "@eslint/js": "10.0.1",
+    "@tauri-apps/cli": "2.13.0",
+    "@testing-library/dom": "10.4.2",
+    "@testing-library/react": "16.3.3",
+    "@testing-library/user-event": "14.6.14",
+    "@types/node": "24.19.4",
+    "@types/react": "19.3.3",
+    "@types/react-dom": "19.3.0",
+    "@vitejs/plugin-react": "6.3.1",
+    "eslint": "10.16.0",
+    "eslint-plugin-react-hooks": "7.1.1",
+    "globals": "17.15.0",
+    "jsdom": "31.0.1",
+    "typescript": "6.0.3",
+    "typescript-eslint": "8.75.0",
+    "vite": "8.4.2",
+    "vitest": "5.1.2"
+  }
+}

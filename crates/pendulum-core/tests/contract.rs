@@ -1,0 +1,100 @@
+//! The command contract: what the UI may send, and what is rejected before any handler runs.
+
+use pendulum_core::contract::{FileArgs, MAX_PATH_BYTES, MAX_REQUEST_BYTES, Request, parse_request};
+use pendulum_core::error::ErrorCode;
+use serde_json::json;
+
+fn code_of(value: serde_json::Value) -> ErrorCode {
+    parse_request(value).expect_err("request should be rejected").code
+}
+
+#[test]
+fn accepts_every_documented_command() {
+    assert_eq!(parse_request(json!({ "command": "workspace.open" })).unwrap(), Request::WorkspaceOpen);
+    assert_eq!(
+        parse_request(json!({ "command": "file.readText", "args": { "path": "main.tex" } })).unwrap(),
+        Request::FileReadText(FileArgs { path: "main.tex".into() })
+    );
+    assert_eq!(
+        parse_request(json!({ "command": "file.readPdf", "args": { "path": "main.pdf" } })).unwrap(),
+        Request::FileReadPdf(FileArgs { path: "main.pdf".into() })
+    );
+    assert_eq!(parse_request(json!({ "command": "toolchain.detect" })).unwrap(), Request::ToolchainDetect);
+    let report = parse_request(json!({
+        "command": "diagnostics.report",
+        "args": { "event": "ready", "metrics": { "startup.readyMs": 412.5 } }
+    }))
+    .unwrap();
+    assert!(matches!(report, Request::DiagnosticsReport(_)));
+}
+
+#[test]
+fn rejects_unknown_commands() {
+    assert_eq!(code_of(json!({ "command": "process.spawn", "args": { "program": "sh" } })), ErrorCode::InvalidRequest);
+    assert_eq!(code_of(json!({ "command": "file.write", "args": { "path": "x" } })), ErrorCode::InvalidRequest);
+    assert_eq!(code_of(json!({ "command": "" })), ErrorCode::InvalidRequest);
+}
+
+#[test]
+fn rejects_payloads_that_are_not_command_objects() {
+    for value in [json!(null), json!("workspace.open"), json!(42), json!([]), json!({})] {
+        assert_eq!(code_of(value.clone()), ErrorCode::InvalidRequest, "{value}");
+    }
+}
+
+#[test]
+fn rejects_unknown_fields_at_every_level() {
+    assert_eq!(code_of(json!({ "command": "workspace.open", "extra": true })), ErrorCode::InvalidRequest);
+    assert_eq!(
+        code_of(json!({ "command": "file.readText", "args": { "path": "main.tex", "mode": "w" } })),
+        ErrorCode::InvalidRequest
+    );
+    // A no-argument command must not smuggle arguments, e.g. a program for toolchain.detect.
+    assert_eq!(
+        code_of(json!({ "command": "toolchain.detect", "args": { "program": "sh" } })),
+        ErrorCode::InvalidRequest
+    );
+}
+
+#[test]
+fn rejects_wrong_types_and_missing_arguments() {
+    assert_eq!(code_of(json!({ "command": "file.readText" })), ErrorCode::InvalidRequest);
+    assert_eq!(code_of(json!({ "command": "file.readText", "args": {} })), ErrorCode::InvalidRequest);
+    assert_eq!(code_of(json!({ "command": "file.readText", "args": { "path": 7 } })), ErrorCode::InvalidRequest);
+    assert_eq!(code_of(json!({ "command": "file.readText", "args": { "path": ["a"] } })), ErrorCode::InvalidRequest);
+    assert_eq!(
+        code_of(json!({ "command": "diagnostics.report", "args": { "event": "x", "metrics": { "a": "fast" } } })),
+        ErrorCode::InvalidRequest
+    );
+}
+
+#[test]
+fn rejects_empty_and_oversized_paths() {
+    assert_eq!(code_of(json!({ "command": "file.readText", "args": { "path": "" } })), ErrorCode::InvalidRequest);
+    let long = "a".repeat(MAX_PATH_BYTES + 1);
+    assert_eq!(code_of(json!({ "command": "file.readText", "args": { "path": long } })), ErrorCode::InvalidRequest);
+}
+
+#[test]
+fn rejects_oversized_requests_before_parsing() {
+    let huge = "a".repeat(MAX_REQUEST_BYTES);
+    assert_eq!(code_of(json!({ "command": "file.readText", "args": { "path": huge } })), ErrorCode::PayloadTooLarge);
+}
+
+#[test]
+fn rejects_malformed_diagnostics() {
+    let bad_event = json!({ "command": "diagnostics.report", "args": { "event": "Ready Now!", "metrics": {} } });
+    assert_eq!(code_of(bad_event), ErrorCode::InvalidRequest);
+    let metrics: serde_json::Map<String, serde_json::Value> = (0..200).map(|i| (format!("m{i}"), json!(1.0))).collect();
+    let too_many = json!({ "command": "diagnostics.report", "args": { "event": "ready", "metrics": metrics } });
+    assert_eq!(code_of(too_many), ErrorCode::InvalidRequest);
+}
+
+#[test]
+fn parses_from_json_text_too() {
+    assert_eq!(
+        pendulum_core::contract::parse_request_str(r#"{"command":"workspace.open"}"#).unwrap(),
+        Request::WorkspaceOpen
+    );
+    assert_eq!(pendulum_core::contract::parse_request_str("{not json").unwrap_err().code, ErrorCode::InvalidRequest);
+}
