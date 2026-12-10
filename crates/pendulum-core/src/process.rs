@@ -36,7 +36,10 @@ impl Program {
 }
 
 /// Every invocation the core may make: a program and the exact argument lists it may receive.
-pub const ALLOWLIST: &[(Program, &[&[&str]])] = &[(Program::Latexmk, &[&["-v"]])];
+///
+/// `-norc` comes first: latexmk runs the Perl in system, user and working-folder rc files
+/// (`.latexmkrc`) before it handles `-v`, and `shell_escape=f` doesn't cover that code.
+pub const ALLOWLIST: &[(Program, &[&[&str]])] = &[(Program::Latexmk, &[&["-norc", "-v"]])];
 
 /// Environment variables passed through to child processes. Everything else is cleared.
 const PASSTHROUGH_ENV: &[&str] = &["HOME", "USERPROFILE", "SystemRoot", "TEMP", "TMP", "TMPDIR", "LANG", "LC_ALL"];
@@ -200,7 +203,7 @@ fn kill_tree(child: &mut std::process::Child) {
     let _ = child.wait();
 }
 
-/// Extract the version from `latexmk -v` output (`... Version 4.86a`).
+/// Extract the version from `latexmk -norc -v` output (`... Version 4.86a`).
 pub fn parse_latexmk_version(output: &str) -> Option<String> {
     let rest = output.split("Version ").nth(1)?;
     rest.split_whitespace().next().map(str::to_string)
@@ -208,7 +211,7 @@ pub fn parse_latexmk_version(output: &str) -> Option<String> {
 
 /// Report whether latexmk is installed and which version it reports.
 pub fn detect_toolchain(search: &ToolchainSearch) -> ToolchainStatus {
-    let invocation = authorize("latexmk", &["-v"]).expect("latexmk -v is on the allowlist");
+    let invocation = authorize("latexmk", &["-norc", "-v"]).expect("latexmk -norc -v is on the allowlist");
     let found = find_program(invocation.program, &search.dirs).is_some();
     let version = if found { run(&invocation, search).ok().and_then(|out| parse_latexmk_version(&out)) } else { None };
     ToolchainStatus { latexmk: ToolStatus { found, version } }

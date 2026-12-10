@@ -7,9 +7,9 @@ use std::path::PathBuf;
 
 #[test]
 fn authorizes_the_allowlisted_invocation() {
-    let inv = authorize("latexmk", &["-v"]).unwrap();
+    let inv = authorize("latexmk", &["-norc", "-v"]).unwrap();
     assert_eq!(inv.program, Program::Latexmk);
-    assert_eq!(inv.args, vec!["-v".to_string()]);
+    assert_eq!(inv.args, vec!["-norc".to_string(), "-v".to_string()]);
 }
 
 #[test]
@@ -32,6 +32,8 @@ fn rejects_arguments_outside_the_allowlist() {
         &[],
         &["-e", "system('touch /tmp/pwned')"],
         &["-v", "-e", "x"],
+        // Without -norc, latexmk runs the Perl in any .latexmkrc it finds before printing its version.
+        &["-v"],
         &["-r", "evil.rc"],
         &["-shell-escape", "main.tex"],
         &["main.tex"],
@@ -94,6 +96,13 @@ mod running {
         unsafe { std::env::set_var("PENDULUM_TEST_SECRET", "leaked") };
         let status = detect_toolchain(&ToolchainSearch::new(vec![dir.path().to_path_buf()]));
         assert_eq!(status.latexmk.version.as_deref(), Some("env:none:f"));
+    }
+
+    #[test]
+    fn probes_the_version_without_reading_rc_files() {
+        let dir = fake_latexmk("IFS=_; echo \"Version args:$*\"");
+        let status = detect_toolchain(&ToolchainSearch::new(vec![dir.path().to_path_buf()]));
+        assert_eq!(status.latexmk.version.as_deref(), Some("args:-norc_-v"));
     }
 
     #[test]
