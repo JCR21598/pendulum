@@ -55,13 +55,15 @@ interface PageSlot {
   element: HTMLDivElement;
   canvas: HTMLCanvasElement | null;
   renderedScale: number | null;
+  /** Scale at which the last render failed; the pump won't retry until the scale changes. */
+  failedScale: number | null;
   task: RenderTask | null;
   pending: Promise<number> | null;
 }
 
 export class PdfViewer {
   readonly pageCount: number;
-  /** Resolves with the first page's render time once it is on screen. */
+  /** Resolves with the first page's render time once it is on screen; rejects if it can't render. */
   readonly firstRender: Promise<number>;
 
   #container: HTMLElement;
@@ -79,13 +81,19 @@ export class PdfViewer {
   #workerRenders = 0;
   #destroyed = false;
   #resolveFirst!: (ms: number) => void;
+  #rejectFirst!: (error: unknown) => void;
 
   private constructor(container: HTMLElement, slots: PageSlot[], pagesEl: HTMLDivElement) {
     this.#container = container;
     this.#slots = slots;
     this.#pagesEl = pagesEl;
     this.pageCount = slots.length;
-    this.firstRender = new Promise((resolve) => (this.#resolveFirst = resolve));
+    this.firstRender = new Promise((resolve, reject) => {
+      this.#resolveFirst = resolve;
+      this.#rejectFirst = reject;
+    });
+    // Callers that never await it (measurement runs) shouldn't see an unhandled rejection.
+    this.firstRender.catch(() => {});
 
     this.#observer = new IntersectionObserver((entries) => this.#onIntersect(entries), {
       root: container,
@@ -111,9 +119,9 @@ export class PdfViewer {
       element.className = "pdf-page";
       element.dataset.page = String(index + 1);
       element.setAttribute("role", "img");
-      element.setAttribute("aria-label", `Page ${index + 1} of ${pages.length}`);
+      element.setAttribute("aria-label", pageLabel(index, pages.length));
       pagesEl.append(element);
-      return { index, page, width, height, element, canvas: null, renderedScale: null, task: null, pending: null };
+      return { index, page, width, height, element, canvas: null, renderedScale: null, failedScale: null, task: null, pending: null };
     });
     container.replaceChildren(pagesEl);
     const viewer = new PdfViewer(container, slots, pagesEl);
@@ -214,7 +222,7 @@ export class PdfViewer {
     void this.#pump();
   }
 
-  /** Render visible pages that are stale, one at a time, in page order. */
+  /** Render visible pages that are stale, one at a time, in page order. Failed pages wait for a new scale. */
   async #pump() {
     if (this.#pumping) return;
     this.#pumping = true;
@@ -224,7 +232,7 @@ export class PdfViewer {
         const next = [...this.#visible]
           .sort((a, b) => a - b)
           .map((i) => this.#slots[i]!)
-          .find((slot) => slot.renderedScale !== this.#scale);
+          .find((slot) => slot.renderedScale !== this.#scale && slot.failedScale !== this.#scale);
         if (!next) return;
         await this.#render(next).catch(() => {});
       }
@@ -257,10 +265,15 @@ export class PdfViewer {
       if (task.isWorkerRendering) this.#workerRenders++;
       try {
         await task.promise;
+      } catch (error) {
+        // A render cancelled by a scale change is expected; the pump renders at the new scale.
+        if (!isCancellation(error) && !this.#destroyed) this.#markFailed(slot, scale, error);
+        throw error;
       } finally {
         slot.task = null;
       }
       if (this.#destroyed) return 0;
+      if (slot.failedScale !== null) this.#markRecovered(slot);
       // Swap in the sharp render; until now the old bitmap (if any) was shown stretched.
       if (slot.canvas) releaseCanvas(slot.canvas);
       slot.element.append(canvas);
@@ -276,6 +289,17 @@ export class PdfViewer {
     return slot.pending;
   }
 
+  #markFailed(slot: PageSlot, scale: number, error: unknown) {
+    slot.failedScale = scale;
+    slot.element.setAttribute("aria-label", `${pageLabel(slot.index, this.pageCount)} (could not be rendered)`);
+    if (slot.index === 0 || this.#lru.size === 0) this.#rejectFirst(error);
+  }
+
+  #markRecovered(slot: PageSlot) {
+    slot.failedScale = null;
+    slot.element.setAttribute("aria-label", pageLabel(slot.index, this.pageCount));
+  }
+
   #evictOverflow() {
     for (const index of this.#lru.overflow(MAX_CACHED_PAGES, (i) => this.#visible.has(i))) {
       this.#evict(this.#slots[index]!);
@@ -288,6 +312,14 @@ export class PdfViewer {
     slot.renderedScale = null;
     this.#lru.delete(slot.index);
   }
+}
+
+function pageLabel(index: number, count: number) {
+  return `Page ${index + 1} of ${count}`;
+}
+
+function isCancellation(error: unknown) {
+  return error instanceof Error && error.name === "RenderingCancelledException";
 }
 
 /** Free a canvas's bitmap now rather than at GC. Canvases handed to the renderer worker can't be resized. */
