@@ -2,11 +2,12 @@
 //! plain `/`-separated relative path that must resolve, after following symlinks, inside it.
 
 use crate::error::{CoreError, ErrorCode};
+use cap_fs_ext::{DirExt, FollowSymlinks, OpenOptionsFollowExt};
 use cap_std::ambient_authority;
-use cap_std::fs::Dir;
+use cap_std::fs::{Dir, OpenOptions};
 use std::fs::File;
-use std::io::ErrorKind;
-use std::path::{Path, PathBuf};
+use std::io::{self, ErrorKind};
+use std::path::{Component, Path, PathBuf};
 
 #[derive(Debug)]
 pub struct Scope {
@@ -61,9 +62,10 @@ impl Scope {
 
     /// Open a project-relative file for reading.
     ///
-    /// The path is checked with [`Scope::resolve`], then its canonical form is opened through the
-    /// handle on the root folder. A file or folder swapped for a symlink between the check and the
-    /// open still can't lead outside the root.
+    /// The path is checked with [`Scope::resolve`], then its canonical form, which has no symlinks
+    /// left, is opened one component at a time through the handle on the root folder without
+    /// following symlinks. A file or folder swapped for a symlink between the check and the open
+    /// fails to open, so it can't lead outside the root or into a Git folder.
     pub fn open(&self, rel: &str) -> Result<File, CoreError> {
         let resolved = self.resolve(rel)?;
         let inner = resolved
@@ -73,14 +75,28 @@ impl Scope {
     }
 
     fn open_beneath(&self, rel: &str, inner: &Path) -> Result<File, CoreError> {
-        let file = self
-            .dir
-            .open(inner)
-            .map_err(|e| match e.kind() {
-                ErrorKind::NotFound => CoreError::new(ErrorCode::NotFound, format!("{rel} does not exist")),
-                _ => CoreError::path(format!("{rel} could not be opened inside the allowed folder")),
-            })?
-            .into_std();
+        let opened = |e: io::Error| match e.kind() {
+            ErrorKind::NotFound => CoreError::new(ErrorCode::NotFound, format!("{rel} does not exist")),
+            _ => CoreError::path(format!("{rel} could not be opened inside the allowed folder")),
+        };
+        let mut names = Vec::new();
+        for component in inner.components() {
+            match component {
+                Component::Normal(name) => names.push(name),
+                _ => return Err(CoreError::path(format!("{rel} is not a plain relative path"))),
+            }
+        }
+        let Some(file_name) = names.pop() else {
+            return Err(CoreError::new(ErrorCode::NotFound, format!("{rel} is not a file")));
+        };
+        let mut parent: Option<Dir> = None;
+        for name in names {
+            let next = parent.as_ref().unwrap_or(&self.dir).open_dir_nofollow(name).map_err(opened)?;
+            parent = Some(next);
+        }
+        let mut options = OpenOptions::new();
+        options.read(true).follow(FollowSymlinks::No);
+        let file = parent.as_ref().unwrap_or(&self.dir).open_with(file_name, &options).map_err(opened)?.into_std();
         let is_file =
             file.metadata().map_err(|_| CoreError::new(ErrorCode::Io, format!("{rel} could not be read")))?.is_file();
         if !is_file {
@@ -134,6 +150,9 @@ mod tests {
         fs::write(project.path().join("main.tex"), "Main").unwrap();
         fs::write(outside.path().join("main.tex"), "secret").unwrap();
         fs::write(outside.path().join("intro.tex"), "secret").unwrap();
+        fs::create_dir(project.path().join(".git")).unwrap();
+        fs::write(project.path().join(".git/config"), "[core]").unwrap();
+        fs::write(project.path().join(".git/intro.tex"), "git internals").unwrap();
         let scope = Scope::new(project.path()).unwrap();
         (project, outside, scope)
     }
@@ -158,6 +177,26 @@ mod tests {
         let resolved = scope.resolve("chapters/intro.tex").unwrap();
         fs::remove_dir_all(project.path().join("chapters")).unwrap();
         symlink(outside.path(), project.path().join("chapters")).unwrap();
+        let err = scope.open_beneath("chapters/intro.tex", checked(&scope, &resolved)).unwrap_err();
+        assert_eq!(err.code, ErrorCode::PathRejected);
+    }
+
+    #[test]
+    fn a_file_swapped_for_a_symlink_into_git_after_the_check_is_not_opened() {
+        let (project, _outside, scope) = setup();
+        let resolved = scope.resolve("main.tex").unwrap();
+        fs::remove_file(project.path().join("main.tex")).unwrap();
+        symlink(".git/config", project.path().join("main.tex")).unwrap();
+        let err = scope.open_beneath("main.tex", checked(&scope, &resolved)).unwrap_err();
+        assert_eq!(err.code, ErrorCode::PathRejected);
+    }
+
+    #[test]
+    fn a_folder_swapped_for_a_symlink_into_git_after_the_check_is_not_opened() {
+        let (project, _outside, scope) = setup();
+        let resolved = scope.resolve("chapters/intro.tex").unwrap();
+        fs::remove_dir_all(project.path().join("chapters")).unwrap();
+        symlink(".git", project.path().join("chapters")).unwrap();
         let err = scope.open_beneath("chapters/intro.tex", checked(&scope, &resolved)).unwrap_err();
         assert_eq!(err.code, ErrorCode::PathRejected);
     }
