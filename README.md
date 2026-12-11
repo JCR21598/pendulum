@@ -3,9 +3,37 @@
 A local-first LaTeX editor for the desktop (macOS, Windows and Linux), built with Tauri 2: a Rust core and a
 TypeScript/React UI with CodeMirror 6 and PDF.js.
 
-**Status:** early foundation. The app opens a bundled sample project and shows its main source file next to its
-compiled PDF. Project opening, compiling and saving in the UI come in later stories; QA mode can already open
-projects, edit and save.
+**Status:** early foundation. Open any folder as a project (Open Folder…, or Recent), browse and organize its
+files in a tree, and edit them next to the compiled PDF. On first launch, and whenever the last project's folder is
+gone, the app opens a bundled sample project. Compiling and saving in the UI come in later stories; QA mode can
+already edit and save.
+
+## Projects
+
+A project is an ordinary folder of LaTeX sources; Pendulum never moves its files into a store of its own.
+
+- **Files** shows the folder as a tree, listed one folder at a time as you open them, so it works at any depth.
+  Right-click (or Shift+F10) for New File, New Folder, Rename or Move, Move to Trash and Set as Main File. F2 renames,
+  Delete moves to the Trash, and Mod+0 focuses the tree.
+- **Nothing is overwritten.** Creating, renaming or moving onto a name that is taken fails with a message instead.
+  New names must work on macOS, Windows and Linux (no `\ / : * ? " < > |`, no trailing dot or space, no reserved
+  Windows names such as `CON`).
+- **Deleting moves to the operating system's Trash**, after a confirmation that lists any unsaved changes it would
+  lose, so it can be undone from there.
+- Open files follow renames and moves, keeping unsaved changes and undo history.
+- **Recent projects** are kept on this machine, in the app's data folder (`recent-projects.json`), never in the
+  project. The app reopens the most recent project on launch.
+- **Shared settings** live in `pendulum.json` at the project root, so they travel with the project:
+
+  ```json
+  { "version": 1, "mainFile": "thesis.tex", "engine": "xelatex", "bibliography": "biber" }
+  ```
+
+  Every field is optional. `mainFile` defaults to `main.tex`, or the only `.tex` file at the top level; `engine` is
+  `pdflatex`, `xelatex` or `lualatex` (default `pdflatex`); `bibliography` is `auto`, `bibtex`, `biber` or `none`
+  (default `auto`: latexmk runs what the document needs). Missing or invalid values fall back to the defaults and are
+  listed under the header. A file Pendulum can't fully read (invalid JSON, or a newer `version`) is never rewritten.
+  Unknown keys are kept when the app updates the file. Moving the main file updates `mainFile`.
 
 ## Requirements
 
@@ -65,7 +93,7 @@ npm run qa:stop
 | `state` | `--text` | The state (below). |
 | `edit` | `<file> <line> <text>` | The state after the edit. Opens and shows the file first. |
 | `save` | `[<file>]` | The state after saving. Without a file, saves every file with unsaved changes. |
-| `open` | `<dir>`, `--main <file>` (default `main.tex`) | The state once the project is on screen. Unsaved edits are dropped. |
+| `open` | `<dir>`, `--main <file>` (default: the project's `pendulum.json`, else `main.tex` or the only top-level `.tex` file) | The state once the project is on screen. Unsaved edits are dropped. |
 | `screenshot` | `--out <file.png>` | `{ path, width, height }`. |
 | `ping` | | `{ pid, branch, title, window, runDir, appDataDir }`. |
 | `stop` (`npm run qa:stop`) | | `{ stopped, pid }`, plus a `reason` when it left the process running. |
@@ -107,7 +135,7 @@ How it works:
 ```
 src/                     React UI
   platform/              the only code that talks to the core (Tauri IPC); bindings.ts is generated
-  workspace/             editor (CodeMirror 6) and PDF preview (PDF.js) panes
+  workspace/             file tree (tree/), editor (CodeMirror 6) and PDF preview (PDF.js) panes, dialogs
   diagnostics/           measurement workload, loaded only for smoke and measure runs
   qa/                    QA bridge: runs QA commands in the UI, loaded only in QA mode
 crates/pendulum-core/    the core: command contract, dispatcher, file scope and process policy (no Tauri)
@@ -125,12 +153,16 @@ sends every request as one typed IPC command, `core_call`, carrying `{ command, 
 - **validates** each payload against the contract in `crates/pendulum-core/src/contract.rs`: unknown commands,
   unknown or missing fields, wrong types and oversized requests are rejected before anything runs;
 - **confines file access** to the project folder (sources) and the build output folder (PDFs). Paths must be plain
-  `/`-separated relative paths; absolute paths, `..`, `.git` and symlinks that lead outside are rejected. Saving
-  replaces an existing source file atomically and never creates new files;
+  `/`-separated relative paths; absolute paths, `..`, `.git` and symlinks that lead outside are rejected, for
+  listing, create, move and trash as for reads. Saving replaces an existing source file atomically. Renaming or
+  trashing a symlink acts on the link, never on what it points to;
+- **opens only folders the user picked**: `project.choose` shows the native folder picker from Rust, and
+  `project.openRecent` accepts only a path already in the recent list, so the UI can't name a folder itself;
 - **starts processes only from an allowlist** with fixed arguments, without a shell, with a cleared environment
   (`shell_escape=f`) and a timeout. The UI cannot name a program or pass arguments.
 
-The webview's Tauri capability grants only `core_call`, no plugins are installed, and the content security policy
+The webview's Tauri capability grants only `core_call`, no plugins are installed (the folder picker is the `rfd`
+crate, called from Rust), and the content security policy
 allows no network access. The contract is transport-agnostic: the TypeScript types (`src/platform/bindings.ts`) and
 a JSON Schema (`crates/pendulum-core/schema/contract.schema.json`) are generated from the Rust types, and tests fail
 when either is stale.
