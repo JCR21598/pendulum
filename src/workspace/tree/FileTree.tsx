@@ -41,7 +41,8 @@ function commandsFor(row: EntryRow | null, mainFile: string | null): TreeCommand
 const UNAVAILABLE_HINT: Record<EntryKind, string | undefined> = {
   file: undefined,
   folder: undefined,
-  unavailable: "Pendulum can't open this: it is a link that leads outside the project or nowhere, or its name can't be used.",
+  unavailable:
+    "Pendulum can't open this: it is a link to a folder (open the folder itself instead), a link that leads outside the project or nowhere, or its name can't be used.",
 };
 
 /**

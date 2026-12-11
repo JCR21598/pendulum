@@ -213,17 +213,16 @@ impl Core {
             Request::EntryMove(args) => {
                 let project = self.project();
                 let _settings = self.settings_lock.lock().unwrap_or_else(|e| e.into_inner());
-                let main_before = settings::load(&project.sources, None).main_file;
+                let main = settings::load(&project.sources, None).main_file;
+                let physical = main.as_deref().and_then(|m| project.sources.physical_path(m));
                 project.sources.move_entry(&args.from, &args.to)?;
-                follow_main_file(&project.sources, main_before.as_deref(), &args.from, &args.to);
+                let before = main.as_deref().zip(physical.as_deref());
+                follow_main_file(&project.sources, before, &args.from, &args.to);
                 json(Response::Workspace(project.info()))
             }
             Request::EntryTrash(args) => {
                 let project = self.project();
-                let path = project.sources.entry_path(&args.path)?;
-                (self.trash)(&path).map_err(|_| {
-                    CoreError::new(ErrorCode::Io, format!("{} could not be moved to the Trash", args.path))
-                })?;
+                project.sources.trash_entry(&args.path, |path| (self.trash)(path))?;
                 json(Response::Workspace(project.info()))
             }
             Request::ProjectChoose => {
@@ -287,13 +286,14 @@ impl Core {
 }
 
 /// When the main file named in `pendulum.json` moves (itself or a folder above it), point the
-/// setting at its new path. Best effort: if the file can't be updated, the next reply reports the
-/// stale setting as an issue.
-fn follow_main_file(sources: &Scope, main: Option<&str>, from: &str, to: &str) {
-    let Some(main) = main else { return };
-    let moved = if main == from {
+/// setting at its new path. `main` is where the main file really was before the move (see
+/// [`Scope::physical_path`]), so a setting that names it through a linked folder follows it too.
+/// Best effort: if the file can't be updated, the next reply reports the stale setting as an issue.
+fn follow_main_file(sources: &Scope, main: Option<(&str, &str)>, from: &str, to: &str) {
+    let Some((main, physical)) = main else { return };
+    let moved = if physical == from {
         to.to_string()
-    } else if let Some(rest) = main.strip_prefix(from).and_then(|r| r.strip_prefix('/')) {
+    } else if let Some(rest) = physical.strip_prefix(from).and_then(|r| r.strip_prefix('/')) {
         format!("{to}/{rest}")
     } else {
         return;

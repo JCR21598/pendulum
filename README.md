@@ -19,7 +19,10 @@ A project is an ordinary folder of LaTeX sources; Pendulum never moves its files
   New names must work on macOS, Windows and Linux (no `\ / : * ? " < > |`, no trailing dot or space, no reserved
   Windows names such as `CON`).
 - **Deleting moves to the operating system's Trash**, after a confirmation that lists any unsaved changes it would
-  lose, so it can be undone from there.
+  lose, so it can be restored from there. (The item is staged in a hidden folder at the project's top level on its
+  way, so the Trash's "Put Back" may not know its original folder; drag it back instead.)
+- Folders are shown at their own location only: a symlink to a folder shows as unavailable, so every file has one
+  path in the tree.
 - Open files follow renames and moves, keeping unsaved changes and undo history.
 - **Recent projects** are kept on this machine, in the app's data folder (`recent-projects.json`), never in the
   project. The app reopens the most recent project on launch.
@@ -157,8 +160,11 @@ sends every request as one typed IPC command, `core_call`, carrying `{ command, 
   unknown or missing fields, wrong types and oversized requests are rejected before anything runs;
 - **confines file access** to the project folder (sources) and the build output folder (PDFs). Paths must be plain
   `/`-separated relative paths; absolute paths, `..`, `.git` and symlinks that lead outside are rejected, for
-  listing, create, move and trash as for reads. Saving replaces an existing source file atomically. Renaming or
-  trashing a symlink acts on the link, never on what it points to;
+  listing, create, move and trash as for reads, and listing, create, move and trash also refuse paths through a
+  symlinked folder. Saving replaces an existing source file atomically. Renaming or trashing a symlink acts on the
+  link, never on what it points to. The Trash only takes paths, so an entry is first moved through the checked
+  folder handle into a fresh staging folder at the project's top level, and only that path is handed over;
+
 - **opens only folders the user picked**: `project.choose` shows the native folder picker from Rust, and
   `project.openRecent` accepts only a path already in the recent list, so the UI can't name a folder itself;
 - **starts processes only from an allowlist** with fixed arguments, without a shell, with a cleared environment

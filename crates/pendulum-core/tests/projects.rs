@@ -260,6 +260,31 @@ fn settings_updates_and_moves_keep_the_main_file_current() {
     assert!(info.settings.issues.is_empty());
 }
 
+#[cfg(unix)]
+#[test]
+fn a_main_file_named_through_a_linked_folder_follows_a_move_of_the_real_file() {
+    let f = fixture();
+    fs::create_dir(f.sample.path().join("src")).unwrap();
+    fs::write(f.sample.path().join("src/thesis.tex"), "").unwrap();
+    std::os::unix::fs::symlink("src", f.sample.path().join("alias")).unwrap();
+    fs::write(f.sample.path().join("pendulum.json"), r#"{ "version": 1, "mainFile": "alias/thesis.tex" }"#).unwrap();
+    assert_eq!(
+        workspace(call(&f.core, json!({ "command": "workspace.open" }))).main_file.as_deref(),
+        Some("alias/thesis.tex")
+    );
+    assert_eq!(
+        call(&f.core, json!({ "command": "entry.move", "args": { "from": "alias/thesis.tex", "to": "alias/t.tex" } })),
+        Err(ErrorCode::PathRejected),
+        "moves go through the folder's own path"
+    );
+    let info = workspace(call(
+        &f.core,
+        json!({ "command": "entry.move", "args": { "from": "src/thesis.tex", "to": "src/final.tex" } }),
+    ));
+    assert_eq!(info.main_file.as_deref(), Some("src/final.tex"));
+    assert!(info.settings.issues.is_empty(), "{:?}", info.settings.issues);
+}
+
 #[test]
 fn a_recent_list_that_cannot_be_saved_does_not_fail_the_open() {
     let sample = tempfile::tempdir().unwrap();

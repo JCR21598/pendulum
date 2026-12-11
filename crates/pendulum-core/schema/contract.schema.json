@@ -69,7 +69,7 @@
       "type": "string"
     },
     "EntryKind": {
-      "description": "What a listing shows for one entry. Symlinks show as what they lead to.",
+      "description": "What a listing shows for one entry. A symlink to a file inside the project shows as a file.",
       "oneOf": [
         {
           "enum": [
@@ -80,7 +80,7 @@
         },
         {
           "const": "unavailable",
-          "description": "Present but out of reach: a symlink that leads outside the project, into a Git folder or\nnowhere, or a name that can't be written as a project path (e.g. one containing `:`).",
+          "description": "Present but out of reach: a symlink to a folder, one that leads outside the project, into a\nGit folder or nowhere, or a name that can't be written as a project path (e.g. one\ncontaining `:`).",
           "type": "string"
         }
       ]

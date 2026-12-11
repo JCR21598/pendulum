@@ -4,6 +4,7 @@
 use pendulum_core::error::ErrorCode;
 use pendulum_core::scope::{EntryKind, Scope};
 use std::fs;
+use std::path::Path;
 use tempfile::TempDir;
 
 /// Deeper than four levels, with spaces and Unicode on the way.
@@ -151,16 +152,38 @@ fn moving_checks_both_ends() {
     assert_eq!(code(scope.move_entry("main.tex", "main?.tex")), ErrorCode::InvalidName);
 }
 
+/// A stand-in for the OS Trash: records the path it is given and deletes what is there.
+fn trash_into(given: &std::cell::RefCell<Vec<std::path::PathBuf>>) -> impl FnOnce(&Path) -> std::io::Result<()> + '_ {
+    move |path| {
+        given.borrow_mut().push(path.to_path_buf());
+        let meta = fs::symlink_metadata(path)?;
+        if meta.is_dir() { fs::remove_dir_all(path) } else { fs::remove_file(path) }
+    }
+}
+
+fn never(_: &Path) -> std::io::Result<()> {
+    panic!("nothing should reach the Trash")
+}
+
 #[test]
-fn entry_paths_point_inside_the_root_and_never_at_it() {
+fn trashing_hands_over_an_entry_inside_the_root_and_never_the_root() {
     let (dir, scope) = project();
-    let root = dir.path().canonicalize().unwrap();
-    assert_eq!(scope.entry_path("chapters/intro.tex").unwrap(), root.join("chapters/intro.tex"));
-    assert_eq!(scope.entry_path("chapters").unwrap(), root.join("chapters"));
-    assert_eq!(code(scope.entry_path("")), ErrorCode::PathRejected);
-    assert_eq!(code(scope.entry_path("..")), ErrorCode::PathRejected);
-    assert_eq!(code(scope.entry_path(".git")), ErrorCode::PathRejected);
-    assert_eq!(code(scope.entry_path("missing.tex")), ErrorCode::NotFound);
+    let given = std::cell::RefCell::new(Vec::new());
+    scope.trash_entry("chapters/intro.tex", trash_into(&given)).unwrap();
+    scope.trash_entry("Thèse finale", trash_into(&given)).unwrap();
+    let given = given.into_inner();
+    assert_eq!(
+        given.iter().map(|p| p.file_name().unwrap().to_str().unwrap()).collect::<Vec<_>>(),
+        ["intro.tex", "Thèse finale"]
+    );
+    assert!(given.iter().all(|p| p.parent().unwrap().parent().unwrap() == scope.root()));
+    assert!(!dir.path().join("chapters/intro.tex").exists() && !dir.path().join("Thèse finale").exists());
+    assert_eq!(names(&scope, "").len(), 2, "no staging folder left: {:?}", names(&scope, ""));
+    assert_eq!(fs::read_dir(dir.path()).unwrap().count(), 5, "nothing hidden left behind either");
+    assert_eq!(code(scope.trash_entry("", never)), ErrorCode::PathRejected);
+    assert_eq!(code(scope.trash_entry("..", never)), ErrorCode::PathRejected);
+    assert_eq!(code(scope.trash_entry(".git", never)), ErrorCode::PathRejected);
+    assert_eq!(code(scope.trash_entry("missing.tex", never)), ErrorCode::NotFound);
 }
 
 #[cfg(unix)]
@@ -187,13 +210,12 @@ mod symlinks {
         let (_dir, _outside, scope) = linked();
         let listed = names(&scope, "");
         let kind = |n: &str| listed.iter().find(|(name, _)| name == n).unwrap().1;
-        assert_eq!(kind("chapters-link"), EntryKind::Folder);
+        assert_eq!(kind("chapters-link"), EntryKind::Unavailable, "folders are only listed at their own path");
         assert_eq!(kind("main-link.tex"), EntryKind::File);
         assert_eq!(kind("out"), EntryKind::Unavailable);
         assert_eq!(kind("secret.tex"), EntryKind::Unavailable);
         assert_eq!(kind("broken.tex"), EntryKind::Unavailable);
         assert_eq!(kind("git-link"), EntryKind::Unavailable);
-        assert_eq!(names(&scope, "chapters-link").len(), 2);
     }
 
     #[test]
@@ -205,7 +227,7 @@ mod symlinks {
         assert_eq!(code(scope.move_entry("main.tex", "out/main.tex")), ErrorCode::PathRejected);
         assert_eq!(code(scope.move_entry("out/secret.tex", "stolen.tex")), ErrorCode::PathRejected);
         assert_eq!(code(scope.move_entry("main.tex", "git-link/main.tex")), ErrorCode::PathRejected);
-        assert_eq!(code(scope.entry_path("out/secret.tex")), ErrorCode::PathRejected);
+        assert_eq!(code(scope.trash_entry("out/secret.tex", never)), ErrorCode::PathRejected);
         assert_eq!(fs::read_dir(outside.path()).unwrap().count(), 1, "nothing was created outside");
         assert!(dir.path().join("main.tex").is_file());
     }
@@ -216,8 +238,11 @@ mod symlinks {
         scope.move_entry("secret.tex", "renamed-link.tex").unwrap();
         assert!(fs::symlink_metadata(dir.path().join("renamed-link.tex")).unwrap().file_type().is_symlink());
         assert_eq!(fs::read_to_string(outside.path().join("secret.tex")).unwrap(), "secret");
-        let root = dir.path().canonicalize().unwrap();
-        assert_eq!(scope.entry_path("out").unwrap(), root.join("out"));
+        let given = std::cell::RefCell::new(Vec::new());
+        scope.trash_entry("out", trash_into(&given)).unwrap();
+        assert_eq!(given.into_inner()[0].file_name().unwrap(), "out");
+        assert!(fs::symlink_metadata(dir.path().join("out")).is_err(), "the link is gone");
+        assert_eq!(fs::read_to_string(outside.path().join("secret.tex")).unwrap(), "secret");
     }
 
     #[test]
@@ -229,12 +254,31 @@ mod symlinks {
     }
 
     #[test]
-    fn folders_reached_through_inside_links_work() {
+    fn folders_are_not_reached_through_inside_links() {
+        // Each file has one path, so a move can't leave another path to it (an open file, the
+        // main-file setting) pointing at where it no longer is.
         let (dir, _outside, scope) = linked();
-        scope.create_file("chapters-link/new.tex").unwrap();
-        assert!(dir.path().join("chapters/new.tex").is_file());
-        scope.move_entry("chapters-link/new.tex", "new.tex").unwrap();
-        assert!(dir.path().join("new.tex").is_file());
+        assert_eq!(code(scope.list("chapters-link")), ErrorCode::PathRejected);
+        assert_eq!(code(scope.create_file("chapters-link/new.tex")), ErrorCode::PathRejected);
+        assert_eq!(code(scope.move_entry("chapters-link/intro.tex", "intro.tex")), ErrorCode::PathRejected);
+        assert_eq!(code(scope.move_entry("main.tex", "chapters-link/main.tex")), ErrorCode::PathRejected);
+        assert_eq!(code(scope.trash_entry("chapters-link/intro.tex", never)), ErrorCode::PathRejected);
+        assert!(dir.path().join("chapters/intro.tex").is_file() && dir.path().join("main.tex").is_file());
+        scope.move_entry("chapters-link", "renamed-link").unwrap();
+        assert!(fs::symlink_metadata(dir.path().join("renamed-link")).unwrap().file_type().is_symlink());
+        assert_eq!(scope.physical_path("renamed-link/intro.tex").as_deref(), Some("chapters/intro.tex"));
+    }
+
+    #[test]
+    fn a_case_only_rename_onto_a_distinct_hard_link_is_refused() {
+        let (dir, scope) = project();
+        let _ = fs::hard_link(dir.path().join("main.tex"), dir.path().join("MAIN.tex"));
+        let names: Vec<_> = fs::read_dir(dir.path()).unwrap().map(|e| e.unwrap().file_name()).collect();
+        if !names.iter().any(|n| n == "MAIN.tex") {
+            return; // a case-insensitive disk can't hold both names; the plain case rename test covers it
+        }
+        assert_eq!(code(scope.move_entry("main.tex", "MAIN.tex")), ErrorCode::AlreadyExists);
+        assert!(dir.path().join("main.tex").is_file() && dir.path().join("MAIN.tex").is_file());
     }
 
     #[test]

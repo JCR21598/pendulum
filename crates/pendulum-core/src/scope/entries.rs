@@ -1,9 +1,11 @@
 //! Folder listings and the operations that change a project's structure: create, move (which is
-//! also rename) and locating an entry for the Trash.
+//! also rename) and move to the Trash.
 //!
 //! Every folder on the way to an entry is checked on its canonical path, then opened one
 //! component at a time through the root's handle without following symlinks, as for reads and
-//! saves. The entry itself is never followed: renaming or trashing a symlink acts on the link.
+//! saves. Folders are only reached by their own path, never through a symlink to them, so each
+//! file has one path and a move can't leave another path to it stale. The entry itself is never
+//! followed: renaming or trashing a symlink acts on the link.
 
 use super::{Scope, check_relative, create_temp, opened};
 use crate::error::{CoreError, ErrorCode};
@@ -15,19 +17,21 @@ use serde::{Deserialize, Serialize};
 use std::ffi::OsStr;
 use std::io::{self, ErrorKind, Write};
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
 use ts_rs::TS;
 
 /// Most entries one folder listing returns; the rest are left out and the listing says so.
 pub const MAX_LIST_ENTRIES: usize = 5_000;
 
-/// What a listing shows for one entry. Symlinks show as what they lead to.
+/// What a listing shows for one entry. A symlink to a file inside the project shows as a file.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub enum EntryKind {
     File,
     Folder,
-    /// Present but out of reach: a symlink that leads outside the project, into a Git folder or
-    /// nowhere, or a name that can't be written as a project path (e.g. one containing `:`).
+    /// Present but out of reach: a symlink to a folder, one that leads outside the project, into a
+    /// Git folder or nowhere, or a name that can't be written as a project path (e.g. one
+    /// containing `:`).
     Unavailable,
 }
 
@@ -134,7 +138,10 @@ impl Scope {
             // On a case-insensitive disk `Main.tex` finds `main.tex`: renaming an entry to another
             // spelling of its own name is fine, anything else already there is not.
             Ok(existing)
-                if same_folder && same_spelling(&source.name, &target.name) && same_entry(&meta, &existing) =>
+                if same_folder
+                    && same_spelling(&source.name, &target.name)
+                    && same_entry(&meta, &existing)
+                    && !has_entry_named(&target.dir, &target.name).map_err(changed(to, "checked"))? =>
             {
                 return source.dir.rename(&source.name, &target.dir, &target.name).map_err(changed(from, "renamed"));
             }
@@ -151,29 +158,65 @@ impl Scope {
         })
     }
 
-    /// The absolute path of an existing file or folder, for the Trash, which only takes paths. Its
-    /// folders are checked like any other path; the entry itself is not followed, so a symlink is
-    /// trashed as a link. The root itself can't be named.
+    /// Move a file or folder to the Trash through `trash`, which, like the OS Trash, only takes a
+    /// path. The root itself can't be named.
     ///
-    /// Where the OS can say where an open folder is now (macOS, Linux), the path is built from the
-    /// parent folder handle opened during the check, not from the checked path: if a folder on the
-    /// way is swapped for a symlink afterwards, the path still names the folder that was checked,
-    /// and it must still be inside the root.
-    pub fn entry_path(&self, rel: &str) -> Result<PathBuf, CoreError> {
+    /// A path through the project's folders could change between the check and the Trash, so the
+    /// entry is first moved, through the folder handle opened during the check, into a new staging
+    /// folder directly inside the root. Only that folder's path goes to the Trash, once it is
+    /// confirmed to still be the folder made for it. If the Trash fails, the entry is moved back.
+    pub fn trash_entry(&self, rel: &str, trash: impl FnOnce(&Path) -> io::Result<()>) -> Result<(), CoreError> {
         let at = self.locate(rel)?;
-        self.trash_path(rel, &at)
+        self.trash_located(rel, at, trash)
     }
 
-    fn trash_path(&self, rel: &str, at: &Located) -> Result<PathBuf, CoreError> {
+    fn trash_located(
+        &self,
+        rel: &str,
+        at: Located,
+        trash: impl FnOnce(&Path) -> io::Result<()>,
+    ) -> Result<(), CoreError> {
         at.dir.symlink_metadata(&at.name).map_err(opened(rel))?;
-        let parent = match open_dir_path(&at.dir) {
-            Some(path) => path,
-            None => self.root.join(&at.parent),
-        };
-        if !parent.starts_with(&self.root) {
-            return Err(CoreError::path(format!("{rel} is no longer inside the project folder")));
+        let failed = || CoreError::new(ErrorCode::Io, format!("{rel} could not be moved to the Trash"));
+        let (stage_name, stage) = self.create_stage().map_err(changed(rel, "moved to the Trash"))?;
+        if let Err(e) = rename_noreplace(&at.dir, &at.name, &stage, &at.name) {
+            let _ = self.dir.remove_dir(&stage_name);
+            return Err(match e.kind() {
+                ErrorKind::CrossesDevices => CoreError::new(
+                    ErrorCode::Io,
+                    format!("{rel} is on another disk inside the project and can't be moved to the Trash"),
+                ),
+                _ => changed(rel, "moved to the Trash")(e),
+            });
         }
-        Ok(parent.join(&at.name))
+        let stage_path = self.root.join(&stage_name);
+        let trashed = if is_folder_at(&stage_path, &stage) {
+            trash(&stage_path.join(&at.name)).map_err(|_| failed())
+        } else {
+            Err(CoreError::path(format!("{rel} could not be moved to the Trash: the project folder changed")))
+        };
+        if trashed.is_err() && rename_noreplace(&stage, &at.name, &at.dir, &at.name).is_err() {
+            // Left where it can be found: say where, since the staging folder isn't listed.
+            return Err(CoreError::new(
+                ErrorCode::Io,
+                format!("{rel} could not be moved to the Trash or back; it is in the hidden folder {stage_name}"),
+            ));
+        }
+        let _ = self.dir.remove_dir(&stage_name);
+        trashed
+    }
+
+    /// A new, empty, uniquely named folder directly inside the root, and a handle on it.
+    fn create_stage(&self) -> io::Result<(String, Dir)> {
+        static COUNTER: AtomicU64 = AtomicU64::new(0);
+        loop {
+            let name = format!(".pendulum-trash-{}-{}", std::process::id(), COUNTER.fetch_add(1, Ordering::Relaxed));
+            match self.dir.create_dir(&name) {
+                Ok(()) => return Ok((name.clone(), self.dir.open_dir_nofollow(&name)?)),
+                Err(e) if e.kind() == ErrorKind::AlreadyExists => continue,
+                Err(e) => return Err(e),
+            }
+        }
     }
 
     /// Whether `rel` is an existing folder (`""` is the root).
@@ -186,7 +229,7 @@ impl Scope {
         if rel.is_empty() {
             return Ok(PathBuf::new());
         }
-        let inner = self.canonical_inner(rel, &check_relative(rel)?)?;
+        let inner = self.plain_inner(rel, &check_relative(rel)?)?;
         if !self.root.join(&inner).is_dir() {
             return Err(CoreError::new(ErrorCode::NotFound, format!("{rel} is not a folder")));
         }
@@ -210,7 +253,7 @@ impl Scope {
     fn locate(&self, rel: &str) -> Result<Located, CoreError> {
         let mut segments = check_relative(rel)?;
         let name = segments.pop().expect("check_relative returns at least one segment").to_string();
-        let parent = if segments.is_empty() { PathBuf::new() } else { self.canonical_inner(rel, &segments)? };
+        let parent = if segments.is_empty() { PathBuf::new() } else { self.plain_inner(rel, &segments)? };
         if !self.root.join(&parent).is_dir() {
             return Err(CoreError::new(ErrorCode::NotFound, format!("{}'s folder does not exist", rel)));
         }
@@ -218,18 +261,46 @@ impl Scope {
         Ok(Located { dir, parent, name })
     }
 
-    /// Locate now, compute the Trash path later: how a racing change between the two is tested.
+    /// The canonical path of `segments`, which must be the path as given: none of its folders
+    /// may be a symlink, even to somewhere inside the project.
+    fn plain_inner(&self, rel: &str, segments: &[&str]) -> Result<PathBuf, CoreError> {
+        let inner = self.canonical_inner(rel, segments)?;
+        if inner != segments.iter().collect::<PathBuf>() {
+            return Err(CoreError::path(format!("{rel} goes through a linked folder; use the folder it links to")));
+        }
+        Ok(inner)
+    }
+
+    /// Where `rel` really is, relative to the root: its folders resolved, its last segment not
+    /// followed. `None` if a folder on the way is missing or outside the project.
+    pub fn physical_path(&self, rel: &str) -> Option<String> {
+        let mut segments = check_relative(rel).ok()?;
+        let name = segments.pop()?;
+        let parent = if segments.is_empty() { PathBuf::new() } else { self.canonical_inner(rel, &segments).ok()? };
+        let mut path = parent.to_str()?.replace(std::path::MAIN_SEPARATOR, "/");
+        if !path.is_empty() {
+            path.push('/');
+        }
+        path.push_str(name);
+        Some(path)
+    }
+
+    /// Locate now, trash later: how a racing change between the two is tested.
     #[cfg(test)]
-    fn trash_path_after(&self, rel: &str, between: impl FnOnce()) -> Result<PathBuf, CoreError> {
+    fn trash_after(
+        &self,
+        rel: &str,
+        between: impl FnOnce(),
+        trash: impl FnOnce(&Path) -> io::Result<()>,
+    ) -> Result<(), CoreError> {
         let at = self.locate(rel)?;
         between();
-        self.trash_path(rel, &at)
+        self.trash_located(rel, at, trash)
     }
 
     fn link_kind(&self, rel: &str) -> EntryKind {
         let Ok(segments) = check_relative(rel) else { return EntryKind::Unavailable };
         match self.canonical_inner(rel, &segments).map(|inner| self.root.join(inner)) {
-            Ok(path) if path.is_dir() => EntryKind::Folder,
             Ok(path) if path.is_file() => EntryKind::File,
             _ => EntryKind::Unavailable,
         }
@@ -244,6 +315,7 @@ fn is_hidden(name: &str) -> bool {
     name.eq_ignore_ascii_case(".git")
         || name == ".DS_Store"
         || (name.starts_with('.') && name.contains(".pendulum-") && name.ends_with(".tmp"))
+        || name.starts_with(".pendulum-trash-")
 }
 
 /// Map a failed create, rename or move to an error the UI can explain.
@@ -259,36 +331,30 @@ fn changed<'a>(rel: &'a str, verb: &'a str) -> impl Fn(io::Error) -> CoreError +
 }
 
 /// Whether two names differ only in letter case. A hard link under another name is the same file
-/// too, but renaming onto it would do nothing, so that counts as taken.
+/// too, but renaming onto it would do nothing, so that counts as taken; so does a hard link whose
+/// name differs only in case on a case-sensitive disk (see `has_entry_named`).
 fn same_spelling(a: &str, b: &str) -> bool {
     a.to_lowercase() == b.to_lowercase()
 }
 
-/// Where an open folder is now, from the OS: real components only, no symlinks.
-#[cfg(target_os = "macos")]
-fn open_dir_path(dir: &Dir) -> Option<PathBuf> {
-    use std::ffi::{CStr, OsStr};
-    use std::os::fd::AsRawFd;
-    use std::os::unix::ffi::OsStrExt;
-    let mut buf = vec![0u8; libc::PATH_MAX as usize];
-    // SAFETY: F_GETPATH writes a NUL-terminated path of at most PATH_MAX bytes into `buf`.
-    let rc = unsafe { libc::fcntl(dir.as_raw_fd(), libc::F_GETPATH, buf.as_mut_ptr()) };
-    if rc == -1 {
-        return None;
+/// Whether `dir` holds an entry spelled exactly `name`, not just one a case-insensitive disk
+/// matches to it.
+fn has_entry_named(dir: &Dir, name: &str) -> io::Result<bool> {
+    for entry in dir.entries()? {
+        if entry?.file_name() == OsStr::new(name) {
+            return Ok(true);
+        }
     }
-    let path = CStr::from_bytes_until_nul(&buf).ok()?;
-    Some(PathBuf::from(OsStr::from_bytes(path.to_bytes())))
+    Ok(false)
 }
 
-#[cfg(target_os = "linux")]
-fn open_dir_path(dir: &Dir) -> Option<PathBuf> {
-    use std::os::fd::AsRawFd;
-    std::fs::read_link(format!("/proc/self/fd/{}", dir.as_raw_fd())).ok().filter(|p| p.is_absolute())
-}
-
-#[cfg(not(any(target_os = "macos", target_os = "linux")))]
-fn open_dir_path(_dir: &Dir) -> Option<PathBuf> {
-    None
+/// Whether `path` is a real folder (not a symlink) and the one `dir` has open.
+fn is_folder_at(path: &Path, dir: &Dir) -> bool {
+    let Ok(meta) = std::fs::symlink_metadata(path) else { return false };
+    let Ok(open) = dir.dir_metadata() else { return false };
+    let meta = Metadata::from_just_metadata(meta);
+    // Where a path lookup can't give a file id (Windows), the folder check is all there is.
+    meta.is_dir() && (meta.ino() == 0 || same_entry(&open, &meta))
 }
 
 /// Whether two entries are the same file or folder (same device and file id).
@@ -355,6 +421,7 @@ mod tests {
     use super::*;
     use std::fs;
     use std::os::unix::fs::symlink;
+    use std::sync::Mutex;
 
     #[test]
     fn a_folder_swapped_for_an_outside_symlink_before_trashing_is_not_followed() {
@@ -364,28 +431,52 @@ mod tests {
         fs::write(project.path().join("chapters/intro.tex"), "mine").unwrap();
         fs::write(outside.path().join("intro.tex"), "secret").unwrap();
         let scope = Scope::new(project.path()).unwrap();
-        let path = scope
-            .trash_path_after("chapters/intro.tex", || {
-                fs::rename(project.path().join("chapters"), project.path().join("moved")).unwrap();
-                symlink(outside.path(), project.path().join("chapters")).unwrap();
-            })
+        let given = Mutex::new(None);
+        scope
+            .trash_after(
+                "chapters/intro.tex",
+                || {
+                    fs::rename(project.path().join("chapters"), project.path().join("moved")).unwrap();
+                    symlink(outside.path(), project.path().join("chapters")).unwrap();
+                },
+                |path| {
+                    *given.lock().unwrap() = Some(path.to_path_buf());
+                    assert_eq!(fs::read_to_string(path).unwrap(), "mine", "the checked file, staged");
+                    fs::remove_file(path)
+                },
+            )
             .unwrap();
-        assert_eq!(path, scope.root().join("moved/intro.tex"), "the checked folder, wherever it is now");
-        assert!(!path.starts_with(outside.path().canonicalize().unwrap()));
+        let path = given.into_inner().unwrap().unwrap();
+        assert_eq!(path.parent().unwrap().parent().unwrap(), scope.root(), "staged directly inside the root");
+        assert_eq!(fs::read_to_string(outside.path().join("intro.tex")).unwrap(), "secret");
+        assert!(!project.path().join("moved/intro.tex").exists());
+        assert!(!path.parent().unwrap().exists(), "the staging folder is removed");
     }
 
     #[test]
-    fn a_checked_folder_moved_outside_the_root_is_refused() {
-        let base = tempfile::tempdir().unwrap();
-        let project = base.path().join("project");
-        fs::create_dir_all(project.join("chapters")).unwrap();
-        fs::write(project.join("chapters/intro.tex"), "mine").unwrap();
-        let scope = Scope::new(&project).unwrap();
-        let err = scope
-            .trash_path_after("chapters/intro.tex", || {
-                fs::rename(project.join("chapters"), base.path().join("elsewhere")).unwrap()
-            })
-            .unwrap_err();
-        assert_eq!(err.code, ErrorCode::PathRejected);
+    fn a_failed_trash_puts_the_entry_back() {
+        let project = tempfile::tempdir().unwrap();
+        fs::create_dir(project.path().join("chapters")).unwrap();
+        fs::write(project.path().join("chapters/intro.tex"), "mine").unwrap();
+        let scope = Scope::new(project.path()).unwrap();
+        let err = scope.trash_entry("chapters/intro.tex", |_| Err(io::Error::other("no Trash here"))).unwrap_err();
+        assert_eq!(err.code, ErrorCode::Io);
+        assert_eq!(fs::read_to_string(project.path().join("chapters/intro.tex")).unwrap(), "mine");
+        let left: Vec<_> = fs::read_dir(project.path()).unwrap().map(|e| e.unwrap().file_name()).collect();
+        assert_eq!(left, vec![std::ffi::OsString::from("chapters")], "no staging folder left behind");
+    }
+
+    #[test]
+    fn a_staging_folder_swapped_for_a_symlink_is_not_trusted() {
+        let project = tempfile::tempdir().unwrap();
+        let outside = tempfile::tempdir().unwrap();
+        let scope = Scope::new(project.path()).unwrap();
+        let (name, dir) = scope.create_stage().unwrap();
+        assert!(is_hidden(&name), "staging folders are not listed");
+        let path = scope.root().join(&name);
+        assert!(is_folder_at(&path, &dir));
+        fs::rename(&path, project.path().join("elsewhere")).unwrap();
+        symlink(outside.path(), &path).unwrap();
+        assert!(!is_folder_at(&path, &dir), "a symlink at the staging path is not the staging folder");
     }
 }
