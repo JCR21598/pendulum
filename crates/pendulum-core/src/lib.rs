@@ -13,3 +13,4 @@ pub mod names;
 pub mod process;
 pub mod qa;
 pub mod scope;
+pub mod settings;

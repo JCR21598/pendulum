@@ -1,0 +1,161 @@
+//! `pendulum.json`: a small versioned file with the main file, engine and bibliography backend.
+//! Missing values fall back to defaults; bad ones are reported and never silently rewritten.
+
+use pendulum_core::error::ErrorCode;
+use pendulum_core::scope::Scope;
+use pendulum_core::settings::{Bibliography, Engine, SettingsUpdate, load, update};
+use serde_json::{Value, json};
+use std::fs;
+use tempfile::TempDir;
+
+fn project(files: &[(&str, &str)]) -> (TempDir, Scope) {
+    let dir = tempfile::tempdir().unwrap();
+    for (path, text) in files {
+        let path = dir.path().join(path);
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::write(path, text).unwrap();
+    }
+    let scope = Scope::new(dir.path()).unwrap();
+    (dir, scope)
+}
+
+fn settings_json(dir: &TempDir) -> Value {
+    serde_json::from_str(&fs::read_to_string(dir.path().join("pendulum.json")).unwrap()).unwrap()
+}
+
+fn issue_fields(scope: &Scope) -> Vec<Option<String>> {
+    load(scope, None).issues.into_iter().map(|i| i.field).collect()
+}
+
+#[test]
+fn without_a_file_the_defaults_apply() {
+    let (_dir, scope) = project(&[("main.tex", ""), ("other.tex", "")]);
+    let settings = load(&scope, None);
+    assert_eq!(settings.main_file.as_deref(), Some("main.tex"));
+    assert_eq!(settings.engine, Engine::Pdflatex);
+    assert_eq!(settings.bibliography, Bibliography::Auto);
+    assert!(!settings.has_file);
+    assert!(settings.writable);
+    assert!(settings.issues.is_empty());
+}
+
+#[test]
+fn the_only_top_level_tex_file_is_the_default_main() {
+    let (_dir, scope) = project(&[("thesis.tex", ""), ("chapters/one.tex", ""), ("refs.bib", "")]);
+    assert_eq!(load(&scope, None).main_file.as_deref(), Some("thesis.tex"));
+}
+
+#[test]
+fn no_obvious_main_file_is_reported() {
+    let (_dir, scope) = project(&[("a.tex", ""), ("b.tex", "")]);
+    let settings = load(&scope, None);
+    assert_eq!(settings.main_file, None);
+    assert_eq!(settings.issues[0].field.as_deref(), Some("mainFile"));
+}
+
+#[test]
+fn reads_every_setting() {
+    let file =
+        json!({ "version": 1, "mainFile": "src/Thèse finale.tex", "engine": "xelatex", "bibliography": "biber" });
+    let (_dir, scope) =
+        project(&[("pendulum.json", &file.to_string()), ("src/Thèse finale.tex", ""), ("main.tex", "")]);
+    let settings = load(&scope, None);
+    assert_eq!(settings.main_file.as_deref(), Some("src/Thèse finale.tex"));
+    assert_eq!(settings.engine, Engine::Xelatex);
+    assert_eq!(settings.bibliography, Bibliography::Biber);
+    assert!(settings.has_file && settings.writable && settings.issues.is_empty());
+}
+
+#[test]
+fn bad_values_are_reported_and_replaced_by_defaults() {
+    let file =
+        json!({ "version": 1, "mainFile": "missing.tex", "engine": "tectonic", "bibliography": 3, "colour": "blue" });
+    let (_dir, scope) = project(&[("pendulum.json", &file.to_string()), ("main.tex", "")]);
+    let settings = load(&scope, None);
+    assert_eq!(settings.main_file.as_deref(), Some("main.tex"));
+    assert_eq!(settings.engine, Engine::Pdflatex);
+    assert_eq!(settings.bibliography, Bibliography::Auto);
+    assert!(settings.writable, "a file with bad values can still be corrected through updates");
+    let mut fields: Vec<_> = settings.issues.iter().map(|i| i.field.clone().unwrap()).collect();
+    fields.sort();
+    assert_eq!(fields, ["bibliography", "colour", "engine", "mainFile"]);
+    let main = settings.issues.iter().find(|i| i.field.as_deref() == Some("mainFile")).unwrap();
+    assert!(main.message.contains("Using main.tex"), "{}", main.message);
+}
+
+#[test]
+fn main_files_must_be_tex_files_inside_the_project() {
+    for main in ["../outside.tex", "refs.bib", "/etc/passwd", "chapters", ".git/x.tex"] {
+        let file = json!({ "version": 1, "mainFile": main });
+        let (_dir, scope) = project(&[("pendulum.json", &file.to_string()), ("refs.bib", ""), ("chapters/a.tex", "")]);
+        let settings = load(&scope, None);
+        assert_eq!(settings.main_file, None, "{main}");
+        assert_eq!(issue_fields(&scope).len(), 1, "{main}");
+    }
+}
+
+#[test]
+fn unreadable_files_are_reported_and_never_rewritten() {
+    for text in ["{ not json", "[1, 2]", r#"{ "version": 2, "engine": "lualatex" }"#, r#"{ "version": "one" }"#] {
+        let (dir, scope) = project(&[("pendulum.json", text), ("main.tex", "")]);
+        let settings = load(&scope, None);
+        assert_eq!(settings.engine, Engine::Pdflatex, "{text}");
+        assert!(!settings.writable, "{text}");
+        assert_eq!(settings.issues[0].field, None, "{text}");
+        let err = update(&scope, &SettingsUpdate { engine: Some(Engine::Xelatex), ..Default::default() }).unwrap_err();
+        assert_eq!(err.code, ErrorCode::InvalidRequest, "{text}");
+        assert_eq!(fs::read_to_string(dir.path().join("pendulum.json")).unwrap(), text);
+    }
+}
+
+#[test]
+fn a_newer_version_says_so() {
+    let (_dir, scope) = project(&[("pendulum.json", r#"{ "version": 7 }"#)]);
+    assert!(load(&scope, None).issues[0].message.contains("newer Pendulum"));
+}
+
+#[test]
+fn a_missing_version_is_read_as_the_current_one() {
+    let (dir, scope) = project(&[("pendulum.json", r#"{ "engine": "lualatex" }"#), ("main.tex", "")]);
+    assert_eq!(load(&scope, None).engine, Engine::Lualatex);
+    update(&scope, &SettingsUpdate::default()).unwrap();
+    assert_eq!(settings_json(&dir), json!({ "version": 1, "engine": "lualatex" }));
+}
+
+#[test]
+fn updates_create_the_file_with_a_version() {
+    let (dir, scope) = project(&[("main.tex", ""), ("thesis.tex", "")]);
+    update(&scope, &SettingsUpdate { main_file: Some("thesis.tex".into()), ..Default::default() }).unwrap();
+    assert_eq!(settings_json(&dir), json!({ "version": 1, "mainFile": "thesis.tex" }));
+    assert_eq!(load(&scope, None).main_file.as_deref(), Some("thesis.tex"));
+}
+
+#[test]
+fn updates_change_only_the_given_settings_and_keep_unknown_keys() {
+    let file = json!({ "version": 1, "mainFile": "main.tex", "engine": "xelatex", "custom": { "keep": true } });
+    let (dir, scope) = project(&[("pendulum.json", &file.to_string()), ("main.tex", "")]);
+    update(&scope, &SettingsUpdate { bibliography: Some(Bibliography::None), ..Default::default() }).unwrap();
+    assert_eq!(
+        settings_json(&dir),
+        json!({ "version": 1, "mainFile": "main.tex", "engine": "xelatex", "bibliography": "none", "custom": { "keep": true } })
+    );
+}
+
+#[test]
+fn updates_reject_main_files_that_cannot_be_used() {
+    let (dir, scope) = project(&[("main.tex", ""), ("refs.bib", "")]);
+    for main in ["missing.tex", "refs.bib", "../x.tex"] {
+        assert!(
+            update(&scope, &SettingsUpdate { main_file: Some(main.into()), ..Default::default() }).is_err(),
+            "{main}"
+        );
+    }
+    assert!(!dir.path().join("pendulum.json").exists());
+}
+
+#[test]
+fn a_host_override_takes_the_place_of_the_files_main() {
+    let file = json!({ "version": 1, "mainFile": "main.tex" });
+    let (_dir, scope) = project(&[("pendulum.json", &file.to_string()), ("main.tex", ""), ("other.tex", "")]);
+    assert_eq!(load(&scope, Some("other.tex")).main_file.as_deref(), Some("other.tex"));
+}

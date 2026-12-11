@@ -5,12 +5,13 @@
 //! component at a time through the root's handle without following symlinks, as for reads and
 //! saves. The entry itself is never followed: renaming or trashing a symlink acts on the link.
 
-use super::{Scope, check_relative, opened};
+use super::{Scope, check_relative, create_temp, opened};
 use crate::error::{CoreError, ErrorCode};
 use crate::names::check_new_name;
 use cap_fs_ext::{DirExt, FollowSymlinks, MetadataExt, OpenOptionsFollowExt};
 use cap_std::fs::{Dir, Metadata, OpenOptions};
-use std::io::{self, ErrorKind};
+use std::ffi::OsStr;
+use std::io::{self, ErrorKind, Write};
 use std::path::{Path, PathBuf};
 
 /// Most entries one folder listing returns; the rest are left out and the listing says so.
@@ -84,6 +85,23 @@ impl Scope {
         let mut options = OpenOptions::new();
         options.write(true).create_new(true).follow(FollowSymlinks::No);
         at.dir.open_with(&at.name, &options).map(drop).map_err(changed(rel, "created"))
+    }
+
+    /// Create a file holding `contents`. It is written to a temporary file first and renamed into
+    /// place without replacing anything, so the new file appears complete or not at all.
+    pub fn create_file_with(&self, rel: &str, contents: &[u8]) -> Result<(), CoreError> {
+        let at = self.locate(rel)?;
+        check_new_name(&at.name)?;
+        let (temp_name, mut temp) = create_temp(&at.dir, OsStr::new(&at.name)).map_err(changed(rel, "created"))?;
+        let temp_name = temp_name.to_string_lossy().into_owned();
+        let written = temp
+            .write_all(contents)
+            .and_then(|()| temp.sync_all())
+            .and_then(|()| rename_noreplace(&at.dir, &temp_name, &at.dir, &at.name));
+        if written.is_err() {
+            let _ = at.dir.remove_file(&temp_name);
+        }
+        written.map_err(changed(rel, "created"))
     }
 
     /// Create an empty folder. Fails if anything already exists at `rel`.
