@@ -12,5 +12,6 @@ pub mod files;
 pub mod names;
 pub mod process;
 pub mod qa;
+pub mod recent;
 pub mod scope;
 pub mod settings;
