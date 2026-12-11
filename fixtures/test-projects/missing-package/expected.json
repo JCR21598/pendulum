@@ -1,0 +1,17 @@
+{
+  "name": "missing-package",
+  "category": "broken",
+  "description": "Missing package \\usepackage{doesnotexist} on main.tex line 2.",
+  "engine": "pdflatex",
+  "mains": ["main.tex"],
+  "outcome": "error",
+  "expectPdf": false,
+  "expectDiagnostics": [
+    {
+      "severity": "error",
+      "file": "main.tex",
+      "line": 2,
+      "messageContains": "doesnotexist.sty' not found"
+    }
+  ]
+}

@@ -1,0 +1,30 @@
+{
+  "name": "paper",
+  "category": "working",
+  "description": "Representative ~31-page paper with nested sections, PNG/JPG/PDF figures, and both BibTeX (reused from fixtures/sample/project) and Biber variants.",
+  "baseProject": "../../sample/project",
+  "engine": "pdflatex",
+  "mains": ["main.tex", "main-biber.tex"],
+  "outcome": "success",
+  "expectPdf": true,
+  "pages": [29, 33],
+  "expectText": [
+    "Representative paper fixture",
+    "EDITMARKER0",
+    "Figure caption number 13",
+    "Table caption 6"
+  ],
+  "forbidText": ["??", "[?]"],
+  "minCitations": 20,
+  "expectBibText": [
+    "Frequency amplitude pendulum have by we at resonance",
+    "Solution these hypothesis analysis noise observation",
+    "Period frequency estimate as apparatus stability"
+  ],
+  "minRasterFigures": 6,
+  "synctexProbe": {
+    "file": "sections/03/sub/s01.tex",
+    "line": 3
+  },
+  "expectDiagnostics": []
+}

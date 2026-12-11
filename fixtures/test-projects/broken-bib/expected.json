@@ -1,0 +1,17 @@
+{
+  "name": "broken-bib",
+  "category": "broken",
+  "description": "BibTeX entry missing a comma; error points to references.bib line 3.",
+  "engine": "pdflatex",
+  "mains": ["main.tex"],
+  "outcome": "error",
+  "expectPdf": false,
+  "expectDiagnostics": [
+    {
+      "severity": "error",
+      "file": "references.bib",
+      "line": 3,
+      "messageContains": "expecting a"
+    }
+  ]
+}

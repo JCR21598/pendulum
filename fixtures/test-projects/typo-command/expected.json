@@ -1,0 +1,17 @@
+{
+  "name": "typo-command",
+  "category": "broken",
+  "description": "Undefined control sequence \\textbff at chapters/intro.tex line 12.",
+  "engine": "pdflatex",
+  "mains": ["main.tex"],
+  "outcome": "error",
+  "expectPdf": false,
+  "expectDiagnostics": [
+    {
+      "severity": "error",
+      "file": "chapters/intro.tex",
+      "line": 12,
+      "messageContains": "Undefined control sequence"
+    }
+  ]
+}
