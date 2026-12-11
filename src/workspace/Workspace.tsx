@@ -227,6 +227,8 @@ export function Workspace() {
   const [busy, setBusy] = useState(false);
   const [notice, setNotice] = useState<Notice | null>(null);
   const treeRef = useRef<TreeHandle>(null);
+  /** Counts finished renames, moves and trashes, so reads that straddle one can be dropped. */
+  const moves = useRef(0);
   const editorRef = useRef<EditorHandle>(null);
   const pdfRef = useRef<PdfHandle>(null);
   // The latest load, PDF progress and active file, for code outside React's render (QA).
@@ -375,9 +377,14 @@ export function Workspace() {
   const openFile = async (path: string) => {
     if (!documents) return;
     if (!documents.has(path)) {
+      const before = moves.current;
       try {
         const file = await platform.readText(path);
-        documents.open(path, createEditorState(path, file.text));
+        // A rename, move or trash finished while reading (or the project changed): `path` may name
+        // something else now, so drop this read rather than open a file at a stale path.
+        const current = live.current.load.status === "ready" ? live.current.load.loaded.documents : null;
+        if (moves.current !== before || current !== documents) return;
+        if (!documents.has(path)) documents.open(path, createEditorState(path, file.text));
       } catch (error) {
         const why =
           error instanceof PlatformError && error.code === "notText"
@@ -440,6 +447,7 @@ export function Workspace() {
     void change(
       () => platform.moveEntry(from, to),
       () => {
+        moves.current++;
         documents?.rename(from, to, relabelEditorState);
         if (activePath !== null && isWithin(activePath, from)) activate(rebase(activePath, from, to));
         tree.moved(from, to);
@@ -455,6 +463,7 @@ export function Workspace() {
     void change(
       () => platform.trashEntry(path),
       () => {
+        moves.current++;
         documents?.close(path);
         if (activePath !== null && isWithin(activePath, path)) activate(null);
         setSelected(parentOf(path) || null);

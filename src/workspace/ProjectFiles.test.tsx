@@ -310,3 +310,49 @@ describe("project settings", () => {
     expect(issues.textContent).toContain('engine "tectonic" isn\'t supported.');
   });
 });
+
+/** A promise to settle by hand, for replies that arrive late. */
+function deferred<T>() {
+  let resolve!: (value: T) => void;
+  const promise = new Promise<T>((r) => (resolve = r));
+  return { promise, resolve };
+}
+
+describe("late replies", () => {
+  it("never lets an old project's listing replace the new project's tree", async () => {
+    const p = project();
+    const oldListing = deferred<Awaited<ReturnType<Platform["listFolder"]>>>();
+    const real = p.platform.listFolder;
+    let rootCalls = 0;
+    p.platform.listFolder = (path) => (path === "" && ++rootCalls === 1 ? oldListing.promise : real(path));
+    p.platform.chooseProject = () => p.platform.openWorkspace();
+    render(
+      <PlatformProvider platform={p.platform}>
+        <Workspace />
+      </PlatformProvider>,
+    );
+    await userEvent.click(await screen.findByRole("button", { name: "Open Folder…" }));
+    expect(await item("refs.bib")).toBeTruthy();
+    await act(async () => oldListing.resolve({ path: "", entries: [{ name: "stale.tex", path: "stale.tex", kind: "file" }], truncated: false }));
+    expect(screen.queryByRole("treeitem", { name: /^stale\.tex/ })).toBeNull();
+    expect(await item("refs.bib")).toBeTruthy();
+  });
+
+  it("drops a file read that finishes after its folder was moved", async () => {
+    const p = project();
+    const read = deferred<{ path: string; text: string }>();
+    const real = p.platform.readText;
+    p.platform.readText = (path) => (path === "chapters/intro.tex" ? read.promise : real(path));
+    await open(p);
+    await expandPath("chapters");
+    await userEvent.click(await item("intro.tex")); // the read is still on its way
+    await contextMenu("chapters", /rename or move/i);
+    const input = within(await screen.findByRole("dialog")).getByRole("textbox");
+    await userEvent.clear(input);
+    await userEvent.type(input, "parts{Enter}");
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+    await act(async () => read.resolve({ path: "chapters/intro.tex", text: "Intro\n" }));
+    expect(screen.queryByRole("textbox", { name: "Source: chapters/intro.tex" })).toBeNull();
+    expect(await editor("main.tex")).toBeTruthy();
+  });
+});

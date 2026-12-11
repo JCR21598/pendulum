@@ -34,8 +34,10 @@ export function useProjectTree(platform: Platform, projectKey: unknown) {
   const [folders, setFolders] = useState<ReadonlyMap<string, FolderState>>(new Map());
   const [expanded, setExpanded] = useState<ReadonlySet<string>>(new Set());
   const expandedRef = useRef(expanded);
-  // Bumped for each listing request, so a slow reply never overwrites a newer one.
+  // Each listing request gets a new number, never reused (not even for another project), and only
+  // the latest request for a folder may store its reply: a slow reply never overwrites a newer one.
   const requests = useRef(new Map<string, number>());
+  const nextRequest = useRef(0);
 
   const setExpandedBoth = useCallback((next: (prev: ReadonlySet<string>) => ReadonlySet<string>) => {
     setExpanded((prev) => {
@@ -47,7 +49,7 @@ export function useProjectTree(platform: Platform, projectKey: unknown) {
 
   const load = useCallback(
     async (path: string) => {
-      const id = (requests.current.get(path) ?? 0) + 1;
+      const id = ++nextRequest.current;
       requests.current.set(path, id);
       let state: FolderState;
       try {
