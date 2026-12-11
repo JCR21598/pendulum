@@ -50,7 +50,7 @@ fn opens_the_workspace() {
     assert_eq!(info.name, "Sample");
     assert_eq!(info.main_file.as_deref(), Some("main.tex"));
     assert_eq!(info.pdf_file.as_deref(), Some("main.pdf"));
-    assert_eq!(info.location, f.config.project_root.canonicalize().unwrap().to_str().unwrap());
+    assert_eq!(info.location, f.config.project_root.to_str().unwrap());
     assert!(info.settings.issues.is_empty());
 }
 

@@ -1,0 +1,167 @@
+import { type FormEvent, type KeyboardEvent, type ReactNode, useEffect, useId, useRef, useState } from "react";
+
+const FOCUSABLE = "button:not([disabled]), input:not([disabled]), [tabindex]:not([tabindex='-1'])";
+
+/**
+ * A modal dialog: focus moves into it (to the element marked `data-autofocus`, else the first
+ * control), stays inside it, and returns where it was when the dialog closes. Escape cancels.
+ */
+function Modal({ title, onCancel, children }: { title: string; onCancel(): void; children: ReactNode }) {
+  const titleId = useId();
+  const ref = useRef<HTMLDivElement>(null);
+
+  useEffect(() => {
+    const before = document.activeElement as HTMLElement | null;
+    const box = ref.current;
+    const first = box?.querySelector<HTMLElement>("[data-autofocus]") ?? box?.querySelector<HTMLElement>(FOCUSABLE);
+    first?.focus();
+    return () => {
+      if (before?.isConnected) before.focus();
+    };
+  }, []);
+
+  const onKeyDown = (event: KeyboardEvent<HTMLDivElement>) => {
+    if (event.key === "Escape") {
+      event.preventDefault();
+      event.stopPropagation();
+      onCancel();
+    } else if (event.key === "Tab") {
+      const controls = [...(ref.current?.querySelectorAll<HTMLElement>(FOCUSABLE) ?? [])];
+      const [first, last] = [controls[0], controls.at(-1)];
+      if (!first || !last) return;
+      if (event.shiftKey && document.activeElement === first) {
+        event.preventDefault();
+        last.focus();
+      } else if (!event.shiftKey && document.activeElement === last) {
+        event.preventDefault();
+        first.focus();
+      }
+    }
+  };
+
+  return (
+    <div className="overlay">
+      <div ref={ref} role="dialog" aria-modal="true" aria-labelledby={titleId} className="dialog" onKeyDown={onKeyDown}>
+        <h2 id={titleId} className="dialog-title">
+          {title}
+        </h2>
+        {children}
+      </div>
+    </div>
+  );
+}
+
+/**
+ * Ask for a name or a project-relative path. Failures from the core (a name that is taken, a
+ * read-only folder, ...) are shown in the dialog, which stays open so the value can be corrected.
+ */
+export function PathDialog({
+  title,
+  label,
+  hint,
+  initial,
+  submitLabel,
+  error,
+  busy,
+  onSubmit,
+  onCancel,
+}: {
+  title: string;
+  label: string;
+  hint?: ReactNode;
+  initial: string;
+  submitLabel: string;
+  error: string | null;
+  busy: boolean;
+  onSubmit(value: string): void;
+  onCancel(): void;
+}) {
+  const [value, setValue] = useState(initial);
+  const inputRef = useRef<HTMLInputElement>(null);
+  const errorId = useId();
+  const hintId = useId();
+
+  // Select the name without its extension, as file managers do, so typing replaces just the name.
+  useEffect(() => {
+    const input = inputRef.current;
+    if (!input) return;
+    const nameStart = initial.lastIndexOf("/") + 1;
+    const dot = initial.lastIndexOf(".");
+    input.setSelectionRange(nameStart, dot > nameStart ? dot : initial.length);
+  }, [initial]);
+
+  const submit = (event: FormEvent) => {
+    event.preventDefault();
+    const trimmed = value.trim();
+    if (trimmed && !busy) onSubmit(trimmed);
+  };
+
+  return (
+    <Modal title={title} onCancel={onCancel}>
+      <form onSubmit={submit}>
+        <label className="field">
+          <span className="field-label">{label}</span>
+          <input
+            ref={inputRef}
+            data-autofocus
+            value={value}
+            spellCheck={false}
+            autoComplete="off"
+            aria-invalid={error ? true : undefined}
+            aria-describedby={[error ? errorId : null, hint ? hintId : null].filter(Boolean).join(" ") || undefined}
+            onChange={(event) => setValue(event.target.value)}
+          />
+        </label>
+        {hint && (
+          <p id={hintId} className="dialog-hint">
+            {hint}
+          </p>
+        )}
+        {error && (
+          <p id={errorId} className="dialog-error" role="alert">
+            {error}
+          </p>
+        )}
+        <div className="dialog-actions">
+          <button type="button" onClick={onCancel}>
+            Cancel
+          </button>
+          <button type="submit" className="primary" disabled={busy || value.trim() === ""}>
+            {submitLabel}
+          </button>
+        </div>
+      </form>
+    </Modal>
+  );
+}
+
+/** Ask before doing something that can't easily be undone. Cancel has focus, so Enter is safe. */
+export function ConfirmDialog({
+  title,
+  children,
+  confirmLabel,
+  busy,
+  onConfirm,
+  onCancel,
+}: {
+  title: string;
+  children: ReactNode;
+  confirmLabel: string;
+  busy?: boolean;
+  onConfirm(): void;
+  onCancel(): void;
+}) {
+  return (
+    <Modal title={title} onCancel={onCancel}>
+      <div className="dialog-body">{children}</div>
+      <div className="dialog-actions">
+        <button type="button" data-autofocus onClick={onCancel}>
+          Cancel
+        </button>
+        <button type="button" className="danger" disabled={busy} onClick={onConfirm}>
+          {confirmLabel}
+        </button>
+      </div>
+    </Modal>
+  );
+}

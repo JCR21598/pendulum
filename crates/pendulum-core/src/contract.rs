@@ -141,7 +141,8 @@ pub enum Response {
 #[serde(rename_all = "camelCase")]
 pub struct WorkspaceInfo {
     pub name: String,
-    /// The project folder's absolute path, to show the user where the project lives.
+    /// The project folder's absolute path as it was opened (as the recent list records it), to show
+    /// the user where the project lives.
     pub location: String,
     /// The main source file, relative to the project folder; `null` when there is none to use.
     pub main_file: Option<String>,

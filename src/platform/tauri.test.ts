@@ -116,4 +116,52 @@ describe("Tauri platform adapter", () => {
     expect(error.code).toBe("forbidden");
     expect(spy).not.toHaveBeenCalled();
   });
+
+  it("sends the project and structure commands with their arguments", async () => {
+    const workspace = { kind: "workspace", data: sampleWorkspace() } satisfies Response;
+    const { invoke, calls } = fakeInvoke(() => workspace);
+    const platform = createTauriPlatform(invoke, "off");
+    await platform.createFile("chapters/new.tex");
+    await platform.createFolder("chapters/figures");
+    await platform.moveEntry("a.tex", "chapters/a.tex");
+    await platform.trashEntry("old");
+    await platform.openRecentProject("/projects/paper");
+    await platform.updateSettings({ mainFile: "thesis.tex", engine: null, bibliography: null });
+    expect(calls.map(([, args]) => (args as { request: Request }).request)).toEqual([
+      { command: "file.create", args: { path: "chapters/new.tex" } },
+      { command: "folder.create", args: { path: "chapters/figures" } },
+      { command: "entry.move", args: { from: "a.tex", to: "chapters/a.tex" } },
+      { command: "entry.trash", args: { path: "old" } },
+      { command: "project.openRecent", args: { path: "/projects/paper" } },
+      { command: "project.updateSettings", args: { mainFile: "thesis.tex", engine: null, bibliography: null } },
+    ]);
+  });
+
+  it("lists folders and recent projects", async () => {
+    const listing = { path: "", entries: [{ name: "main.tex", path: "main.tex", kind: "file" as const }], truncated: false };
+    const recent = [{ path: "/p", name: "p", available: true }];
+    const { invoke } = fakeInvoke((request) =>
+      request.command === "folder.list" ? { kind: "folder", data: listing } : { kind: "recentProjects", data: recent },
+    );
+    const platform = createTauriPlatform(invoke, "off");
+    await expect(platform.listFolder("")).resolves.toEqual(listing);
+    await expect(platform.recentProjects()).resolves.toEqual(recent);
+    await expect(platform.forgetRecentProject("/p")).resolves.toEqual(recent);
+  });
+
+  it("reports a cancelled folder picker as null", async () => {
+    const { invoke } = fakeInvoke(() => ({ kind: "cancelled" }));
+    await expect(createTauriPlatform(invoke, "off").chooseProject()).resolves.toBeNull();
+    const chosen = fakeInvoke(() => ({ kind: "workspace", data: sampleWorkspace() }));
+    await expect(createTauriPlatform(chosen.invoke, "off").chooseProject()).resolves.toEqual(sampleWorkspace());
+  });
+
+  it("passes the new error codes through", async () => {
+    for (const code of ["alreadyExists", "permissionDenied", "invalidName"] as const) {
+      const invoke: Invoke = async () => {
+        throw { code, message: "x" };
+      };
+      expect((await rejection(createTauriPlatform(invoke, "off").createFile("x"))).code).toBe(code);
+    }
+  });
 });

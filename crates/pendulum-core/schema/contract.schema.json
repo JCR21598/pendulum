@@ -1206,7 +1206,7 @@
     "WorkspaceInfo": {
       "properties": {
         "location": {
-          "description": "The project folder's absolute path, to show the user where the project lives.",
+          "description": "The project folder's absolute path as it was opened (as the recent list records it), to show\nthe user where the project lives.",
           "type": "string"
         },
         "mainFile": {

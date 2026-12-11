@@ -63,7 +63,7 @@ impl Project {
         let pdf_file = settings.main_file.as_deref().map(pdf_for);
         WorkspaceInfo {
             name: self.config.name.clone(),
-            location: self.sources.root().to_string_lossy().into_owned(),
+            location: self.config.project_root.to_string_lossy().into_owned(),
             main_file: settings.main_file.clone(),
             pdf_file,
             settings,

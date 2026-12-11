@@ -1,4 +1,5 @@
 import type { EditorState, Text } from "@codemirror/state";
+import { isWithin, rebase } from "./tree/paths";
 
 interface OpenDocument {
   /** The text last read from or saved to disk. */
@@ -44,6 +45,30 @@ export class Documents {
   /** Record that `text` is now what the file holds on disk. */
   markSaved(path: string, text: Text) {
     this.#get(path).saved = text;
+  }
+
+  /** Open paths that are `path` itself or inside it, when `path` is a folder. */
+  pathsWithin(path: string): string[] {
+    return this.paths().filter((p) => isWithin(p, path));
+  }
+
+  /**
+   * Follow a rename or move: every open file at or under `from` moves to the same place under
+   * `to`, keeping its text, unsaved changes and undo history. `relabel` updates each editor state
+   * for its new path. Returns the `[old, new]` paths that moved.
+   */
+  rename(from: string, to: string, relabel: (state: EditorState, path: string) => EditorState): Array<[string, string]> {
+    const moved = this.pathsWithin(from).map((path) => ({ path, next: rebase(path, from, to), doc: this.#get(path) }));
+    for (const { path } of moved) this.#docs.delete(path);
+    for (const { next, doc } of moved) this.#docs.set(next, { saved: doc.saved, state: relabel(doc.state, next) });
+    return moved.map(({ path, next }) => [path, next]);
+  }
+
+  /** Stop tracking `path` and any open files inside it. Returns the paths closed. */
+  close(path: string): string[] {
+    const closed = this.pathsWithin(path);
+    for (const p of closed) this.#docs.delete(p);
+    return closed;
   }
 
   #get(path: string): OpenDocument {

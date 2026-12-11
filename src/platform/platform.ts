@@ -1,4 +1,13 @@
-import type { ErrorCode, QaReply, TextFile, ToolchainStatus, WorkspaceInfo } from "./bindings";
+import type {
+  ErrorCode,
+  FolderListing,
+  QaReply,
+  RecentProject,
+  SettingsUpdate,
+  TextFile,
+  ToolchainStatus,
+  WorkspaceInfo,
+} from "./bindings";
 
 /** How the desktop app was started; measurement runs report timings through the core. */
 export type DiagnosticsMode = "off" | "smoke" | "measure";
@@ -16,6 +25,26 @@ export interface Platform {
   /** Replace the contents of an existing source file in the project. */
   writeText(path: string, text: string): Promise<void>;
   readPdf(path: string): Promise<Uint8Array>;
+  /** List one project folder; `""` is the project folder itself. */
+  listFolder(path: string): Promise<FolderListing>;
+  /** Create an empty file. Fails with `alreadyExists` rather than replace anything. */
+  createFile(path: string): Promise<WorkspaceInfo>;
+  /** Create an empty folder. Fails with `alreadyExists` rather than replace anything. */
+  createFolder(path: string): Promise<WorkspaceInfo>;
+  /** Rename or move a file or folder. Fails with `alreadyExists` rather than replace anything. */
+  moveEntry(from: string, to: string): Promise<WorkspaceInfo>;
+  /** Move a file or folder to the operating system's Trash. */
+  trashEntry(path: string): Promise<WorkspaceInfo>;
+  /** Show the native folder picker and open the chosen project; `null` if the user cancels. */
+  chooseProject(): Promise<WorkspaceInfo | null>;
+  /** Recently opened projects, most recent first. */
+  recentProjects(): Promise<RecentProject[]>;
+  /** Open a project from the recent list. */
+  openRecentProject(path: string): Promise<WorkspaceInfo>;
+  /** Remove a project from the recent list; returns the list without it. */
+  forgetRecentProject(path: string): Promise<RecentProject[]>;
+  /** Change the project's shared settings (`pendulum.json`). */
+  updateSettings(update: SettingsUpdate): Promise<WorkspaceInfo>;
   detectToolchain(): Promise<ToolchainStatus>;
   reportDiagnostics(event: string, metrics: Record<string, number>): Promise<void>;
   /** Answer a command from the QA host. Forbidden outside QA mode. */

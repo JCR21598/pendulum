@@ -132,7 +132,7 @@ fn reopening_restores_the_recorded_folder() {
         .with_recent(RecentStore::new(f.data.path()));
     assert!(restarted.reopen_recent());
     let info = workspace(call(&restarted, json!({ "command": "workspace.open" })));
-    assert_eq!(info.location, dir.canonicalize().unwrap().to_str().unwrap());
+    assert_eq!(info.location, dir.to_str().unwrap(), "the folder as the user picked it");
 
     let again = workspace(call(
         &restarted,

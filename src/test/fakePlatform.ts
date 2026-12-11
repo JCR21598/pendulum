@@ -15,6 +15,10 @@ export function sampleWorkspace(overrides: Partial<WorkspaceInfo> = {}): Workspa
   };
 }
 
+const unsupported = async (): Promise<never> => {
+  throw new PlatformError("forbidden", "Not supported by this fake; use fakeProject.");
+};
+
 /** An in-memory platform for component tests. Override any method to simulate failures. */
 export function fakePlatform(overrides: Partial<Platform> = {}): Platform {
   return {
@@ -27,6 +31,20 @@ export function fakePlatform(overrides: Partial<Platform> = {}): Platform {
     },
     writeText: async () => {},
     readPdf: async () => new TextEncoder().encode("%PDF-1.7\n%%EOF"),
+    listFolder: async (path) => ({
+      path,
+      entries: path === "" ? [{ name: "main.tex", path: "main.tex", kind: "file" }] : [],
+      truncated: false,
+    }),
+    createFile: unsupported,
+    createFolder: unsupported,
+    moveEntry: unsupported,
+    trashEntry: unsupported,
+    chooseProject: async () => null,
+    recentProjects: async () => [],
+    openRecentProject: unsupported,
+    forgetRecentProject: async () => [],
+    updateSettings: unsupported,
     detectToolchain: async () => ({ latexmk: { found: true, version: "4.86a" } }),
     reportDiagnostics: async () => {},
     qaReply: async () => {},

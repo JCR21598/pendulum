@@ -40,7 +40,8 @@ export type Response = { "kind": "workspace", "data": WorkspaceInfo } | { "kind"
 
 export type WorkspaceInfo = { name: string, 
 /**
- * The project folder's absolute path, to show the user where the project lives.
+ * The project folder's absolute path as it was opened (as the recent list records it), to show
+ * the user where the project lives.
  */
 location: string, 
 /**

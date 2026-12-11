@@ -1,6 +1,6 @@
 import { StreamLanguage } from "@codemirror/language";
 import { stex } from "@codemirror/legacy-modes/mode/stex";
-import { EditorState } from "@codemirror/state";
+import { Compartment, EditorState } from "@codemirror/state";
 import { EditorView } from "@codemirror/view";
 import { basicSetup } from "codemirror";
 import { type Ref, useEffect, useImperativeHandle, useLayoutEffect, useRef } from "react";
@@ -22,18 +22,21 @@ const theme = EditorView.theme({
   ".cm-cursor": { borderLeftColor: "var(--text)" },
 });
 
+/** The editor's accessible name, which names the file and changes when the file is renamed. */
+const label = new Compartment();
+const labelFor = (path: string) => EditorView.contentAttributes.of({ "aria-label": `Source: ${path}` });
+
 /** A fresh editor state for a file just read from disk. */
 export function createEditorState(path: string, text: string): EditorState {
   return EditorState.create({
     doc: text,
-    extensions: [
-      basicSetup,
-      StreamLanguage.define(stex),
-      EditorView.lineWrapping,
-      EditorView.contentAttributes.of({ "aria-label": `Source: ${path}` }),
-      theme,
-    ],
+    extensions: [basicSetup, StreamLanguage.define(stex), EditorView.lineWrapping, label.of(labelFor(path)), theme],
   });
+}
+
+/** The same editor state (text, selection, undo history) for a file now at `path`. */
+export function relabelEditorState(state: EditorState, path: string): EditorState {
+  return state.update({ effects: label.reconfigure(labelFor(path)) }).state;
 }
 
 /**
