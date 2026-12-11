@@ -27,7 +27,7 @@ Run everything from the repository root.
 |---|---|
 | `npm ci` | Install the exact dependency versions from `package-lock.json`. Run this first. |
 | `npm run dev` | Start the app in development mode (Vite dev server with hot reload, debug Rust build). |
-| `npm test` | Run all tests: Vitest for the UI (`npm run test:web`), then `cargo test` for the Rust crates (`npm run test:core`). |
+| `npm test` | Run all tests: Vitest for the UI (`npm run test:web`), the QA launcher's safety checks (`npm run test:scripts`), then `cargo test` for the Rust crates (`npm run test:core`). |
 | `npm run lint` | ESLint, TypeScript type checking, `cargo fmt --check` and Clippy (warnings are errors). |
 | `npm run build` | Release build and installers for the current OS: `.app` and `.dmg` on macOS, `.deb` and AppImage on Linux, an NSIS installer on Windows. Output goes to `target/release/bundle/`. |
 | `npm run build:app` | macOS only: just the `.app` bundle, which is quicker than `npm run build`. |
@@ -68,10 +68,12 @@ npm run qa:stop
 | `open` | `<dir>`, `--main <file>` (default `main.tex`) | The state once the project is on screen. Unsaved edits are dropped. |
 | `screenshot` | `--out <file.png>` | `{ path, width, height }`. |
 | `ping` | | `{ pid, branch, title, window, runDir, appDataDir }`. |
-| `stop` (`npm run qa:stop`) | | `{ stopped, pid }`. |
+| `stop` (`npm run qa:stop`) | | `{ stopped, pid }`, plus a `reason` when it left the process running. |
 
 Each reply is JSON on stdout. Errors are `{ "error": { "code", "message" } }` on stderr with exit code 1; the codes
-are the core's (`notFound`, `pathRejected`, …) plus `timeout`, `notRendering`, `notRunning` and `unsupported`.
+are the core's (`notFound`, `pathRejected`, …) plus `timeout`, `notRendering`, `notRunning`, `busy` and `unsupported`.
+The app runs commands one at a time, and `open` fails with `busy` while an edit, save or reload that timed out may
+still be writing to the current project.
 
 The state has `ready`, `workspace`, `error`, `activeFile`, `openFiles` (path, line count, `dirty`, and the text with
 `--text`), `unsavedChanges`, `compile.status`, `diagnostics`, `pdf` (status, file, page count, current page) and
@@ -85,10 +87,13 @@ How it works:
   it, so the control server, the QA window and screenshots aren't compiled into builds given to users, and the core
   rejects QA replies without it.
 - **Throwaway data.** Every run gets a new temporary folder for app data and a copy of the sample project, so saves
-  never change `fixtures/`. The web view uses a non-persistent data store. `qa:stop` deletes the folder.
+  never change `fixtures/`. The web view uses a non-persistent data store. `qa:stop` deletes the folder, but only a
+  real folder directly in the system temp folder that holds the run's token.
 - **One app per checkout.** Each checkout records its app in `target/qa/run.json` (pid, port, token). QA apps from
   different checkouts run side by side, each with `Pendulum QA · <branch>` as its window title, and `qa:stop` stops
-  only its own. The app listens on 127.0.0.1 and answers only requests that carry the run's token.
+  only its own: it signals the recorded pid only while that pid runs this checkout's QA binary, and leaves it alone if
+  the app there turns down the run's token. The app listens on 127.0.0.1 and answers only requests that carry the run's
+  token.
 - **Never in the way.** On macOS the window is invisible (transparent, click-through, no Dock icon, never focused)
   but keeps drawing; [docs/qa/2026-12-11-macos-window.md](docs/qa/2026-12-11-macos-window.md) has the evidence.
   Elsewhere, or with `--window visible`, it is an on-top window labelled with the branch. Either way it closes itself

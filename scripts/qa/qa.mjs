@@ -22,10 +22,10 @@ import os from "node:os";
 import { basename, dirname, isAbsolute, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { parseArgs } from "node:util";
+import { RUN_MARKER, RUN_PREFIX, removeRunDir, runsBinary } from "./ownership.mjs";
 
 const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "../..");
 const BINARY = join(ROOT, "target", "qa", process.platform === "win32" ? "pendulum.exe" : "pendulum");
-const RUN_PREFIX = "pendulum-qa-";
 /** How long `start` waits for the app to be ready (overridable for tests). */
 const startTimeoutMs = () => Number(process.env.PENDULUM_QA_START_TIMEOUT_MS) || 90_000;
 const COMMAND_TIMEOUT_MS = 120_000;
@@ -69,23 +69,7 @@ function readRun() {
 }
 
 /** Whether `pid` is alive and is this checkout's QA binary, not some other process that reused the pid. */
-function isOurApp(pid) {
-  try {
-    process.kill(pid, 0);
-  } catch {
-    return false;
-  }
-  if (process.platform === "win32") return true;
-  const command = spawnSync("ps", ["-p", String(pid), "-o", "command="], { encoding: "utf8" }).stdout.trim();
-  return command.startsWith(BINARY);
-}
-
-/** Delete a run folder, but only one this script created in the system temp folder. */
-function removeRunDir(dir) {
-  if (dir && basename(dir).startsWith(RUN_PREFIX) && resolve(dir).startsWith(realpathSync(os.tmpdir()))) {
-    rmSync(dir, { recursive: true, force: true });
-  }
-}
+const isOurApp = (pid, binary = BINARY) => runsBinary(pid, binary);
 
 /** Send one command to the running app and return its result. */
 export function command(name, args, run = readRun()) {
@@ -156,19 +140,20 @@ export async function start(options = {}) {
     return { alreadyRunning: true, ...(await command("ping", undefined, existing)) };
   }
   if (existing) {
-    removeRunDir(existing.runDir); // a run that ended without qa:stop
+    removeRunDir(existing.runDir, existing.token); // a run that ended without qa:stop
     rmSync(runFile(), { force: true });
   }
   if (options.build !== false) build({ quiet: options.quiet });
   if (!existsSync(BINARY)) throw new QaError("build", `No QA app at ${BINARY}.`);
 
+  const token = randomBytes(24).toString("hex");
   const runDir = mkdtempSync(join(realpathSync(os.tmpdir()), RUN_PREFIX));
+  writeFileSync(join(runDir, RUN_MARKER), token, { mode: 0o600 });
   let project = options.project ? resolve(options.project) : null;
   if (!project) {
     project = join(runDir, "sample");
     cpSync(join(ROOT, "fixtures", "sample"), project, { recursive: true });
   }
-  const token = randomBytes(24).toString("hex");
   const branch = branchName();
   const window = options.window ?? "invisible";
   const log = openSync(join(runDir, "app.log"), "w");
@@ -223,22 +208,34 @@ export async function start(options = {}) {
   return { ...(await send(run, "ping")), state };
 }
 
-/** Stop this checkout's QA app, and only it, then delete its run folder. */
-export async function stop() {
+/**
+ * Stop this checkout's QA app, and only it, then delete its run folder. It signals the recorded pid
+ * only while that pid runs this checkout's QA binary, and never once the app there has turned down
+ * the run's token: then the pid belongs to another run. `binary` is for tests.
+ */
+export async function stop({ binary = BINARY } = {}) {
   const run = readRun();
   if (!run) return { stopped: false, reason: "No QA app is recorded for this checkout." };
   let stopped = false;
-  if (isOurApp(run.pid)) {
-    await send(run, "stop").catch(() => {});
-    for (let i = 0; i < 50 && isOurApp(run.pid); i++) await sleep(100);
-    if (isOurApp(run.pid)) process.kill(run.pid, "SIGTERM");
-    for (let i = 0; i < 30 && isOurApp(run.pid); i++) await sleep(100);
-    if (isOurApp(run.pid)) process.kill(run.pid, "SIGKILL");
-    stopped = true;
+  let reason;
+  if (isOurApp(run.pid, binary)) {
+    const refused = await send(run, "stop").then(
+      () => null,
+      (error) => error,
+    );
+    if (refused?.code === "unauthorized") {
+      reason = `Process ${run.pid} is another QA run (it turned down this run's token), so it was left running.`;
+    } else {
+      for (let i = 0; i < 50 && isOurApp(run.pid, binary); i++) await sleep(100);
+      if (isOurApp(run.pid, binary)) process.kill(run.pid, "SIGTERM");
+      for (let i = 0; i < 30 && isOurApp(run.pid, binary); i++) await sleep(100);
+      if (isOurApp(run.pid, binary)) process.kill(run.pid, "SIGKILL");
+      stopped = true;
+    }
   }
-  removeRunDir(run.runDir);
+  removeRunDir(run.runDir, run.token);
   rmSync(runFile(), { force: true });
-  return { stopped, pid: run.pid };
+  return { stopped, pid: run.pid, ...(reason ? { reason } : {}) };
 }
 
 async function main(argv) {
