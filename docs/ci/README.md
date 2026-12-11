@@ -17,7 +17,7 @@ Runs on every pull request and every push to `main` on `ubuntu-latest`:
 Runs on a **weekly schedule** (Mondays at `06:00 UTC`) and on demand via **manual trigger (`workflow_dispatch`)**, with an optional `platform` input (`all`, `linux`, `macos`, `windows`):
 
 - **`linux`** (`ubuntu-latest`): `npm ci`, `cargo test --workspace --locked`, `npx tauri build --bundles deb -- --locked`, `xvfb-run -a npm run smoke`, uploads `pendulum-smoke-linux-deb` (7-day retention).
-- **`macos`** (`macos-latest`): `npm ci`, `cargo test --workspace --locked`, `npx tauri build --bundles app -- --locked`, `npm run smoke`, uploads `pendulum-smoke-macos-app` (7-day retention).
+- **`macos`** (`macos-latest`): `npm ci`, `cargo test --workspace --locked`, `npx tauri build --bundles app -- --locked`, `npm run smoke`, archives `Pendulum.app` as `.tar.gz` (preserving executable permissions), and uploads `pendulum-smoke-macos-app` (7-day retention).
 - **`windows`** (`windows-latest`): `npm ci`, `cargo test --workspace --locked`, `npx tauri build --bundles nsis -- --locked`, `npm run smoke`, uploads `pendulum-smoke-windows-nsis` (7-day retention).
 
 Manual trigger example (once on `main`):
