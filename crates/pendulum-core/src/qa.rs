@@ -22,6 +22,9 @@ pub enum QaUiCommand {
     Edit(QaEditArgs),
     /// Save a file, or every file with unsaved changes.
     Save(QaSaveArgs),
+    /// Load the workspace again from the core, dropping unsaved changes, and answer once it is
+    /// ready. The host sends this after switching the core to another project.
+    Reload,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS, JsonSchema)]

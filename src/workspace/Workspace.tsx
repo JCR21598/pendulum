@@ -1,8 +1,18 @@
 import { type RefObject, useCallback, useEffect, useRef, useState } from "react";
 import { Group, Panel, Separator, useDefaultLayout } from "react-resizable-panels";
-import { type Platform, type TextFile, type ToolchainStatus, usePlatform, type WorkspaceInfo } from "../platform";
-import { EditorPane, type EditorHandle, isMac } from "./EditorPane";
+import {
+  type Platform,
+  PlatformError,
+  type TextFile,
+  type ToolchainStatus,
+  usePlatform,
+  type WorkspaceInfo,
+} from "../platform";
+import type { QaTarget } from "../qa/bridge";
+import { Documents } from "./documents";
+import { createEditorState, EditorPane, type EditorHandle, isMac } from "./EditorPane";
 import { PdfPane, type PdfHandle, type PdfTimings } from "./PdfPane";
+import { workspaceQaTarget } from "./qaTarget";
 
 export interface LoadTimings {
   workspaceMs: number;
@@ -10,14 +20,21 @@ export interface LoadTimings {
   pdfMs: number;
 }
 
-interface Loaded {
+/** The compiled PDF as loaded: its bytes, or why there are none to show. */
+export type PdfSource = { status: "loaded"; data: Uint8Array } | { status: "missing" | "error"; message: string };
+
+export interface Loaded {
   info: WorkspaceInfo;
   source: TextFile;
-  pdf: Uint8Array;
+  pdf: PdfSource;
   timings: LoadTimings;
+  documents: Documents;
 }
 
 type LoadState = { status: "loading" } | { status: "error"; message: string } | { status: "ready"; loaded: Loaded };
+
+/** How far the PDF preview got: `ready` once its first page is on screen. */
+export type PdfProgress = { status: "loading" | "ready" } | { status: "missing" | "error"; message: string };
 
 async function timed<T>(work: Promise<T>): Promise<[T, number]> {
   const started = performance.now();
@@ -25,13 +42,25 @@ async function timed<T>(work: Promise<T>): Promise<[T, number]> {
   return [value, performance.now() - started];
 }
 
+async function readPdf(platform: Platform, path: string): Promise<PdfSource> {
+  try {
+    return { status: "loaded", data: await platform.readPdf(path) };
+  } catch (error) {
+    // The source still opens without a PDF; the preview says why there is none.
+    const message = error instanceof Error ? error.message : String(error);
+    return { status: error instanceof PlatformError && error.code === "notFound" ? "missing" : "error", message };
+  }
+}
+
 async function loadWorkspace(platform: Platform): Promise<Loaded> {
   const [info, workspaceMs] = await timed(platform.openWorkspace());
   const [[source, sourceMs], [pdf, pdfMs]] = await Promise.all([
     timed(platform.readText(info.mainFile)),
-    timed(platform.readPdf(info.pdfFile)),
+    timed(readPdf(platform, info.pdfFile)),
   ]);
-  return { info, source, pdf, timings: { workspaceMs, sourceMs, pdfMs } };
+  const documents = new Documents();
+  documents.open(source.path, createEditorState(source.path, source.text));
+  return { info, source, pdf, timings: { workspaceMs, sourceMs, pdfMs }, documents };
 }
 
 function useLayoutStorage(): Storage | undefined {
@@ -67,6 +96,22 @@ function usePaneShortcuts(editor: RefObject<EditorHandle | null>, pdf: RefObject
   }, [editor, pdf]);
 }
 
+/** In QA builds, hand the QA bridge a way to drive this workspace (see `src/qa/`). */
+function useQaBridge(platform: Platform, target: () => QaTarget) {
+  useEffect(() => {
+    if (!platform.qa) return;
+    let detach: (() => void) | null = null;
+    let cancelled = false;
+    void import("../qa/bridge").then(({ attachQaTarget }) => {
+      if (!cancelled) detach = attachQaTarget(platform, target());
+    });
+    return () => {
+      cancelled = true;
+      detach?.();
+    };
+  }, [platform, target]);
+}
+
 function ToolchainBadge({ status }: { status: ToolchainStatus | "error" | null }) {
   if (status === null) return <span className="badge">Checking for LaTeX…</span>;
   if (status === "error") return <span className="badge badge-warn">LaTeX check failed</span>;
@@ -75,12 +120,36 @@ function ToolchainBadge({ status }: { status: ToolchainStatus | "error" | null }
   return <span className="badge badge-ok">latexmk {version ?? "(version unknown)"}</span>;
 }
 
+function PdfUnavailable({ name, pdf }: { name: string; pdf: Exclude<PdfSource, { status: "loaded" }> }) {
+  return (
+    <section className="pane" aria-labelledby="preview-title">
+      <header className="pane-header">
+        <h2 id="preview-title" className="pane-title">
+          {name}
+        </h2>
+      </header>
+      <p className="pane-message" role={pdf.status === "error" ? "alert" : "status"}>
+        {pdf.status === "missing" ? "No PDF yet. It appears here once the project is compiled." : `The PDF could not be loaded: ${pdf.message}`}
+      </p>
+    </section>
+  );
+}
+
 export function Workspace() {
   const platform = usePlatform();
   const [state, setState] = useState<LoadState>({ status: "loading" });
+  const [generation, setGeneration] = useState(0);
+  const [activePath, setActivePath] = useState<string | null>(null);
+  const [, setEdits] = useState(0);
   const [toolchain, setToolchain] = useState<ToolchainStatus | "error" | null>(null);
   const editorRef = useRef<EditorHandle>(null);
   const pdfRef = useRef<PdfHandle>(null);
+  // The latest load, PDF progress and active file, for code outside React's render (QA).
+  const live = useRef<{ load: LoadState; pdf: PdfProgress; activePath: string | null }>({
+    load: state,
+    pdf: { status: "loading" },
+    activePath: null,
+  });
   const storage = useLayoutStorage();
   const layout = useDefaultLayout({ id: "pendulum.workspace", panelIds: ["editor", "preview"], storage });
 
@@ -101,11 +170,31 @@ export function Workspace() {
 
   useEffect(() => {
     let cancelled = false;
+    const settle = (next: LoadState) => {
+      if (cancelled) return;
+      live.current.load = next;
+      if (next.status === "ready") {
+        const { pdf, source } = next.loaded;
+        live.current.pdf = pdf.status === "loaded" ? { status: "loading" } : pdf;
+        live.current.activePath = source.path;
+        setActivePath(source.path);
+      } else if (next.status === "error") {
+        live.current.pdf = { status: "error", message: next.message };
+      }
+      setState(next);
+    };
+    live.current = { load: { status: "loading" }, pdf: { status: "loading" }, activePath: null };
     loadWorkspace(platform).then(
-      (loaded) => !cancelled && setState({ status: "ready", loaded }),
-      (error: unknown) =>
-        !cancelled && setState({ status: "error", message: error instanceof Error ? error.message : String(error) }),
+      (loaded) => settle({ status: "ready", loaded }),
+      (error: unknown) => settle({ status: "error", message: error instanceof Error ? error.message : String(error) }),
     );
+    return () => {
+      cancelled = true;
+    };
+  }, [platform, generation]);
+
+  useEffect(() => {
+    let cancelled = false;
     platform.detectToolchain().then(
       (status) => !cancelled && setToolchain(status),
       () => !cancelled && setToolchain("error"),
@@ -118,6 +207,7 @@ export function Workspace() {
   const loaded = state.status === "ready" ? state.loaded : null;
   const onPdfReady = useCallback(
     (pdf: PdfTimings) => {
+      live.current.pdf = { status: "ready" };
       if (platform.diagnostics === "off" || !loaded) return;
       void import("../diagnostics/run").then(({ runDiagnostics }) =>
         runDiagnostics(platform, { load: loaded.timings, pdf, source: loaded.source, info: loaded.info, editorRef, pdfRef }),
@@ -125,7 +215,33 @@ export function Workspace() {
     },
     [platform, loaded],
   );
+  const onPdfError = useCallback((message: string) => {
+    live.current.pdf = { status: "error", message };
+  }, []);
+  const onDocChange = useCallback(() => setEdits((n) => n + 1), []);
 
+  const qaTarget = useCallback(
+    () =>
+      workspaceQaTarget({
+        platform,
+        live,
+        editor: editorRef,
+        pdf: pdfRef,
+        activate: (path) => {
+          live.current.activePath = path;
+          setActivePath(path);
+        },
+        changed: onDocChange,
+        reload: () => {
+          live.current = { load: { status: "loading" }, pdf: { status: "loading" }, activePath: null };
+          setGeneration((g) => g + 1);
+        },
+      }),
+    [platform, onDocChange],
+  );
+  useQaBridge(platform, qaTarget);
+
+  const shownPath = loaded && activePath && loaded.documents.has(activePath) ? activePath : null;
   return (
     <div className="app">
       <header className="app-header">
@@ -143,7 +259,7 @@ export function Workspace() {
             The workspace could not be opened: {state.message}
           </p>
         )}
-        {loaded && (
+        {loaded && shownPath && (
           <Group
             orientation="horizontal"
             className="panes"
@@ -151,11 +267,27 @@ export function Workspace() {
             onLayoutChanged={layout.onLayoutChanged}
           >
             <Panel id="editor" minSize="20%" defaultSize="50%">
-              <EditorPane ref={editorRef} path={loaded.source.path} text={loaded.source.text} />
+              <EditorPane
+                ref={editorRef}
+                documents={loaded.documents}
+                path={shownPath}
+                dirty={loaded.documents.isDirty(shownPath)}
+                onDocChange={onDocChange}
+              />
             </Panel>
             <Separator className="divider" aria-label="Resize editor and preview" />
             <Panel id="preview" minSize="20%" defaultSize="50%">
-              <PdfPane ref={pdfRef} name={loaded.info.pdfFile} data={loaded.pdf} onReady={onPdfReady} />
+              {loaded.pdf.status === "loaded" ? (
+                <PdfPane
+                  ref={pdfRef}
+                  name={loaded.info.pdfFile}
+                  data={loaded.pdf.data}
+                  onReady={onPdfReady}
+                  onError={onPdfError}
+                />
+              ) : (
+                <PdfUnavailable name={loaded.info.pdfFile} pdf={loaded.pdf} />
+              )}
             </Panel>
           </Group>
         )}

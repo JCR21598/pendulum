@@ -461,6 +461,19 @@
             "args"
           ],
           "type": "object"
+        },
+        {
+          "description": "Load the workspace again from the core, dropping unsaved changes, and answer once it is\nready. The host sends this after switching the core to another project.",
+          "properties": {
+            "command": {
+              "const": "reload",
+              "type": "string"
+            }
+          },
+          "required": [
+            "command"
+          ],
+          "type": "object"
         }
       ]
     },

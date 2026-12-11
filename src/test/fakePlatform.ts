@@ -6,14 +6,17 @@ export const SAMPLE_SOURCE = "\\documentclass[11pt]{article}\n\\begin{document}\
 export function fakePlatform(overrides: Partial<Platform> = {}): Platform {
   return {
     diagnostics: "off",
+    qa: false,
     openWorkspace: async () => ({ name: "Sample paper", mainFile: "main.tex", pdfFile: "main.pdf" }),
     readText: async (path) => {
       if (path !== "main.tex") throw new PlatformError("notFound", `${path} does not exist`);
       return { path, text: SAMPLE_SOURCE };
     },
+    writeText: async () => {},
     readPdf: async () => new TextEncoder().encode("%PDF-1.7\n%%EOF"),
     detectToolchain: async () => ({ latexmk: { found: true, version: "4.86a" } }),
     reportDiagnostics: async () => {},
+    qaReply: async () => {},
     ...overrides,
   };
 }

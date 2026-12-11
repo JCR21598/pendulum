@@ -48,7 +48,7 @@ message: string, };
 
 export type ErrorCode = "invalidRequest" | "payloadTooLarge" | "pathRejected" | "notFound" | "fileTooLarge" | "notText" | "notPdf" | "processRejected" | "processFailed" | "forbidden" | "io";
 
-export type QaUiCommand = { "command": "state", "args": QaStateArgs } | { "command": "edit", "args": QaEditArgs } | { "command": "save", "args": QaSaveArgs };
+export type QaUiCommand = { "command": "state", "args": QaStateArgs } | { "command": "edit", "args": QaEditArgs } | { "command": "save", "args": QaSaveArgs } | { "command": "reload" };
 
 export type QaStateArgs = { 
 /**

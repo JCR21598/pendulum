@@ -151,6 +151,13 @@ export class PdfViewer {
     return this.#fitWidth;
   }
 
+  /** The page at the top of the preview (1-based): the first one whose bottom edge is in view. */
+  get currentPage(): number {
+    const top = this.#container.getBoundingClientRect().top;
+    const slot = this.#slots.find((s) => s.element.getBoundingClientRect().bottom > top + 1);
+    return slot ? slot.index + 1 : this.pageCount;
+  }
+
   /** Subscribe to scale changes. Returns an unsubscribe function. */
   onChange(listener: () => void): () => void {
     this.#listeners.add(listener);
