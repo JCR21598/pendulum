@@ -136,3 +136,74 @@ fn refuses_to_start_with_missing_roots() {
     f.config.output_root = f.config.project_root.join("does-not-exist");
     assert!(Core::new(f.config).is_err());
 }
+
+#[test]
+fn writes_source_text_into_the_project_scope_only() {
+    let f = fixture();
+    let core = Core::new(f.config.clone()).unwrap();
+    let write = |path: &str| {
+        core.handle_value(json!({ "command": "file.writeText", "args": { "path": path, "text": "\\section{New}" } }))
+    };
+    assert_eq!(json_reply(write("main.tex").unwrap()), Response::Ack);
+    assert_eq!(fs::read_to_string(f.config.project_root.join("main.tex")).unwrap(), "\\section{New}");
+    // The output scope's files are not writable through the project scope.
+    assert_eq!(write("main.pdf").unwrap_err().code, ErrorCode::NotFound);
+    for path in ["../main.tex", "/etc/passwd", ".git/config"] {
+        assert_eq!(write(path).unwrap_err().code, ErrorCode::PathRejected, "{path}");
+    }
+}
+
+#[test]
+fn accepts_large_writes_but_not_other_large_requests() {
+    let f = fixture();
+    let core = Core::new(f.config.clone()).unwrap();
+    let text = "% a long line\n".repeat(20_000); // ~280 KB, over the default request limit
+    let reply = core.handle_value(json!({ "command": "file.writeText", "args": { "path": "main.tex", "text": text } }));
+    assert_eq!(json_reply(reply.unwrap()), Response::Ack);
+    let path = "a/".repeat(40_000);
+    let reply = core.handle_value(json!({ "command": "file.readText", "args": { "path": path } }));
+    assert_eq!(reply.unwrap_err().code, ErrorCode::PayloadTooLarge);
+}
+
+#[test]
+fn opening_another_project_switches_every_scope() {
+    let f = fixture();
+    let core = Core::new(f.config.clone()).unwrap();
+    let other = fixture();
+    fs::write(other.config.project_root.join("main.tex"), "other").unwrap();
+    core.open_project(CoreConfig { name: "Other".into(), ..other.config.clone() }).unwrap();
+
+    let Response::Workspace(info) = json_reply(core.handle_value(json!({ "command": "workspace.open" })).unwrap())
+    else {
+        panic!("wrong response kind")
+    };
+    assert_eq!(info.name, "Other");
+    let reply = core.handle_value(json!({ "command": "file.readText", "args": { "path": "main.tex" } }));
+    let Response::Text(file) = json_reply(reply.unwrap()) else { panic!("wrong response kind") };
+    assert_eq!(file.text, "other");
+
+    // A project whose folders don't exist is refused, and the current one stays open.
+    let mut missing = other.config.clone();
+    missing.project_root = missing.project_root.join("nope");
+    assert!(core.open_project(missing).is_err());
+    let Response::Workspace(info) = json_reply(core.handle_value(json!({ "command": "workspace.open" })).unwrap())
+    else {
+        panic!("wrong response kind")
+    };
+    assert_eq!(info.name, "Other");
+}
+
+#[test]
+fn qa_replies_are_forbidden_unless_a_sink_is_installed() {
+    let error = json!({ "code": "notFound", "message": "x.tex does not exist" });
+    let reply = json!({ "command": "qa.reply", "args": { "id": 7, "state": null, "error": error } });
+    let f = fixture();
+    let core = Core::new(f.config.clone()).unwrap();
+    assert_eq!(core.handle_value(reply.clone()).unwrap_err().code, ErrorCode::Forbidden);
+
+    let seen: Arc<Mutex<Vec<u32>>> = Arc::default();
+    let sink = seen.clone();
+    let core = Core::new(f.config).unwrap().with_qa(Box::new(move |r| sink.lock().unwrap().push(r.id)));
+    assert_eq!(json_reply(core.handle_value(reply).unwrap()), Response::Ack);
+    assert_eq!(*seen.lock().unwrap(), [7]);
+}

@@ -4,7 +4,8 @@ A local-first LaTeX editor for the desktop (macOS, Windows and Linux), built wit
 TypeScript/React UI with CodeMirror 6 and PDF.js.
 
 **Status:** early foundation. The app opens a bundled sample project and shows its main source file next to its
-compiled PDF. Project opening, compiling and saving come in later stories.
+compiled PDF. Project opening, compiling and saving in the UI come in later stories; QA mode can already open
+projects, edit and save.
 
 ## Requirements
 
@@ -26,18 +27,80 @@ Run everything from the repository root.
 |---|---|
 | `npm ci` | Install the exact dependency versions from `package-lock.json`. Run this first. |
 | `npm run dev` | Start the app in development mode (Vite dev server with hot reload, debug Rust build). |
-| `npm test` | Run all tests: Vitest for the UI (`npm run test:web`), then `cargo test` for the Rust crates (`npm run test:core`). |
+| `npm test` | Run all tests: Vitest for the UI (`npm run test:web`), the QA launcher's safety checks (`npm run test:scripts`), then `cargo test` for the Rust crates (`npm run test:core`). |
 | `npm run lint` | ESLint, TypeScript type checking, `cargo fmt --check` and Clippy (warnings are errors). |
 | `npm run build` | Release build and installers for the current OS: `.app` and `.dmg` on macOS, `.deb` and AppImage on Linux, an NSIS installer on Windows. Output goes to `target/release/bundle/`. |
 | `npm run build:app` | macOS only: just the `.app` bundle, which is quicker than `npm run build`. |
 | `npm run smoke` | Launch the release build, check that the workspace loads the source and the PDF, and exit. Add `-- --runs N` to repeat. |
 | `npm run measure` | Launch the release build several times (default 5, `-- --runs N`) and report startup, editor and PDF timings and memory. See [docs/perf/](docs/perf/). |
 | `npm run contract` | Regenerate the TypeScript bindings and JSON Schema after changing the Rust contract types. |
+| `npm run qa` | Build and start a QA app that automated checks drive from the command line. See [QA mode](#qa-mode). |
+| `npm run qa:stop` | Stop this checkout's QA app and delete its temporary folder. |
+| `npm run test:qa` | End-to-end checks of QA mode against the real app. Needs an unlocked, awake display, so it isn't part of `npm test`. |
 
 Builds are unsigned for now. On macOS, open an unsigned build with right-click → Open the first time.
 
 `npm run smoke` and `npm run measure` need a release build (`npm run build` or `npm run build:app`) and a visible,
 unlocked display: web views pause rendering in hidden windows, and the scripts report that when it happens.
+
+## QA mode
+
+QA mode lets agents and scripts check the real app's behaviour through commands: open a project, read what the app
+shows as JSON, edit a line, save, and take a screenshot. It never touches your own app data or windows.
+
+```sh
+npm run qa                                   # build (if needed) and start; prints the state once it's ready
+npm run qa -- state                          # what the app shows, as JSON (add --text for file contents)
+npm run qa -- edit main.tex 3 "% a new line"  # replace line 3 in the editor (one past the end appends)
+npm run qa -- save                           # save every file with unsaved changes (or: save <file>)
+npm run qa -- screenshot                     # PNG in target/qa/screenshots/ (or: --out <file.png>); macOS only
+npm run qa -- open ../my-paper [--main thesis.tex]   # open another project folder
+npm run qa -- ping                           # pid, branch, window mode and folders of the running app
+npm run qa:stop
+```
+
+| Command | Arguments | Reply |
+|---|---|---|
+| (none) / `start` | `--window invisible\|visible`, `--project <dir>`, `--idle <seconds>`, `--no-build` | The app's details and its state once ready. Returns the running app if there already is one. |
+| `state` | `--text` | The state (below). |
+| `edit` | `<file> <line> <text>` | The state after the edit. Opens and shows the file first. |
+| `save` | `[<file>]` | The state after saving. Without a file, saves every file with unsaved changes. |
+| `open` | `<dir>`, `--main <file>` (default `main.tex`) | The state once the project is on screen. Unsaved edits are dropped. |
+| `screenshot` | `--out <file.png>` | `{ path, width, height }`. |
+| `ping` | | `{ pid, branch, title, window, runDir, appDataDir }`. |
+| `stop` (`npm run qa:stop`) | | `{ stopped, pid }`, plus a `reason` when it left the process running. |
+
+Each reply is JSON on stdout. Errors are `{ "error": { "code", "message" } }` on stderr with exit code 1; the codes
+are the core's (`notFound`, `pathRejected`, …) plus `timeout`, `notRendering`, `notRunning`, `busy` and `unsupported`.
+The app runs commands one at a time, and `open` fails with `busy` while an edit, save or reload that timed out may
+still be writing to the current project.
+
+The state has `ready`, `workspace`, `error`, `activeFile`, `openFiles` (path, line count, `dirty`, and the text with
+`--text`), `unsavedChanges`, `compile.status`, `diagnostics`, `pdf` (status, file, page count, current page) and
+`window` (`visible`, `rendering`). The app can't compile yet, so `compile.status` is always `notCompiled` and
+`diagnostics` is empty for now. The types are `QaState` in `src/platform/bindings.ts`, generated from
+`crates/pendulum-core/src/qa.rs`.
+
+How it works:
+
+- **Separate build.** `npm run qa` builds with the `qa` Cargo feature into `target/qa/`. Release builds never enable
+  it, so the control server, the QA window and screenshots aren't compiled into builds given to users, and the core
+  rejects QA replies without it.
+- **Throwaway data.** Every run gets a new temporary folder for app data and a copy of the sample project, so saves
+  never change `fixtures/`. The web view uses a non-persistent data store. `qa:stop` deletes the folder, but only a
+  real folder directly in the system temp folder that holds the run's token.
+- **One app per checkout.** Each checkout records its app in `target/qa/run.json` (pid, port, token). QA apps from
+  different checkouts run side by side, each with `Pendulum QA · <branch>` as its window title, and `qa:stop` stops
+  only its own: it signals the recorded pid only while that pid runs this checkout's QA binary, and leaves it alone if
+  the app there turns down the run's token. The app listens on 127.0.0.1 and answers only requests that carry the run's
+  token.
+- **Never in the way.** On macOS the window is invisible (transparent, click-through, no Dock icon, never focused)
+  but keeps drawing; [docs/qa/2026-12-11-macos-window.md](docs/qa/2026-12-11-macos-window.md) has the evidence.
+  Elsewhere, or with `--window visible`, it is an on-top window labelled with the branch. Either way it closes itself
+  after 30 idle minutes.
+- **No silent hangs.** Web views stop drawing on a locked or sleeping screen. Then `state` reports
+  `window.rendering: false`, `screenshot` fails with `notRendering`, and commands that wait for the UI fail with
+  `timeout` after 20 s.
 
 ## Layout
 
@@ -46,11 +109,12 @@ src/                     React UI
   platform/              the only code that talks to the core (Tauri IPC); bindings.ts is generated
   workspace/             editor (CodeMirror 6) and PDF preview (PDF.js) panes
   diagnostics/           measurement workload, loaded only for smoke and measure runs
+  qa/                    QA bridge: runs QA commands in the UI, loaded only in QA mode
 crates/pendulum-core/    the core: command contract, dispatcher, file scope and process policy (no Tauri)
-src-tauri/               Tauri host: window, one IPC command, capability and bundle config
+src-tauri/               Tauri host: window, one IPC command, capability and bundle config; QA server in src/qa/
 fixtures/sample/         the bundled sample project and its compiled PDF
-scripts/                 smoke/measure launcher and contract generator
-docs/                    spikes and performance reports
+scripts/                 smoke/measure launcher, QA launcher (scripts/qa/) and contract generator
+docs/                    spikes, performance reports and QA window evidence
 ```
 
 ## How the UI reaches the platform
@@ -61,7 +125,8 @@ sends every request as one typed IPC command, `core_call`, carrying `{ command, 
 - **validates** each payload against the contract in `crates/pendulum-core/src/contract.rs`: unknown commands,
   unknown or missing fields, wrong types and oversized requests are rejected before anything runs;
 - **confines file access** to the project folder (sources) and the build output folder (PDFs). Paths must be plain
-  `/`-separated relative paths; absolute paths, `..`, `.git` and symlinks that lead outside are rejected;
+  `/`-separated relative paths; absolute paths, `..`, `.git` and symlinks that lead outside are rejected. Saving
+  replaces an existing source file atomically and never creates new files;
 - **starts processes only from an allowlist** with fixed arguments, without a shell, with a cleared environment
   (`shell_escape=f`) and a timeout. The UI cannot name a program or pass arguments.
 

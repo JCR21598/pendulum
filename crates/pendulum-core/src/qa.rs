@@ -1,0 +1,171 @@
+//! QA mode's share of the contract: the commands a QA build's host forwards to the UI, and the
+//! state the UI reports back through the `qa.reply` request.
+//!
+//! The QA control server itself lives in the desktop host and is compiled only into QA builds
+//! (`npm run qa`). Without it nothing sends [`QaUiCommand`]s, and the core rejects `qa.reply` as
+//! forbidden because no reply sink is installed (see [`crate::dispatch::Core::with_qa`]).
+
+use crate::contract::WorkspaceInfo;
+use crate::error::CoreError;
+use schemars::JsonSchema;
+use serde::{Deserialize, Serialize};
+use ts_rs::TS;
+
+/// A command the host asks the UI to run. Serialized as `{ "command": "<name>", "args": { ... } }`.
+/// The UI answers each one with a [`QaReply`] carrying the same id.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS, JsonSchema)]
+#[serde(tag = "command", content = "args", rename_all = "camelCase")]
+pub enum QaUiCommand {
+    /// Report the current state.
+    State(QaStateArgs),
+    /// Replace one line of a source file in the editor, opening the file first if needed.
+    Edit(QaEditArgs),
+    /// Save a file, or every file with unsaved changes.
+    Save(QaSaveArgs),
+    /// Load the workspace again from the core, dropping unsaved changes, and answer once it is
+    /// ready. The host sends this after switching the core to another project.
+    Reload,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct QaStateArgs {
+    /// Include the full text of every open file.
+    pub text: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct QaEditArgs {
+    /// A project-relative path, as for `file.readText`.
+    pub path: String,
+    /// 1-based line number. One past the last line appends a line.
+    pub line: u32,
+    /// The new line, without a line break.
+    pub text: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct QaSaveArgs {
+    /// The file to save; `null` saves every open file with unsaved changes.
+    pub path: Option<String>,
+}
+
+/// The UI's answer to one [`QaUiCommand`]: the state after running it, or why it failed.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct QaReply {
+    pub id: u32,
+    pub state: Option<QaState>,
+    pub error: Option<CoreError>,
+}
+
+impl QaReply {
+    pub(crate) fn validate(&self) -> Result<(), CoreError> {
+        match (&self.state, &self.error) {
+            (Some(_), None) | (None, Some(_)) => Ok(()),
+            _ => Err(CoreError::invalid("a QA reply carries either a state or an error")),
+        }
+    }
+}
+
+/// What the app is showing, as JSON for automated checks.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS, JsonSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct QaState {
+    /// The workspace has loaded: the source is in the editor and the PDF has settled (its first
+    /// page is on screen, or it is missing or failed).
+    pub ready: bool,
+    /// The open project, once it has loaded.
+    pub workspace: Option<WorkspaceInfo>,
+    /// Why the workspace could not be opened, if it couldn't.
+    pub error: Option<String>,
+    /// The file shown in the editor.
+    pub active_file: Option<String>,
+    pub open_files: Vec<QaOpenFile>,
+    /// Some open file has changes that are not saved.
+    pub unsaved_changes: bool,
+    pub compile: QaCompile,
+    /// Compiler errors and warnings. Empty until the app can compile.
+    pub diagnostics: Vec<QaDiagnostic>,
+    pub pdf: QaPdf,
+    pub window: QaWindow,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS, JsonSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct QaOpenFile {
+    pub path: String,
+    /// Lines in the editor's copy, including unsaved changes.
+    pub lines: u32,
+    /// The editor's copy differs from the file on disk as last read or saved.
+    pub dirty: bool,
+    /// The editor's text, when the state was asked for with `text`.
+    pub text: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS, JsonSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct QaCompile {
+    pub status: QaCompileStatus,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub enum QaCompileStatus {
+    /// Nothing has been compiled in this session. The app can't compile yet, so this is the only
+    /// status until compiling lands.
+    NotCompiled,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS, JsonSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct QaDiagnostic {
+    pub severity: QaSeverity,
+    pub message: String,
+    pub file: Option<String>,
+    pub line: Option<u32>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub enum QaSeverity {
+    Error,
+    Warning,
+    Info,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS, JsonSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct QaPdf {
+    pub status: QaPdfStatus,
+    /// The PDF, relative to the build output folder.
+    pub file: Option<String>,
+    /// Page count; 0 until the PDF is open.
+    pub pages: u32,
+    /// The page at the top of the preview; 0 until the PDF is open.
+    pub current_page: u32,
+    /// Why the PDF is missing or could not be shown.
+    pub message: Option<String>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub enum QaPdfStatus {
+    Loading,
+    Ready,
+    Missing,
+    Error,
+}
+
+/// Whether the web view is drawing. Web views stop drawing in windows that are hidden or fully
+/// covered, and on a locked screen; checks that need pixels can't pass then.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS, JsonSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct QaWindow {
+    /// `document.visibilityState` is `visible`.
+    pub visible: bool,
+    /// An animation frame ran when the state was taken.
+    pub rendering: bool,
+}

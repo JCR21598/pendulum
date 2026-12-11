@@ -94,4 +94,25 @@ describe("Tauri platform adapter", () => {
     expect(error.code).toBe("forbidden");
     expect(spy).not.toHaveBeenCalled();
   });
+
+  it("saves text with the path and the full contents", async () => {
+    const { invoke, calls } = fakeInvoke(() => ({ kind: "ack" }));
+    await expect(createTauriPlatform(invoke, "off").writeText("main.tex", "\\section{A}")).resolves.toBeUndefined();
+    expect(calls[0]).toEqual([
+      "core_call",
+      { request: { command: "file.writeText", args: { path: "main.tex", text: "\\section{A}" } } },
+    ]);
+  });
+
+  it("answers QA commands only in QA mode", async () => {
+    const reply = { id: 3, state: null, error: { code: "notFound" as const, message: "x.tex does not exist" } };
+    const { invoke, calls } = fakeInvoke(() => ({ kind: "ack" }));
+    await expect(createTauriPlatform(invoke, "off", true).qaReply(reply)).resolves.toBeUndefined();
+    expect(calls[0]).toEqual(["core_call", { request: { command: "qa.reply", args: reply } }]);
+
+    const spy = vi.fn<Invoke>();
+    const error = await rejection(createTauriPlatform(spy, "off").qaReply(reply));
+    expect(error.code).toBe("forbidden");
+    expect(spy).not.toHaveBeenCalled();
+  });
 });

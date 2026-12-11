@@ -1,7 +1,7 @@
-//! Reading files through a scope: size limits and content checks.
+//! Reading and writing files through a scope: size limits and content checks.
 
 use pendulum_core::error::ErrorCode;
-use pendulum_core::files::{read_pdf, read_text};
+use pendulum_core::files::{read_pdf, read_text, write_text};
 use pendulum_core::scope::Scope;
 use std::fs;
 
@@ -58,4 +58,64 @@ fn file_reads_still_enforce_the_scope() {
     let (_d, scope) = scope_with(&[("main.tex", b"x")]);
     assert_eq!(read_text(&scope, "../main.tex", 1024).unwrap_err().code, ErrorCode::PathRejected);
     assert_eq!(read_pdf(&scope, "/etc/hosts.pdf", 1024).unwrap_err().code, ErrorCode::PathRejected);
+}
+
+#[test]
+fn writes_replace_an_existing_file_and_keep_its_permissions() {
+    let (dir, scope) = scope_with(&[("main.tex", b"old")]);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        fs::set_permissions(dir.path().join("main.tex"), fs::Permissions::from_mode(0o640)).unwrap();
+    }
+    write_text(&scope, "main.tex", "new Ünïcode", 1024).unwrap();
+    assert_eq!(fs::read_to_string(dir.path().join("main.tex")).unwrap(), "new Ünïcode");
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let mode = fs::metadata(dir.path().join("main.tex")).unwrap().permissions().mode();
+        assert_eq!(mode & 0o777, 0o640);
+    }
+    let names: Vec<_> = fs::read_dir(dir.path()).unwrap().map(|e| e.unwrap().file_name()).collect();
+    assert_eq!(names, ["main.tex"], "no temporary files are left behind");
+}
+
+#[test]
+fn writes_reach_files_in_subfolders() {
+    let (dir, scope) = scope_with(&[]);
+    fs::create_dir_all(dir.path().join("sections/01")).unwrap();
+    fs::write(dir.path().join("sections/01/index.tex"), "old").unwrap();
+    write_text(&scope, "sections/01/index.tex", "new", 1024).unwrap();
+    assert_eq!(fs::read_to_string(dir.path().join("sections/01/index.tex")).unwrap(), "new");
+}
+
+#[test]
+fn writes_never_create_files() {
+    let (dir, scope) = scope_with(&[("main.tex", b"x")]);
+    assert_eq!(write_text(&scope, "new.tex", "x", 1024).unwrap_err().code, ErrorCode::NotFound);
+    assert!(!dir.path().join("new.tex").exists());
+}
+
+#[test]
+fn writes_enforce_the_scope_and_the_size_limit() {
+    let (dir, scope) = scope_with(&[("main.tex", b"x")]);
+    fs::create_dir(dir.path().join(".git")).unwrap();
+    fs::write(dir.path().join(".git/config"), "[core]").unwrap();
+    for path in ["../main.tex", "/etc/hosts", ".git/config", "sections/../main.tex"] {
+        assert_eq!(write_text(&scope, path, "x", 1024).unwrap_err().code, ErrorCode::PathRejected, "{path}");
+    }
+    assert_eq!(fs::read_to_string(dir.path().join(".git/config")).unwrap(), "[core]");
+    assert_eq!(write_text(&scope, "main.tex", &"a".repeat(2048), 1024).unwrap_err().code, ErrorCode::FileTooLarge);
+    assert_eq!(fs::read_to_string(dir.path().join("main.tex")).unwrap(), "x");
+}
+
+#[cfg(unix)]
+#[test]
+fn writes_do_not_follow_symlinks_out_of_the_scope() {
+    let outside = tempfile::tempdir().unwrap();
+    fs::write(outside.path().join("secret.tex"), "secret").unwrap();
+    let (dir, scope) = scope_with(&[]);
+    std::os::unix::fs::symlink(outside.path().join("secret.tex"), dir.path().join("link.tex")).unwrap();
+    assert_eq!(write_text(&scope, "link.tex", "x", 1024).unwrap_err().code, ErrorCode::PathRejected);
+    assert_eq!(fs::read_to_string(outside.path().join("secret.tex")).unwrap(), "secret");
 }

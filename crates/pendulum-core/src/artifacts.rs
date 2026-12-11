@@ -6,6 +6,10 @@ use crate::contract::{
     DiagnosticsReport, FileArgs, Request, Response, TextFile, ToolStatus, ToolchainStatus, WorkspaceInfo,
 };
 use crate::error::{CoreError, ErrorCode};
+use crate::qa::{
+    QaCompile, QaCompileStatus, QaDiagnostic, QaEditArgs, QaOpenFile, QaPdf, QaPdfStatus, QaReply, QaSaveArgs,
+    QaSeverity, QaState, QaStateArgs, QaUiCommand, QaWindow,
+};
 use ts_rs::TS;
 
 /// Committed TypeScript bindings, relative to the repository root.
@@ -26,6 +30,20 @@ pub fn typescript_bindings() -> String {
         ToolStatus::decl(&cfg),
         CoreError::decl(&cfg),
         ErrorCode::decl(&cfg),
+        QaUiCommand::decl(&cfg),
+        QaStateArgs::decl(&cfg),
+        QaEditArgs::decl(&cfg),
+        QaSaveArgs::decl(&cfg),
+        QaReply::decl(&cfg),
+        QaState::decl(&cfg),
+        QaOpenFile::decl(&cfg),
+        QaCompile::decl(&cfg),
+        QaCompileStatus::decl(&cfg),
+        QaDiagnostic::decl(&cfg),
+        QaSeverity::decl(&cfg),
+        QaPdf::decl(&cfg),
+        QaPdfStatus::decl(&cfg),
+        QaWindow::decl(&cfg),
     ];
     let mut out =
         String::from("// Generated from crates/pendulum-core by `npm run contract`. Do not edit by hand.\n\n");
@@ -44,12 +62,13 @@ pub fn json_schema() -> String {
     let request = generator.subschema_for::<Request>();
     let response = generator.subschema_for::<Response>();
     let error = generator.subschema_for::<CoreError>();
+    let qa_command = generator.subschema_for::<QaUiCommand>();
     let defs = generator.take_definitions(true);
     let schema = serde_json::json!({
         "$schema": "https://json-schema.org/draft/2020-12/schema",
         "title": "Pendulum core contract",
-        "description": "Requests the UI may send, and the JSON replies and errors it gets back. `file.readPdf` replies with raw PDF bytes instead of JSON. Generated from crates/pendulum-core; do not edit by hand.",
-        "properties": { "request": request, "response": response, "error": error },
+        "description": "Requests the UI may send, and the JSON replies and errors it gets back. `file.readPdf` replies with raw PDF bytes instead of JSON. In QA builds the host also sends the UI `qaCommand`s, which it answers with `qa.reply`. Generated from crates/pendulum-core; do not edit by hand.",
+        "properties": { "request": request, "response": response, "error": error, "qaCommand": qa_command },
         "$defs": defs,
     });
     let mut text = serde_json::to_string_pretty(&schema).expect("schema serializes");

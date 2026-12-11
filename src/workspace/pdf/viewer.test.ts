@@ -89,3 +89,20 @@ describe("PdfViewer render failures", () => {
     expect(elements[0]!.querySelector("canvas")).toBeTruthy();
   });
 });
+
+describe("PdfViewer current page", () => {
+  it("is the first page whose bottom edge is below the top of the preview", async () => {
+    const done = () => ({ promise: Promise.resolve(), cancel() {}, isWorkerRendering: false }) as never;
+    const { viewer, elements } = await open(vi.fn(done), 3);
+    const rect = (top: number, bottom: number) => () => ({ top, bottom }) as DOMRect;
+    const container = elements[0]!.parentElement!.parentElement!;
+    container.getBoundingClientRect = rect(100, 600);
+    // Page 1 has scrolled out of view; page 2 is partly visible at the top.
+    elements[0]!.getBoundingClientRect = rect(-500, 90);
+    elements[1]!.getBoundingClientRect = rect(102, 700);
+    elements[2]!.getBoundingClientRect = rect(712, 1300);
+    expect(viewer.currentPage).toBe(2);
+    elements[0]!.getBoundingClientRect = rect(112, 700);
+    expect(viewer.currentPage).toBe(1);
+  });
+});

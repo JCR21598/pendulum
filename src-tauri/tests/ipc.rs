@@ -120,3 +120,28 @@ fn other_commands_do_not_exist() {
         assert!(invoke(&h, cmd, json!({})).is_err(), "{cmd}");
     }
 }
+
+#[test]
+fn qa_replies_are_forbidden_in_a_normal_session() {
+    let h = harness();
+    let error = json!({ "code": "io", "message": "x" });
+    let reply = invoke(
+        &h,
+        "core_call",
+        json!({ "request": { "command": "qa.reply", "args": { "id": 1, "state": null, "error": error } } }),
+    );
+    assert_eq!(error_code(reply), "forbidden");
+}
+
+#[test]
+fn saves_reach_the_project_through_the_core() {
+    let h = harness();
+    let reply = invoke(
+        &h,
+        "core_call",
+        json!({ "request": { "command": "file.writeText", "args": { "path": "main.tex", "text": "\\section{Saved}" } } }),
+    );
+    let InvokeResponseBody::Json(text) = reply.unwrap() else { panic!("expected JSON") };
+    assert_eq!(serde_json::from_str::<Value>(&text).unwrap()["kind"], "ack");
+    assert_eq!(std::fs::read_to_string(h._project.path().join("main.tex")).unwrap(), "\\section{Saved}");
+}

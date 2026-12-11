@@ -21,3 +21,8 @@ lto = true
 opt-level = "s"
 panic = "abort"
 strip = true
+
+# QA builds (`npm run qa`): a debug build in its own folder (target/qa), so switching the `qa`
+# feature on and off doesn't rebuild the dev and test builds.
+[profile.qa]
+inherits = "dev"

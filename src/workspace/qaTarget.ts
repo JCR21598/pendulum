@@ -1,0 +1,138 @@
+// What QA commands can do to the workspace. Edits and saves take the same paths as the user's:
+// edits are editor transactions, saves go through the platform's `writeText`.
+import type { RefObject } from "react";
+import { flushSync } from "react-dom";
+import { type Platform, PlatformError, type QaState } from "../platform";
+import type { QaTarget } from "../qa/bridge";
+import { createEditorState, type EditorHandle } from "./EditorPane";
+import type { PdfHandle } from "./PdfPane";
+import type { Loaded, PdfProgress } from "./Workspace";
+
+type LoadState = { status: "loading" } | { status: "error"; message: string } | { status: "ready"; loaded: Loaded };
+
+export interface WorkspaceParts {
+  platform: Platform;
+  live: RefObject<{ load: LoadState; pdf: PdfProgress; activePath: string | null }>;
+  editor: RefObject<EditorHandle | null>;
+  pdf: RefObject<PdfHandle | null>;
+  /** Show `path` in the editor. */
+  activate(path: string): void;
+  /** A document changed outside the editor view. */
+  changed(path: string): void;
+  /** Load the workspace again from the core. */
+  reload(): void;
+}
+
+/** Longest a reload may take before the QA command reports it as stuck. */
+const RELOAD_TIMEOUT_MS = 120_000;
+
+/** Whether an animation frame runs within `ms`. Web views skip frames for hidden windows. */
+export function animationFrameWithin(ms: number): Promise<boolean> {
+  return new Promise((resolve) => {
+    const timer = setTimeout(() => resolve(false), ms);
+    requestAnimationFrame(() => {
+      clearTimeout(timer);
+      resolve(true);
+    });
+  });
+}
+
+const settled = (parts: WorkspaceParts) => {
+  const { load, pdf } = parts.live.current;
+  return load.status === "error" || (load.status === "ready" && pdf.status !== "loading");
+};
+
+export function workspaceQaTarget(parts: WorkspaceParts): QaTarget {
+  const loaded = (): Loaded => {
+    const { load } = parts.live.current;
+    if (load.status === "ready") return load.loaded;
+    throw new PlatformError(
+      "invalidRequest",
+      load.status === "loading" ? "The workspace is still loading." : `The workspace could not be opened: ${load.message}`,
+    );
+  };
+
+  return {
+    async state(withText) {
+      const { load, pdf: progress, activePath } = parts.live.current;
+      const current = load.status === "ready" ? load.loaded : null;
+      const docs = current?.documents;
+      const openFiles = (docs?.paths() ?? []).map((path) => {
+        const doc = docs!.state(path).doc;
+        return { path, lines: doc.lines, dirty: docs!.isDirty(path), text: withText ? doc.toString() : null };
+      });
+      const viewer = progress.status === "ready" ? parts.pdf.current?.viewer() : null;
+      const state: QaState = {
+        ready: load.status === "ready" && progress.status !== "loading",
+        workspace: current?.info ?? null,
+        error: load.status === "error" ? load.message : null,
+        activeFile: current ? activePath : null,
+        openFiles,
+        unsavedChanges: openFiles.some((file) => file.dirty),
+        compile: { status: "notCompiled" },
+        diagnostics: [],
+        pdf: {
+          status: progress.status,
+          file: current?.info.pdfFile ?? null,
+          pages: viewer?.pageCount ?? 0,
+          currentPage: viewer?.currentPage ?? 0,
+          message: "message" in progress ? progress.message : null,
+        },
+        window: { visible: document.visibilityState === "visible", rendering: await animationFrameWithin(250) },
+      };
+      return state;
+    },
+
+    async edit(path, line, text) {
+      const { documents } = loaded();
+      if (!documents.has(path)) {
+        const file = await parts.platform.readText(path);
+        documents.open(path, createEditorState(path, file.text));
+      }
+      const doc = documents.state(path).doc;
+      if (!Number.isInteger(line) || line < 1 || line > doc.lines + 1) {
+        throw new PlatformError("invalidRequest", `${path} has ${doc.lines} lines; line ${line} is out of range.`);
+      }
+      const change =
+        line <= doc.lines
+          ? { from: doc.line(line).from, to: doc.line(line).to, insert: text }
+          : { from: doc.length, insert: `\n${text}` };
+      const spec = { changes: change, selection: { anchor: change.from + change.insert.length }, scrollIntoView: true };
+
+      // Show the file first, then edit through the editor view, as typing would.
+      flushSync(() => parts.activate(path));
+      const view = parts.editor.current?.view();
+      if (view && view.state === documents.state(path)) {
+        view.dispatch(spec);
+      } else {
+        documents.update(path, documents.state(path).update(spec).state);
+        parts.changed(path);
+      }
+    },
+
+    async save(path) {
+      const { documents } = loaded();
+      if (path !== null && !documents.has(path)) {
+        throw new PlatformError("invalidRequest", `${path} is not open, so it has nothing to save.`);
+      }
+      const paths = path === null ? documents.paths().filter((p) => documents.isDirty(p)) : [path];
+      for (const p of paths) {
+        const text = documents.state(p).doc;
+        await parts.platform.writeText(p, text.toString());
+        documents.markSaved(p, text);
+        parts.changed(p);
+      }
+    },
+
+    async reload() {
+      parts.reload();
+      const started = performance.now();
+      while (!settled(parts)) {
+        if (performance.now() - started > RELOAD_TIMEOUT_MS) {
+          throw new PlatformError("io", "The workspace did not finish loading. Is the window hidden?");
+        }
+        await new Promise((resolve) => setTimeout(resolve, 50));
+      }
+    },
+  };
+}

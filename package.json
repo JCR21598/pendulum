@@ -13,13 +13,17 @@
     "build": "tauri build",
     "build:app": "tauri build --bundles app",
     "build:web": "tsc --noEmit && vite build",
-    "test": "npm run test:web && npm run test:core",
+    "test": "npm run test:web && npm run test:scripts && npm run test:core",
     "test:web": "vitest run",
+    "test:scripts": "node --test scripts/qa/ownership.test.mjs",
     "test:core": "cargo test --workspace",
     "lint": "eslint . && tsc --noEmit && cargo fmt --all --check && cargo clippy --workspace --all-targets -- -D warnings",
     "contract": "node scripts/contract.mjs",
     "smoke": "node scripts/measure/run.mjs --smoke",
     "measure": "node scripts/measure/run.mjs",
+    "qa": "node scripts/qa/qa.mjs",
+    "qa:stop": "node scripts/qa/qa.mjs stop",
+    "test:qa": "node --test scripts/qa/qa.test.mjs",
     "tauri": "tauri"
   },
   "dependencies": {

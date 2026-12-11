@@ -112,6 +112,390 @@
       ],
       "type": "object"
     },
+    "QaCompile": {
+      "additionalProperties": false,
+      "properties": {
+        "status": {
+          "$ref": "#/$defs/QaCompileStatus"
+        }
+      },
+      "required": [
+        "status"
+      ],
+      "type": "object"
+    },
+    "QaCompileStatus": {
+      "oneOf": [
+        {
+          "const": "notCompiled",
+          "description": "Nothing has been compiled in this session. The app can't compile yet, so this is the only\nstatus until compiling lands.",
+          "type": "string"
+        }
+      ]
+    },
+    "QaDiagnostic": {
+      "additionalProperties": false,
+      "properties": {
+        "file": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "line": {
+          "format": "uint32",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "message": {
+          "type": "string"
+        },
+        "severity": {
+          "$ref": "#/$defs/QaSeverity"
+        }
+      },
+      "required": [
+        "severity",
+        "message"
+      ],
+      "type": "object"
+    },
+    "QaEditArgs": {
+      "additionalProperties": false,
+      "properties": {
+        "line": {
+          "description": "1-based line number. One past the last line appends a line.",
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "path": {
+          "description": "A project-relative path, as for `file.readText`.",
+          "type": "string"
+        },
+        "text": {
+          "description": "The new line, without a line break.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "path",
+        "line",
+        "text"
+      ],
+      "type": "object"
+    },
+    "QaOpenFile": {
+      "additionalProperties": false,
+      "properties": {
+        "dirty": {
+          "description": "The editor's copy differs from the file on disk as last read or saved.",
+          "type": "boolean"
+        },
+        "lines": {
+          "description": "Lines in the editor's copy, including unsaved changes.",
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "path": {
+          "type": "string"
+        },
+        "text": {
+          "description": "The editor's text, when the state was asked for with `text`.",
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "path",
+        "lines",
+        "dirty"
+      ],
+      "type": "object"
+    },
+    "QaPdf": {
+      "additionalProperties": false,
+      "properties": {
+        "currentPage": {
+          "description": "The page at the top of the preview; 0 until the PDF is open.",
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "file": {
+          "description": "The PDF, relative to the build output folder.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "message": {
+          "description": "Why the PDF is missing or could not be shown.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "pages": {
+          "description": "Page count; 0 until the PDF is open.",
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "status": {
+          "$ref": "#/$defs/QaPdfStatus"
+        }
+      },
+      "required": [
+        "status",
+        "pages",
+        "currentPage"
+      ],
+      "type": "object"
+    },
+    "QaPdfStatus": {
+      "enum": [
+        "loading",
+        "ready",
+        "missing",
+        "error"
+      ],
+      "type": "string"
+    },
+    "QaReply": {
+      "additionalProperties": false,
+      "description": "The UI's answer to one [`QaUiCommand`]: the state after running it, or why it failed.",
+      "properties": {
+        "error": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/CoreError"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "id": {
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "state": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/QaState"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "required": [
+        "id"
+      ],
+      "type": "object"
+    },
+    "QaSaveArgs": {
+      "additionalProperties": false,
+      "properties": {
+        "path": {
+          "description": "The file to save; `null` saves every open file with unsaved changes.",
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "type": "object"
+    },
+    "QaSeverity": {
+      "enum": [
+        "error",
+        "warning",
+        "info"
+      ],
+      "type": "string"
+    },
+    "QaState": {
+      "additionalProperties": false,
+      "description": "What the app is showing, as JSON for automated checks.",
+      "properties": {
+        "activeFile": {
+          "description": "The file shown in the editor.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "compile": {
+          "$ref": "#/$defs/QaCompile"
+        },
+        "diagnostics": {
+          "description": "Compiler errors and warnings. Empty until the app can compile.",
+          "items": {
+            "$ref": "#/$defs/QaDiagnostic"
+          },
+          "type": "array"
+        },
+        "error": {
+          "description": "Why the workspace could not be opened, if it couldn't.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "openFiles": {
+          "items": {
+            "$ref": "#/$defs/QaOpenFile"
+          },
+          "type": "array"
+        },
+        "pdf": {
+          "$ref": "#/$defs/QaPdf"
+        },
+        "ready": {
+          "description": "The workspace has loaded: the source is in the editor and the PDF has settled (its first\npage is on screen, or it is missing or failed).",
+          "type": "boolean"
+        },
+        "unsavedChanges": {
+          "description": "Some open file has changes that are not saved.",
+          "type": "boolean"
+        },
+        "window": {
+          "$ref": "#/$defs/QaWindow"
+        },
+        "workspace": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/WorkspaceInfo"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "The open project, once it has loaded."
+        }
+      },
+      "required": [
+        "ready",
+        "openFiles",
+        "unsavedChanges",
+        "compile",
+        "diagnostics",
+        "pdf",
+        "window"
+      ],
+      "type": "object"
+    },
+    "QaStateArgs": {
+      "additionalProperties": false,
+      "properties": {
+        "text": {
+          "description": "Include the full text of every open file.",
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "text"
+      ],
+      "type": "object"
+    },
+    "QaUiCommand": {
+      "description": "A command the host asks the UI to run. Serialized as `{ \"command\": \"<name>\", \"args\": { ... } }`.\nThe UI answers each one with a [`QaReply`] carrying the same id.",
+      "oneOf": [
+        {
+          "description": "Report the current state.",
+          "properties": {
+            "args": {
+              "$ref": "#/$defs/QaStateArgs"
+            },
+            "command": {
+              "const": "state",
+              "type": "string"
+            }
+          },
+          "required": [
+            "command",
+            "args"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "Replace one line of a source file in the editor, opening the file first if needed.",
+          "properties": {
+            "args": {
+              "$ref": "#/$defs/QaEditArgs"
+            },
+            "command": {
+              "const": "edit",
+              "type": "string"
+            }
+          },
+          "required": [
+            "command",
+            "args"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "Save a file, or every file with unsaved changes.",
+          "properties": {
+            "args": {
+              "$ref": "#/$defs/QaSaveArgs"
+            },
+            "command": {
+              "const": "save",
+              "type": "string"
+            }
+          },
+          "required": [
+            "command",
+            "args"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "Load the workspace again from the core, dropping unsaved changes, and answer once it is\nready. The host sends this after switching the core to another project.",
+          "properties": {
+            "command": {
+              "const": "reload",
+              "type": "string"
+            }
+          },
+          "required": [
+            "command"
+          ],
+          "type": "object"
+        }
+      ]
+    },
+    "QaWindow": {
+      "additionalProperties": false,
+      "description": "Whether the web view is drawing. Web views stop drawing in windows that are hidden or fully\ncovered, and on a locked screen; checks that need pixels can't pass then.",
+      "properties": {
+        "rendering": {
+          "description": "An animation frame ran when the state was taken.",
+          "type": "boolean"
+        },
+        "visible": {
+          "description": "`document.visibilityState` is `visible`.",
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "visible",
+        "rendering"
+      ],
+      "type": "object"
+    },
     "Request": {
       "description": "A command from the UI. Serialized as `{ \"command\": \"<name>\", \"args\": { ... } }`.",
       "oneOf": [
@@ -167,6 +551,24 @@
         },
         {
           "additionalProperties": false,
+          "description": "Replace the contents of an existing UTF-8 source file in the project folder.",
+          "properties": {
+            "args": {
+              "$ref": "#/$defs/TextFile"
+            },
+            "command": {
+              "const": "file.writeText",
+              "type": "string"
+            }
+          },
+          "required": [
+            "command",
+            "args"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
           "description": "Check whether the LaTeX toolchain (latexmk) is installed.",
           "properties": {
             "command": {
@@ -188,6 +590,24 @@
             },
             "command": {
               "const": "diagnostics.report",
+              "type": "string"
+            }
+          },
+          "required": [
+            "command",
+            "args"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "Answer a QA command (see [`crate::qa`]). Forbidden unless the app is a QA build in QA mode.",
+          "properties": {
+            "args": {
+              "$ref": "#/$defs/QaReply"
+            },
+            "command": {
+              "const": "qa.reply",
               "type": "string"
             }
           },
@@ -265,6 +685,7 @@
       ]
     },
     "TextFile": {
+      "additionalProperties": false,
       "properties": {
         "path": {
           "type": "string"
@@ -331,10 +752,13 @@
     }
   },
   "$schema": "https://json-schema.org/draft/2020-12/schema",
-  "description": "Requests the UI may send, and the JSON replies and errors it gets back. `file.readPdf` replies with raw PDF bytes instead of JSON. Generated from crates/pendulum-core; do not edit by hand.",
+  "description": "Requests the UI may send, and the JSON replies and errors it gets back. `file.readPdf` replies with raw PDF bytes instead of JSON. In QA builds the host also sends the UI `qaCommand`s, which it answers with `qa.reply`. Generated from crates/pendulum-core; do not edit by hand.",
   "properties": {
     "error": {
       "$ref": "#/$defs/CoreError"
+    },
+    "qaCommand": {
+      "$ref": "#/$defs/QaUiCommand"
     },
     "request": {
       "$ref": "#/$defs/Request"

@@ -3,7 +3,8 @@ import { stex } from "@codemirror/legacy-modes/mode/stex";
 import { EditorState } from "@codemirror/state";
 import { EditorView } from "@codemirror/view";
 import { basicSetup } from "codemirror";
-import { type Ref, useEffect, useImperativeHandle, useRef } from "react";
+import { type Ref, useEffect, useImperativeHandle, useLayoutEffect, useRef } from "react";
+import type { Documents } from "./documents";
 
 export interface EditorHandle {
   focus(): void;
@@ -21,34 +22,72 @@ const theme = EditorView.theme({
   ".cm-cursor": { borderLeftColor: "var(--text)" },
 });
 
+/** A fresh editor state for a file just read from disk. */
+export function createEditorState(path: string, text: string): EditorState {
+  return EditorState.create({
+    doc: text,
+    extensions: [
+      basicSetup,
+      StreamLanguage.define(stex),
+      EditorView.lineWrapping,
+      EditorView.contentAttributes.of({ "aria-label": `Source: ${path}` }),
+      theme,
+    ],
+  });
+}
+
 /**
- * CodeMirror 6 with LaTeX highlighting. Tab is left to the browser (no indentWithTab), so keyboard
- * users can always move focus out of the editor.
+ * CodeMirror 6 with LaTeX highlighting, showing the open file `path` from `documents`. Tab is left
+ * to the browser (no indentWithTab), so keyboard users can always move focus out of the editor.
  */
-export function EditorPane({ path, text, ref }: { path: string; text: string; ref?: Ref<EditorHandle> }) {
+export function EditorPane({
+  documents,
+  path,
+  dirty,
+  onDocChange,
+  ref,
+}: {
+  documents: Documents;
+  path: string;
+  dirty: boolean;
+  /** Called after an edit changes the text of `path`. */
+  onDocChange?: (path: string) => void;
+  ref?: Ref<EditorHandle>;
+}) {
   const hostRef = useRef<HTMLDivElement>(null);
   const viewRef = useRef<EditorView | null>(null);
+  const pathRef = useRef(path);
+  const onDocChangeRef = useRef(onDocChange);
 
+  useEffect(() => {
+    onDocChangeRef.current = onDocChange;
+  }, [onDocChange]);
+
+  // One view for the pane's lifetime; switching files swaps its state.
   useEffect(() => {
     const view = new EditorView({
       parent: hostRef.current!,
-      state: EditorState.create({
-        doc: text,
-        extensions: [
-          basicSetup,
-          StreamLanguage.define(stex),
-          EditorView.lineWrapping,
-          EditorView.contentAttributes.of({ "aria-label": `Source: ${path}` }),
-          theme,
-        ],
-      }),
+      state: documents.state(pathRef.current),
+      dispatchTransactions(transactions, view) {
+        view.update(transactions);
+        documents.update(pathRef.current, view.state);
+        if (transactions.some((tr) => tr.docChanged)) onDocChangeRef.current?.(pathRef.current);
+      },
     });
     viewRef.current = view;
     return () => {
       view.destroy();
       viewRef.current = null;
     };
-  }, [path, text]);
+  }, [documents]);
+
+  // A layout effect, so a file shown with flushSync (QA edits) is in the view when it returns.
+  useLayoutEffect(() => {
+    pathRef.current = path;
+    const view = viewRef.current;
+    const state = documents.state(path);
+    if (view && view.state !== state) view.setState(state);
+  }, [documents, path]);
 
   useImperativeHandle(
     ref,
@@ -65,6 +104,12 @@ export function EditorPane({ path, text, ref }: { path: string; text: string; re
       <header className="pane-header">
         <h2 id="editor-title" className="pane-title">
           {path}
+          {dirty && (
+            <span className="unsaved">
+              <span aria-hidden="true"> ●</span>
+              <span className="visually-hidden">, unsaved changes</span>
+            </span>
+          )}
         </h2>
         <span className="pane-hint" aria-hidden="true">
           <kbd>{modLabel}</kbd>

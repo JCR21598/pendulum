@@ -10,4 +10,5 @@ pub mod dispatch;
 pub mod error;
 pub mod files;
 pub mod process;
+pub mod qa;
 pub mod scope;

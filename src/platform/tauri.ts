@@ -51,7 +51,7 @@ function expectPdf(reply: unknown): Uint8Array {
 }
 
 /** The platform over Tauri IPC: every call is one `core_call` carrying a typed {@link Request}. */
-export function createTauriPlatform(invoke: Invoke, diagnostics: DiagnosticsMode): Platform {
+export function createTauriPlatform(invoke: Invoke, diagnostics: DiagnosticsMode, qa = false): Platform {
   const call = async (request: Request): Promise<unknown> => {
     try {
       return await invoke("core_call", { request });
@@ -62,11 +62,15 @@ export function createTauriPlatform(invoke: Invoke, diagnostics: DiagnosticsMode
 
   return {
     diagnostics,
+    qa,
     async openWorkspace() {
       return expectKind(await call({ command: "workspace.open" }), "workspace").data;
     },
     async readText(path) {
       return expectKind(await call({ command: "file.readText", args: { path } }), "text").data;
+    },
+    async writeText(path, text) {
+      expectKind(await call({ command: "file.writeText", args: { path, text } }), "ack");
     },
     async readPdf(path) {
       return expectPdf(await call({ command: "file.readPdf", args: { path } }));
@@ -77,6 +81,10 @@ export function createTauriPlatform(invoke: Invoke, diagnostics: DiagnosticsMode
     async reportDiagnostics(event, metrics) {
       if (diagnostics === "off") throw new PlatformError("forbidden", "Diagnostics are off in this session.");
       expectKind(await call({ command: "diagnostics.report", args: { event, metrics } }), "ack");
+    },
+    async qaReply(reply) {
+      if (!qa) throw new PlatformError("forbidden", "QA mode is off in this session.");
+      expectKind(await call({ command: "qa.reply", args: reply }), "ack");
     },
   };
 }

@@ -1,0 +1,97 @@
+// The UI end of QA mode (`npm run qa`). The QA host pushes commands onto a queue on `window` and
+// asks the bridge to drain it; each command runs against the workspace and is answered with a
+// `qa.reply` request carrying the same id. Loaded only in QA builds started in QA mode.
+import { type Platform, PlatformError, type QaState, type QaUiCommand } from "../platform";
+import type { CoreError, ErrorCode, QaReply } from "../platform/bindings";
+
+/** What QA commands act on: the workspace, in the app. */
+export interface QaTarget {
+  state(withText: boolean): Promise<QaState>;
+  /** Replace a 1-based line (one past the end appends), opening and showing the file first. */
+  edit(path: string, line: number, text: string): Promise<void>;
+  /** Save one open file, or with `null` every file with unsaved changes. */
+  save(path: string | null): Promise<void>;
+  /** Load the workspace again and wait until it is ready. */
+  reload(): Promise<void>;
+}
+
+declare global {
+  interface Window {
+    /** Commands from the QA host, as `[id, command]`, waiting for the bridge. */
+    __PENDULUM_QA_QUEUE__?: Array<[number, QaUiCommand]>;
+    /** Runs the queued commands; the host calls it after queueing one. */
+    __PENDULUM_QA_DRAIN__?: () => void;
+  }
+}
+
+const CORE_CODES: ReadonlySet<string> = new Set<ErrorCode>([
+  "invalidRequest",
+  "payloadTooLarge",
+  "pathRejected",
+  "notFound",
+  "fileTooLarge",
+  "notText",
+  "notPdf",
+  "processRejected",
+  "processFailed",
+  "forbidden",
+  "io",
+]);
+
+function toCoreError(error: unknown): CoreError {
+  const message = error instanceof Error ? error.message : String(error);
+  const code = error instanceof PlatformError && CORE_CODES.has(error.code) ? (error.code as ErrorCode) : "io";
+  return { code, message };
+}
+
+export async function runQaCommand(target: QaTarget, command: QaUiCommand): Promise<QaState> {
+  switch (command.command) {
+    case "state":
+      return target.state(command.args.text);
+    case "edit":
+      await target.edit(command.args.path, command.args.line, command.args.text);
+      return target.state(false);
+    case "save":
+      await target.save(command.args.path);
+      return target.state(false);
+    case "reload":
+      await target.reload();
+      return target.state(false);
+  }
+}
+
+async function answer(platform: Platform, target: QaTarget, id: number, command: QaUiCommand) {
+  let reply: QaReply;
+  try {
+    reply = { id, state: await runQaCommand(target, command), error: null };
+  } catch (error) {
+    reply = { id, state: null, error: toCoreError(error) };
+  }
+  try {
+    await platform.qaReply(reply);
+  } catch (error) {
+    // For example a state with text too large to send: report that instead of leaving the host waiting.
+    await platform.qaReply({ id, state: null, error: toCoreError(error) }).catch(() => {});
+  }
+}
+
+let attached: { platform: Platform; target: QaTarget } | null = null;
+
+function drain() {
+  const current = attached;
+  if (!current) return; // commands wait in the queue until a workspace attaches
+  const queue = window.__PENDULUM_QA_QUEUE__ ?? [];
+  window.__PENDULUM_QA_QUEUE__ = [];
+  for (const [id, command] of queue) void answer(current.platform, current.target, id, command);
+}
+
+/** Start answering QA commands against `target`. Returns a function that detaches it. */
+export function attachQaTarget(platform: Platform, target: QaTarget): () => void {
+  const entry = { platform, target };
+  attached = entry;
+  window.__PENDULUM_QA_DRAIN__ = drain;
+  drain();
+  return () => {
+    if (attached === entry) attached = null;
+  };
+}

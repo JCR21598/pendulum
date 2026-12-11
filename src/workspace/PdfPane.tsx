@@ -23,22 +23,28 @@ export function PdfPane({
   name,
   data,
   onReady,
+  onError,
   ref,
 }: {
   name: string;
   data: Uint8Array;
+  /** Called once the first page is on screen. */
   onReady?: (timings: PdfTimings) => void;
+  /** Called if the document can't be opened or its first page can't be rendered. */
+  onError?: (message: string) => void;
   ref?: Ref<PdfHandle>;
 }) {
   const scrollRef = useRef<HTMLDivElement>(null);
   const viewerRef = useRef<PdfViewer | null>(null);
   const onReadyRef = useRef(onReady);
+  const onErrorRef = useRef(onError);
   const [state, setState] = useState<State>({ status: "loading" });
   const [zoom, setZoom] = useState({ scale: 1, fitWidth: true });
 
   useEffect(() => {
     onReadyRef.current = onReady;
-  }, [onReady]);
+    onErrorRef.current = onError;
+  }, [onReady, onError]);
 
   useEffect(() => {
     let cancelled = false;
@@ -59,7 +65,10 @@ export function PdfPane({
       const firstPageMs = await viewer.firstRender;
       if (!cancelled) onReadyRef.current?.({ openMs, firstPageMs, pages: viewer.pageCount });
     })().catch((error: unknown) => {
-      if (!cancelled) setState({ status: "error", message: error instanceof Error ? error.message : String(error) });
+      if (cancelled) return;
+      const message = error instanceof Error ? error.message : String(error);
+      setState({ status: "error", message });
+      onErrorRef.current?.(message);
     });
     return () => {
       cancelled = true;
