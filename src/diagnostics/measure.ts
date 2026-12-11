@@ -138,7 +138,7 @@ async function measureReload(platform: Platform, ctx: DiagnosticsContext, scale:
     for (let run = 0; run < RELOAD_RUNS; run++) {
       const started = performance.now();
       const ipcStarted = performance.now();
-      const bytes = await platform.readPdf(ctx.info.pdfFile);
+      const bytes = await platform.readPdf(ctx.info.pdfFile!);
       ipc.push(performance.now() - ipcStarted);
       const doc = await openPdf(bytes, { workerRendering: mode === "worker" });
       const page = await doc.getPage(Math.min(5, doc.numPages));

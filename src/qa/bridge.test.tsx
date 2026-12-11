@@ -5,7 +5,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { PlatformProvider } from "../platform/context";
 import type { QaReply, QaUiCommand } from "../platform/bindings";
 import { type Platform, PlatformError } from "../platform/platform";
-import { fakePlatform, SAMPLE_SOURCE } from "../test/fakePlatform";
+import { fakePlatform, SAMPLE_SOURCE, sampleWorkspace } from "../test/fakePlatform";
 import { Workspace } from "../workspace/Workspace";
 
 const viewer = vi.hoisted(() => ({
@@ -90,7 +90,7 @@ describe("QA bridge", () => {
     const state = await readyState();
     expect(state).toEqual({
       ready: true,
-      workspace: { name: "Sample paper", mainFile: "main.tex", pdfFile: "main.pdf" },
+      workspace: sampleWorkspace(),
       error: null,
       activeFile: "main.tex",
       openFiles: [{ path: "main.tex", lines: 5, dirty: false, text: null }],
@@ -168,7 +168,7 @@ describe("QA bridge", () => {
   });
 
   it("reloads the workspace, dropping unsaved edits", async () => {
-    const openWorkspace = vi.fn(async () => ({ name: "Sample paper", mainFile: "main.tex", pdfFile: "main.pdf" }));
+    const openWorkspace = vi.fn(async () => sampleWorkspace());
     const { send, readyState } = qaPlatform({ openWorkspace });
     await readyState();
     await send({ command: "edit", args: { path: "main.tex", line: 3, text: "Gone after reload" } });

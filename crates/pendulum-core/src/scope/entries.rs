@@ -10,15 +10,19 @@ use crate::error::{CoreError, ErrorCode};
 use crate::names::check_new_name;
 use cap_fs_ext::{DirExt, FollowSymlinks, MetadataExt, OpenOptionsFollowExt};
 use cap_std::fs::{Dir, Metadata, OpenOptions};
+use schemars::JsonSchema;
+use serde::{Deserialize, Serialize};
 use std::ffi::OsStr;
 use std::io::{self, ErrorKind, Write};
 use std::path::{Path, PathBuf};
+use ts_rs::TS;
 
 /// Most entries one folder listing returns; the rest are left out and the listing says so.
 pub const MAX_LIST_ENTRIES: usize = 5_000;
 
 /// What a listing shows for one entry. Symlinks show as what they lead to.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS, JsonSchema)]
+#[serde(rename_all = "camelCase")]
 pub enum EntryKind {
     File,
     Folder,

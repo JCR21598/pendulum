@@ -1,6 +1,7 @@
 import { describe, expect, it, vi } from "vitest";
 import type { Request, Response } from "./bindings";
 import { PlatformError } from "./platform";
+import { sampleWorkspace } from "../test/fakePlatform";
 import { createTauriPlatform, type Invoke } from "./tauri";
 
 const pdfBytes = new TextEncoder().encode("%PDF-1.7\n%%EOF");
@@ -27,7 +28,7 @@ async function rejection(promise: Promise<unknown>): Promise<PlatformError> {
 
 describe("Tauri platform adapter", () => {
   it("sends typed requests through the single core command", async () => {
-    const workspace: Response = { kind: "workspace", data: { name: "Sample", mainFile: "main.tex", pdfFile: "main.pdf" } };
+    const workspace = { kind: "workspace", data: sampleWorkspace() } satisfies Response;
     const { invoke, calls } = fakeInvoke(() => workspace);
     const platform = createTauriPlatform(invoke, "off");
 

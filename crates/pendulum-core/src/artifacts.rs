@@ -3,13 +3,17 @@
 //! `npm run contract` to regenerate them.
 
 use crate::contract::{
-    DiagnosticsReport, FileArgs, Request, Response, TextFile, ToolStatus, ToolchainStatus, WorkspaceInfo,
+    DiagnosticsReport, FileArgs, FolderEntry, FolderListing, MoveArgs, ProjectArgs, Request, Response, TextFile,
+    ToolStatus, ToolchainStatus, WorkspaceInfo,
 };
 use crate::error::{CoreError, ErrorCode};
 use crate::qa::{
     QaCompile, QaCompileStatus, QaDiagnostic, QaEditArgs, QaOpenFile, QaPdf, QaPdfStatus, QaReply, QaSaveArgs,
     QaSeverity, QaState, QaStateArgs, QaUiCommand, QaWindow,
 };
+use crate::recent::RecentProject;
+use crate::scope::EntryKind;
+use crate::settings::{Bibliography, Engine, ProjectSettings, SettingsIssue, SettingsUpdate};
 use ts_rs::TS;
 
 /// Committed TypeScript bindings, relative to the repository root.
@@ -22,9 +26,20 @@ pub fn typescript_bindings() -> String {
     let decls = [
         Request::decl(&cfg),
         FileArgs::decl(&cfg),
+        MoveArgs::decl(&cfg),
+        ProjectArgs::decl(&cfg),
+        SettingsUpdate::decl(&cfg),
         DiagnosticsReport::decl(&cfg),
         Response::decl(&cfg),
         WorkspaceInfo::decl(&cfg),
+        ProjectSettings::decl(&cfg),
+        SettingsIssue::decl(&cfg),
+        Engine::decl(&cfg),
+        Bibliography::decl(&cfg),
+        FolderListing::decl(&cfg),
+        FolderEntry::decl(&cfg),
+        EntryKind::decl(&cfg),
+        RecentProject::decl(&cfg),
         TextFile::decl(&cfg),
         ToolchainStatus::decl(&cfg),
         ToolStatus::decl(&cfg),

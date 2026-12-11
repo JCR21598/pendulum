@@ -1,12 +1,30 @@
 // Generated from crates/pendulum-core by `npm run contract`. Do not edit by hand.
 
-export type Request = { "command": "workspace.open" } | { "command": "file.readText", "args": FileArgs } | { "command": "file.readPdf", "args": FileArgs } | { "command": "file.writeText", "args": TextFile } | { "command": "toolchain.detect" } | { "command": "diagnostics.report", "args": DiagnosticsReport } | { "command": "qa.reply", "args": QaReply };
+export type Request = { "command": "workspace.open" } | { "command": "file.readText", "args": FileArgs } | { "command": "file.readPdf", "args": FileArgs } | { "command": "file.writeText", "args": TextFile } | { "command": "folder.list", "args": FileArgs } | { "command": "file.create", "args": FileArgs } | { "command": "folder.create", "args": FileArgs } | { "command": "entry.move", "args": MoveArgs } | { "command": "entry.trash", "args": FileArgs } | { "command": "project.choose" } | { "command": "project.recent" } | { "command": "project.openRecent", "args": ProjectArgs } | { "command": "project.forgetRecent", "args": ProjectArgs } | { "command": "project.updateSettings", "args": SettingsUpdate } | { "command": "toolchain.detect" } | { "command": "diagnostics.report", "args": DiagnosticsReport } | { "command": "qa.reply", "args": QaReply };
 
 export type FileArgs = { 
 /**
  * A `/`-separated path relative to the scope's root, e.g. `sections/01/index.tex`.
  */
 path: string, };
+
+export type MoveArgs = { 
+/**
+ * The entry to move, project-relative.
+ */
+from: string, 
+/**
+ * Its new project-relative path: another name, another folder, or both.
+ */
+to: string, };
+
+export type ProjectArgs = { 
+/**
+ * A project folder's absolute path, exactly as `project.recent` lists it.
+ */
+path: string, };
+
+export type SettingsUpdate = { mainFile: string | null, engine: Engine | null, bibliography: Bibliography | null, };
 
 export type DiagnosticsReport = { 
 /**
@@ -18,17 +36,81 @@ event: string,
  */
 metrics: { [key in string]: number }, };
 
-export type Response = { "kind": "workspace", "data": WorkspaceInfo } | { "kind": "text", "data": TextFile } | { "kind": "toolchain", "data": ToolchainStatus } | { "kind": "ack" };
+export type Response = { "kind": "workspace", "data": WorkspaceInfo } | { "kind": "text", "data": TextFile } | { "kind": "toolchain", "data": ToolchainStatus } | { "kind": "folder", "data": FolderListing } | { "kind": "recentProjects", "data": Array<RecentProject> } | { "kind": "cancelled" } | { "kind": "ack" };
 
 export type WorkspaceInfo = { name: string, 
 /**
- * The main source file, relative to the project folder.
+ * The project folder's absolute path, to show the user where the project lives.
  */
-mainFile: string, 
+location: string, 
 /**
- * The compiled PDF, relative to the build output folder.
+ * The main source file, relative to the project folder; `null` when there is none to use.
  */
-pdfFile: string, };
+mainFile: string | null, 
+/**
+ * The compiled PDF for the main file, relative to the build output folder.
+ */
+pdfFile: string | null, settings: ProjectSettings, };
+
+export type ProjectSettings = { 
+/**
+ * The document to compile, relative to the project folder. `null` when there is none to use.
+ */
+mainFile: string | null, engine: Engine, bibliography: Bibliography, 
+/**
+ * Whether `pendulum.json` exists.
+ */
+hasFile: boolean, 
+/**
+ * Whether updates may write `pendulum.json`: false while it can't be read in full.
+ */
+writable: boolean, 
+/**
+ * Problems found while reading, each with what was used instead.
+ */
+issues: Array<SettingsIssue>, };
+
+export type SettingsIssue = { 
+/**
+ * The setting concerned (`mainFile`, `engine`, ...), or `null` for the file as a whole.
+ */
+field: string | null, message: string, };
+
+export type Engine = "pdflatex" | "xelatex" | "lualatex";
+
+export type Bibliography = "auto" | "bibtex" | "biber" | "none";
+
+export type FolderListing = { 
+/**
+ * The folder listed, project-relative (`""` for the project folder).
+ */
+path: string, 
+/**
+ * Sorted by name.
+ */
+entries: Array<FolderEntry>, 
+/**
+ * The folder holds more entries than one listing returns.
+ */
+truncated: boolean, };
+
+export type FolderEntry = { name: string, 
+/**
+ * Project-relative path.
+ */
+path: string, kind: EntryKind, };
+
+export type EntryKind = "file" | "folder" | "unavailable";
+
+export type RecentProject = { 
+/**
+ * The folder's absolute path on this machine, as recorded when it was opened.
+ */
+path: string, name: string, 
+/**
+ * Whether the folder still exists.
+ */
+available: boolean, };
 
 export type TextFile = { path: string, text: string, };
 
@@ -46,7 +128,7 @@ export type CoreError = { code: ErrorCode,
  */
 message: string, };
 
-export type ErrorCode = "invalidRequest" | "payloadTooLarge" | "pathRejected" | "notFound" | "fileTooLarge" | "notText" | "notPdf" | "processRejected" | "processFailed" | "forbidden" | "io";
+export type ErrorCode = "invalidRequest" | "payloadTooLarge" | "pathRejected" | "notFound" | "fileTooLarge" | "alreadyExists" | "permissionDenied" | "invalidName" | "notText" | "notPdf" | "processRejected" | "processFailed" | "forbidden" | "io";
 
 export type QaUiCommand = { "command": "state", "args": QaStateArgs } | { "command": "edit", "args": QaEditArgs } | { "command": "save", "args": QaSaveArgs } | { "command": "reload" };
 

@@ -54,9 +54,11 @@ async function readPdf(platform: Platform, path: string): Promise<PdfSource> {
 
 async function loadWorkspace(platform: Platform): Promise<Loaded> {
   const [info, workspaceMs] = await timed(platform.openWorkspace());
+  if (!info.mainFile || !info.pdfFile) throw new Error("the project has no main file");
+  const { mainFile, pdfFile } = info;
   const [[source, sourceMs], [pdf, pdfMs]] = await Promise.all([
-    timed(platform.readText(info.mainFile)),
-    timed(readPdf(platform, info.pdfFile)),
+    timed(platform.readText(mainFile)),
+    timed(readPdf(platform, pdfFile)),
   ]);
   const documents = new Documents();
   documents.open(source.path, createEditorState(source.path, source.text));
@@ -280,13 +282,13 @@ export function Workspace() {
               {loaded.pdf.status === "loaded" ? (
                 <PdfPane
                   ref={pdfRef}
-                  name={loaded.info.pdfFile}
+                  name={loaded.info.pdfFile ?? ""}
                   data={loaded.pdf.data}
                   onReady={onPdfReady}
                   onError={onPdfError}
                 />
               ) : (
-                <PdfUnavailable name={loaded.info.pdfFile} pdf={loaded.pdf} />
+                <PdfUnavailable name={loaded.info.pdfFile ?? ""} pdf={loaded.pdf} />
               )}
             </Panel>
           </Group>

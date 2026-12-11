@@ -114,7 +114,10 @@ describe("QA mode", () => {
     try {
       const { state, runDir, appDataDir } = started;
       assert.equal(state.ready, true);
-      assert.deepEqual(state.workspace, { name: "sample", mainFile: "main.tex", pdfFile: "main.pdf" });
+      assert.deepEqual(
+        { name: state.workspace.name, mainFile: state.workspace.mainFile, pdfFile: state.workspace.pdfFile },
+        { name: "sample", mainFile: "main.tex", pdfFile: "main.pdf" },
+      );
       assert.equal(state.activeFile, "main.tex");
       assert.equal(state.pdf.status, "ready");
       assert.equal(state.pdf.pages, 31);
