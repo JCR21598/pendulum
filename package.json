@@ -20,6 +20,9 @@
     "contract": "node scripts/contract.mjs",
     "smoke": "node scripts/measure/run.mjs --smoke",
     "measure": "node scripts/measure/run.mjs",
+    "qa": "node scripts/qa/qa.mjs",
+    "qa:stop": "node scripts/qa/qa.mjs stop",
+    "test:qa": "node --test scripts/qa/qa.test.mjs",
     "tauri": "tauri"
   },
   "dependencies": {

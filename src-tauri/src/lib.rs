@@ -11,6 +11,9 @@ use std::sync::Arc;
 use std::time::Instant;
 use tauri::{Manager, Runtime, WebviewUrl, WebviewWindowBuilder};
 
+#[cfg(feature = "qa")]
+mod qa;
+
 /// How the app was started. Measurement and smoke runs set `PENDULUM_DIAGNOSTICS`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum DiagnosticsMode {
@@ -92,10 +95,24 @@ fn print_report(report: &DiagnosticsReport, started: Instant) {
 pub fn run() {
     let started = Instant::now();
     let mode = DiagnosticsMode::from_env();
-    register_commands(tauri::Builder::default())
+    #[cfg(feature = "qa")]
+    let qa = qa::QaSettings::from_env().unwrap_or_else(|e| panic!("QA mode: {e}"));
+    #[cfg(feature = "qa")]
+    let qa_window = qa.as_ref().map(|qa| qa.window);
+    let builder = register_commands(tauri::Builder::default());
+    // QA runs never take focus from the app the user is working in.
+    #[cfg(all(feature = "qa", target_os = "macos"))]
+    let builder = builder.activate_ignoring_other_apps(qa_window.is_none());
+    #[allow(unused_mut)]
+    let mut app = builder
         .setup(move |app| {
-            let mut core = Core::new(sample_config(&app.path().resource_dir()?))
-                .map_err(|e| format!("the bundled sample project is missing: {e}"))?;
+            let config = sample_config(&app.path().resource_dir()?);
+            #[cfg(feature = "qa")]
+            let config = match qa.as_ref().and_then(|qa| qa.project.as_deref()) {
+                Some(dir) => qa::project_config(dir, None).map_err(|e| e.message)?,
+                None => config,
+            };
+            let mut core = Core::new(config).map_err(|e| format!("the project could not be opened: {e}"))?;
             if mode != DiagnosticsMode::Off {
                 let handle = app.handle().clone();
                 core = core.with_diagnostics(Box::new(move |report| {
@@ -107,11 +124,17 @@ pub fn run() {
                     }
                 }));
             }
+            #[cfg(feature = "qa")]
+            let bridge = Arc::new(qa::Bridge::default());
+            #[cfg(feature = "qa")]
+            if qa.is_some() {
+                core = core.with_qa(bridge.sink());
+            }
             app.manage(Arc::new(core));
 
             let mut window = WebviewWindowBuilder::new(app, "main", WebviewUrl::default())
                 .title("Pendulum")
-                .inner_size(1280.0, 800.0)
+                .inner_size(1280.0, 800.0) // QA mode's window placement assumes this width
                 .min_inner_size(720.0, 480.0);
             if let Some(script) = mode.init_script() {
                 // Web views pause rendering in windows that are hidden or fully covered, and macOS may
@@ -119,9 +142,23 @@ pub fn run() {
                 // on every Space so runs measure the app, not the window stacking.
                 window = window.initialization_script(script).always_on_top(true).visible_on_all_workspaces(true);
             }
+            #[cfg(feature = "qa")]
+            if let Some(qa) = &qa {
+                window = qa.configure_window(window);
+            }
             window.build()?;
+            #[cfg(feature = "qa")]
+            if let Some(qa) = qa.clone() {
+                qa::start(app.handle(), qa, bridge)?;
+            }
             Ok(())
         })
-        .run(tauri::generate_context!())
+        .build(tauri::generate_context!())
         .expect("Pendulum failed to start");
+    // An invisible QA window's app has no Dock icon or menu bar and isn't in the app switcher.
+    #[cfg(all(feature = "qa", target_os = "macos"))]
+    if matches!(qa_window, Some(qa::WindowMode::Invisible | qa::WindowMode::Offscreen)) {
+        app.set_activation_policy(tauri::ActivationPolicy::Accessory);
+    }
+    app.run(|_, _| {});
 }
