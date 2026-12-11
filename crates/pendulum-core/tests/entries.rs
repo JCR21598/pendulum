@@ -221,6 +221,14 @@ mod symlinks {
     }
 
     #[test]
+    fn moving_onto_a_hard_link_of_the_same_file_is_refused() {
+        let (dir, scope) = project();
+        fs::hard_link(dir.path().join("main.tex"), dir.path().join("copy.tex")).unwrap();
+        assert_eq!(code(scope.move_entry("main.tex", "copy.tex")), ErrorCode::AlreadyExists);
+        assert!(dir.path().join("main.tex").is_file() && dir.path().join("copy.tex").is_file());
+    }
+
+    #[test]
     fn folders_reached_through_inside_links_work() {
         let (dir, _outside, scope) = linked();
         scope.create_file("chapters-link/new.tex").unwrap();

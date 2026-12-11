@@ -133,7 +133,9 @@ impl Scope {
         match target.dir.symlink_metadata(&target.name) {
             // On a case-insensitive disk `Main.tex` finds `main.tex`: renaming an entry to another
             // spelling of its own name is fine, anything else already there is not.
-            Ok(existing) if same_folder && same_entry(&meta, &existing) => {
+            Ok(existing)
+                if same_folder && same_spelling(&source.name, &target.name) && same_entry(&meta, &existing) =>
+            {
                 return source.dir.rename(&source.name, &target.dir, &target.name).map_err(changed(from, "renamed"));
             }
             Ok(_) => return Err(CoreError::new(ErrorCode::AlreadyExists, format!("{to} already exists"))),
@@ -149,13 +151,29 @@ impl Scope {
         })
     }
 
-    /// The absolute path of an existing file or folder, for the Trash. Its folders are checked
-    /// like any other path; the entry itself is not followed, so a symlink is trashed as a link.
-    /// The root itself can't be named.
+    /// The absolute path of an existing file or folder, for the Trash, which only takes paths. Its
+    /// folders are checked like any other path; the entry itself is not followed, so a symlink is
+    /// trashed as a link. The root itself can't be named.
+    ///
+    /// Where the OS can say where an open folder is now (macOS, Linux), the path is built from the
+    /// parent folder handle opened during the check, not from the checked path: if a folder on the
+    /// way is swapped for a symlink afterwards, the path still names the folder that was checked,
+    /// and it must still be inside the root.
     pub fn entry_path(&self, rel: &str) -> Result<PathBuf, CoreError> {
         let at = self.locate(rel)?;
+        self.trash_path(rel, &at)
+    }
+
+    fn trash_path(&self, rel: &str, at: &Located) -> Result<PathBuf, CoreError> {
         at.dir.symlink_metadata(&at.name).map_err(opened(rel))?;
-        Ok(self.root.join(at.parent).join(at.name))
+        let parent = match open_dir_path(&at.dir) {
+            Some(path) => path,
+            None => self.root.join(&at.parent),
+        };
+        if !parent.starts_with(&self.root) {
+            return Err(CoreError::path(format!("{rel} is no longer inside the project folder")));
+        }
+        Ok(parent.join(&at.name))
     }
 
     /// Whether `rel` is an existing folder (`""` is the root).
@@ -200,6 +218,14 @@ impl Scope {
         Ok(Located { dir, parent, name })
     }
 
+    /// Locate now, compute the Trash path later: how a racing change between the two is tested.
+    #[cfg(test)]
+    fn trash_path_after(&self, rel: &str, between: impl FnOnce()) -> Result<PathBuf, CoreError> {
+        let at = self.locate(rel)?;
+        between();
+        self.trash_path(rel, &at)
+    }
+
     fn link_kind(&self, rel: &str) -> EntryKind {
         let Ok(segments) = check_relative(rel) else { return EntryKind::Unavailable };
         match self.canonical_inner(rel, &segments).map(|inner| self.root.join(inner)) {
@@ -230,6 +256,39 @@ fn changed<'a>(rel: &'a str, verb: &'a str) -> impl Fn(io::Error) -> CoreError +
         ErrorKind::NotFound => CoreError::new(ErrorCode::NotFound, format!("{rel} does not exist")),
         _ => CoreError::new(ErrorCode::Io, format!("{rel} could not be {verb}")),
     }
+}
+
+/// Whether two names differ only in letter case. A hard link under another name is the same file
+/// too, but renaming onto it would do nothing, so that counts as taken.
+fn same_spelling(a: &str, b: &str) -> bool {
+    a.to_lowercase() == b.to_lowercase()
+}
+
+/// Where an open folder is now, from the OS: real components only, no symlinks.
+#[cfg(target_os = "macos")]
+fn open_dir_path(dir: &Dir) -> Option<PathBuf> {
+    use std::ffi::{CStr, OsStr};
+    use std::os::fd::AsRawFd;
+    use std::os::unix::ffi::OsStrExt;
+    let mut buf = vec![0u8; libc::PATH_MAX as usize];
+    // SAFETY: F_GETPATH writes a NUL-terminated path of at most PATH_MAX bytes into `buf`.
+    let rc = unsafe { libc::fcntl(dir.as_raw_fd(), libc::F_GETPATH, buf.as_mut_ptr()) };
+    if rc == -1 {
+        return None;
+    }
+    let path = CStr::from_bytes_until_nul(&buf).ok()?;
+    Some(PathBuf::from(OsStr::from_bytes(path.to_bytes())))
+}
+
+#[cfg(target_os = "linux")]
+fn open_dir_path(dir: &Dir) -> Option<PathBuf> {
+    use std::os::fd::AsRawFd;
+    std::fs::read_link(format!("/proc/self/fd/{}", dir.as_raw_fd())).ok().filter(|p| p.is_absolute())
+}
+
+#[cfg(not(any(target_os = "macos", target_os = "linux")))]
+fn open_dir_path(_dir: &Dir) -> Option<PathBuf> {
+    None
 }
 
 /// Whether two entries are the same file or folder (same device and file id).
@@ -288,5 +347,45 @@ fn check_then_rename(from_dir: &Dir, from: &str, to_dir: &Dir, to: &str) -> io::
         Ok(_) => Err(io::Error::from(ErrorKind::AlreadyExists)),
         Err(e) if e.kind() == ErrorKind::NotFound => from_dir.rename(from, to_dir, to),
         Err(e) => Err(e),
+    }
+}
+
+#[cfg(all(test, unix))]
+mod tests {
+    use super::*;
+    use std::fs;
+    use std::os::unix::fs::symlink;
+
+    #[test]
+    fn a_folder_swapped_for_an_outside_symlink_before_trashing_is_not_followed() {
+        let project = tempfile::tempdir().unwrap();
+        let outside = tempfile::tempdir().unwrap();
+        fs::create_dir(project.path().join("chapters")).unwrap();
+        fs::write(project.path().join("chapters/intro.tex"), "mine").unwrap();
+        fs::write(outside.path().join("intro.tex"), "secret").unwrap();
+        let scope = Scope::new(project.path()).unwrap();
+        let path = scope
+            .trash_path_after("chapters/intro.tex", || {
+                fs::rename(project.path().join("chapters"), project.path().join("moved")).unwrap();
+                symlink(outside.path(), project.path().join("chapters")).unwrap();
+            })
+            .unwrap();
+        assert_eq!(path, scope.root().join("moved/intro.tex"), "the checked folder, wherever it is now");
+        assert!(!path.starts_with(outside.path().canonicalize().unwrap()));
+    }
+
+    #[test]
+    fn a_checked_folder_moved_outside_the_root_is_refused() {
+        let base = tempfile::tempdir().unwrap();
+        let project = base.path().join("project");
+        fs::create_dir_all(project.join("chapters")).unwrap();
+        fs::write(project.join("chapters/intro.tex"), "mine").unwrap();
+        let scope = Scope::new(&project).unwrap();
+        let err = scope
+            .trash_path_after("chapters/intro.tex", || {
+                fs::rename(project.join("chapters"), base.path().join("elsewhere")).unwrap()
+            })
+            .unwrap_err();
+        assert_eq!(err.code, ErrorCode::PathRejected);
     }
 }
