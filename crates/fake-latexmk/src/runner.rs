@@ -37,13 +37,25 @@ pub fn run_compiler(
         use std::os::unix::process::CommandExt;
         cmd.process_group(0);
     }
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        cmd.creation_flags(win_job::CREATE_SUSPENDED);
+    }
 
     let started = Instant::now();
     let mut child = cmd.spawn()?;
     let pgid = child.id();
 
     #[cfg(windows)]
-    let job = win_job::JobObject::for_child(&child);
+    let job = {
+        let job = win_job::JobObject::for_child(&child);
+        if let Err(err) = win_job::resume_process(&child) {
+            kill_tree_windows(&mut child, job.as_ref());
+            return Err(err);
+        }
+        job
+    };
 
     let stdout = child.stdout.take().expect("stdout is piped");
     let stderr = child.stderr.take().expect("stderr is piped");
@@ -189,8 +201,23 @@ mod win_job {
     type Handle = *mut c_void;
     type Bool = i32;
 
+    pub const CREATE_SUSPENDED: u32 = 0x0000_0004;
     const PROCESS_QUERY_LIMITED_INFORMATION: u32 = 0x1000;
     const STILL_ACTIVE: u32 = 259;
+    const TH32CS_SNAPTHREAD: u32 = 0x0000_0004;
+    const THREAD_SUSPEND_RESUME: u32 = 0x0002;
+    const INVALID_HANDLE_VALUE: Handle = -1isize as Handle;
+
+    #[repr(C)]
+    struct ThreadEntry32 {
+        dw_size: u32,
+        cnt_usage: u32,
+        th32_thread_id: u32,
+        th32_owner_process_id: u32,
+        tp_base_pri: i32,
+        tp_delta_pri: i32,
+        dw_flags: u32,
+    }
 
     #[link(name = "kernel32")]
     unsafe extern "system" {
@@ -199,6 +226,11 @@ mod win_job {
         fn TerminateJobObject(job: Handle, exit_code: u32) -> Bool;
         fn OpenProcess(desired_access: u32, inherit_handles: Bool, process_id: u32) -> Handle;
         fn GetExitCodeProcess(process: Handle, exit_code: *mut u32) -> Bool;
+        fn CreateToolhelp32Snapshot(flags: u32, process_id: u32) -> Handle;
+        fn Thread32First(snapshot: Handle, entry: *mut ThreadEntry32) -> Bool;
+        fn Thread32Next(snapshot: Handle, entry: *mut ThreadEntry32) -> Bool;
+        fn OpenThread(desired_access: u32, inherit_handles: Bool, thread_id: u32) -> Handle;
+        fn ResumeThread(thread: Handle) -> u32;
         fn CloseHandle(object: Handle) -> Bool;
     }
 
@@ -235,6 +267,49 @@ mod win_job {
                 CloseHandle(self.0);
             }
         }
+    }
+
+    pub fn resume_process(child: &Child) -> std::io::Result<()> {
+        let pid = child.id();
+        // SAFETY: Taking a thread snapshot and resuming threads owned by `pid` (spawned suspended).
+        unsafe {
+            let snap = CreateToolhelp32Snapshot(TH32CS_SNAPTHREAD, 0);
+            if snap.is_null() || snap == INVALID_HANDLE_VALUE {
+                return Err(std::io::Error::last_os_error());
+            }
+            let mut entry = ThreadEntry32 {
+                dw_size: std::mem::size_of::<ThreadEntry32>() as u32,
+                cnt_usage: 0,
+                th32_thread_id: 0,
+                th32_owner_process_id: 0,
+                tp_base_pri: 0,
+                tp_delta_pri: 0,
+                dw_flags: 0,
+            };
+            let mut resumed = false;
+            if Thread32First(snap, &mut entry) != 0 {
+                loop {
+                    if entry.th32_owner_process_id == pid {
+                        let thread = OpenThread(THREAD_SUSPEND_RESUME, 0, entry.th32_thread_id);
+                        if !thread.is_null() {
+                            let prev = ResumeThread(thread);
+                            CloseHandle(thread);
+                            if prev != u32::MAX {
+                                resumed = true;
+                            }
+                        }
+                    }
+                    if Thread32Next(snap, &mut entry) == 0 {
+                        break;
+                    }
+                }
+            }
+            CloseHandle(snap);
+            if !resumed {
+                return Err(std::io::Error::other(format!("failed to resume suspended child process {pid}")));
+            }
+        }
+        Ok(())
     }
 
     pub fn is_pid_alive(pid: u32) -> bool {
