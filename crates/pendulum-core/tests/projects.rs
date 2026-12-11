@@ -259,3 +259,46 @@ fn settings_updates_and_moves_keep_the_main_file_current() {
     assert_eq!(info.main_file.as_deref(), Some("source/Thesis.tex"), "and a move of a folder above it");
     assert!(info.settings.issues.is_empty());
 }
+
+#[test]
+fn a_recent_list_that_cannot_be_saved_does_not_fail_the_open() {
+    let sample = tempfile::tempdir().unwrap();
+    let data = tempfile::tempdir().unwrap();
+    let blocked = data.path().join("not-a-folder");
+    fs::write(&blocked, "a file where the app data folder should be").unwrap();
+    let projects = tempfile::tempdir().unwrap();
+    let dir = user_project(projects.path());
+    let pick = dir.clone();
+    let core = Core::new(CoreConfig::for_folder(sample.path(), ToolchainSearch::new(vec![])))
+        .unwrap()
+        .with_recent(RecentStore::new(&blocked))
+        .with_folder_picker(Box::new(move || Some(pick.clone())));
+    let info = workspace(call(&core, json!({ "command": "project.choose" })));
+    assert_eq!(info.name, "My Thèse 2026");
+    assert_eq!(workspace(call(&core, json!({ "command": "workspace.open" }))).name, "My Thèse 2026");
+}
+
+#[test]
+fn concurrent_settings_updates_all_land() {
+    let f = Arc::new(fixture());
+    for _ in 0..20 {
+        fs::remove_file(f.sample.path().join("pendulum.json")).ok();
+        let threads: Vec<_> =
+            [json!({ "engine": "xelatex" }), json!({ "bibliography": "biber" }), json!({ "mainFile": "main.tex" })]
+                .into_iter()
+                .map(|args| {
+                    let f = Arc::clone(&f);
+                    std::thread::spawn(move || {
+                        workspace(call(&f.core, json!({ "command": "project.updateSettings", "args": args })))
+                    })
+                })
+                .collect();
+        threads.into_iter().for_each(|t| drop(t.join().unwrap()));
+        let saved: Value =
+            serde_json::from_str(&fs::read_to_string(f.sample.path().join("pendulum.json")).unwrap()).unwrap();
+        assert_eq!(
+            saved,
+            json!({ "version": 1, "engine": "xelatex", "bibliography": "biber", "mainFile": "main.tex" })
+        );
+    }
+}

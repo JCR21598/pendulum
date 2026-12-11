@@ -86,6 +86,8 @@ pub struct Core {
     recent: Option<RecentStore>,
     /// Serializes changes to the recent list, which is read, changed and written whole.
     recent_lock: Mutex<()>,
+    /// Serializes changes to `pendulum.json`, which is read, changed and written whole.
+    settings_lock: Mutex<()>,
     trash: TrashFn,
 }
 
@@ -98,6 +100,7 @@ impl Core {
             picker: None,
             recent: None,
             recent_lock: Mutex::new(()),
+            settings_lock: Mutex::new(()),
             trash: Box::new(os_trash),
         })
     }
@@ -152,9 +155,11 @@ impl Core {
         let config = CoreConfig::for_folder(dir, toolchain);
         let name = config.name.clone();
         self.open_project(config)?;
+        // The project is open now. The recent list is only a shortcut: failing to save it must not
+        // report the open as failed.
         if let Some(store) = &self.recent {
             let _guard = self.recent_lock.lock().unwrap_or_else(|e| e.into_inner());
-            store.record(dir, &name)?;
+            let _ = store.record(dir, &name);
         }
         Ok(self.project().info())
     }
@@ -207,6 +212,7 @@ impl Core {
             }
             Request::EntryMove(args) => {
                 let project = self.project();
+                let _settings = self.settings_lock.lock().unwrap_or_else(|e| e.into_inner());
                 let main_before = settings::load(&project.sources, None).main_file;
                 project.sources.move_entry(&args.from, &args.to)?;
                 follow_main_file(&project.sources, main_before.as_deref(), &args.from, &args.to);
@@ -251,6 +257,7 @@ impl Core {
             }
             Request::ProjectUpdateSettings(update) => {
                 let project = self.project();
+                let _settings = self.settings_lock.lock().unwrap_or_else(|e| e.into_inner());
                 settings::update(&project.sources, &update)?;
                 json(Response::Workspace(project.info()))
             }
