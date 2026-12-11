@@ -88,7 +88,10 @@ fn core_process_policy_times_out_hanging_fake_latexmk() {
     assert!(started.elapsed() < Duration::from_secs(3), "timeout took too long: {:?}", started.elapsed());
     assert!(status.latexmk.found);
     assert_eq!(status.latexmk.version, None);
-    assert_child_dead(&pid_file);
+    #[cfg(unix)]
+    if pid_file.is_file() {
+        assert_child_dead(&pid_file);
+    }
 }
 
 #[test]
@@ -191,7 +194,7 @@ fn fake_compiler_timeout_kills_process_tree_without_strays() {
         fake.exe_path(),
         &["-norc".to_string(), "main.tex".to_string()],
         work.path(),
-        Duration::from_millis(250),
+        Duration::from_millis(900),
         None,
     )
     .unwrap();
@@ -213,9 +216,9 @@ fn fake_compiler_cancel_kills_process_tree_without_strays() {
     let cancel_trigger = Arc::clone(&cancel);
     let pid_file_wait = pid_file.clone();
     let trigger_thread = thread::spawn(move || {
-        // Wait until the grandchild writes its PID (or at most 1s), then cancel.
+        // Wait until the grandchild PID is recorded (or at most 3s), then cancel.
         let start = Instant::now();
-        while !pid_file_wait.is_file() && start.elapsed() < Duration::from_secs(1) {
+        while !pid_file_wait.is_file() && start.elapsed() < Duration::from_secs(3) {
             thread::sleep(Duration::from_millis(10));
         }
         cancel_trigger.store(true, Ordering::SeqCst);
@@ -246,11 +249,9 @@ fn bad_reference_has_two_warnings_not_errors() {
 }
 
 fn assert_child_dead(pid_file: &Path) {
-    if !cfg!(unix) {
-        return;
-    }
-    let Ok(text) = fs::read_to_string(pid_file) else { return };
-    let Ok(pid) = text.trim().parse::<u32>() else { return };
+    let text = fs::read_to_string(pid_file)
+        .unwrap_or_else(|e| panic!("expected descendant PID file at {}: {e}", pid_file.display()));
+    let pid: u32 = text.trim().parse().unwrap_or_else(|e| panic!("invalid descendant PID {:?}: {e}", text.trim()));
     let deadline = Instant::now() + Duration::from_millis(500);
     while is_pid_alive(pid) && Instant::now() < deadline {
         thread::sleep(Duration::from_millis(10));

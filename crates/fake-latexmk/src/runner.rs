@@ -15,8 +15,8 @@ pub enum RunOutcome {
     Cancelled { pgid: u32, stdout: String, stderr: String, elapsed: Duration },
 }
 
-/// Spawn `exe` with `args` in `cwd` inside its own process group (`shell_escape=f`) and wait
-/// until it exits, `timeout` elapses, or `cancel` becomes `true`.
+/// Spawn `exe` with `args` in `cwd` inside its own process group (Unix) or Job Object (Windows)
+/// with `shell_escape=f` and wait until it exits, `timeout` elapses, or `cancel` becomes `true`.
 pub fn run_compiler(
     exe: &Path,
     args: &[String],
@@ -41,6 +41,10 @@ pub fn run_compiler(
     let started = Instant::now();
     let mut child = cmd.spawn()?;
     let pgid = child.id();
+
+    #[cfg(windows)]
+    let job = win_job::JobObject::for_child(&child);
+
     let stdout = child.stdout.take().expect("stdout is piped");
     let stderr = child.stderr.take().expect("stderr is piped");
 
@@ -69,12 +73,18 @@ pub fn run_compiler(
         if let Some(flag) = &cancel
             && flag.load(Ordering::SeqCst)
         {
+            #[cfg(windows)]
+            kill_tree_windows(&mut child, job.as_ref());
+            #[cfg(not(windows))]
             kill_tree(&mut child);
             break StopReason::Cancelled;
         }
         match child.try_wait()? {
             Some(status) => break StopReason::Exited(status.code()),
             None if Instant::now() >= deadline => {
+                #[cfg(windows)]
+                kill_tree_windows(&mut child, job.as_ref());
+                #[cfg(not(windows))]
                 kill_tree(&mut child);
                 break StopReason::TimedOut;
             }
@@ -94,7 +104,38 @@ pub fn run_compiler(
     })
 }
 
-/// Return `true` if any process in process group `pgid` still exists.
+/// Kill the child and its entire process group on Unix.
+pub fn kill_tree(child: &mut Child) {
+    #[cfg(unix)]
+    {
+        if let Ok(pid) = i32::try_from(child.id()) {
+            // SAFETY: killpg sends SIGKILL to the process group we created with `process_group(0)`.
+            unsafe { libc::killpg(pid, libc::SIGKILL) };
+        }
+    }
+    let _ = child.kill();
+    let _ = child.wait();
+}
+
+#[cfg(windows)]
+fn kill_tree_windows(child: &mut Child, job: Option<&win_job::JobObject>) {
+    if let Some(job) = job {
+        job.terminate();
+    } else {
+        // Fallback if Job Object assignment was unavailable.
+        let _ = Command::new("taskkill")
+            .args(["/F", "/T", "/PID", &child.id().to_string()])
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .status();
+    }
+    let _ = child.kill();
+    let _ = child.wait();
+}
+
+/// Return `true` if any process in process group `pgid` still exists (Unix) or if `pgid` is
+/// still running (Windows).
 #[cfg(unix)]
 pub fn is_process_group_alive(pgid: u32) -> bool {
     let Ok(pgid) = i32::try_from(pgid) else { return false };
@@ -106,22 +147,14 @@ pub fn is_process_group_alive(pgid: u32) -> bool {
     std::io::Error::last_os_error().raw_os_error() == Some(libc::EPERM)
 }
 
-#[cfg(not(unix))]
-pub fn is_process_group_alive(_pgid: u32) -> bool {
-    false
+#[cfg(windows)]
+pub fn is_process_group_alive(pgid: u32) -> bool {
+    is_pid_alive(pgid)
 }
 
-/// Kill the child and its entire process group on Unix (and the child on Windows).
-pub fn kill_tree(child: &mut Child) {
-    #[cfg(unix)]
-    {
-        if let Ok(pid) = i32::try_from(child.id()) {
-            // SAFETY: killpg sends SIGKILL to the process group we created with `process_group(0)`.
-            unsafe { libc::killpg(pid, libc::SIGKILL) };
-        }
-    }
-    let _ = child.kill();
-    let _ = child.wait();
+#[cfg(not(any(unix, windows)))]
+pub fn is_process_group_alive(_pgid: u32) -> bool {
+    false
 }
 
 /// Return `true` if a process with `pid` still exists.
@@ -137,7 +170,84 @@ pub fn is_pid_alive(pid: u32) -> bool {
     std::io::Error::last_os_error().raw_os_error() == Some(libc::EPERM)
 }
 
-#[cfg(not(unix))]
+#[cfg(windows)]
+pub fn is_pid_alive(pid: u32) -> bool {
+    win_job::is_pid_alive(pid)
+}
+
+#[cfg(not(any(unix, windows)))]
 pub fn is_pid_alive(_pid: u32) -> bool {
     false
+}
+
+#[cfg(windows)]
+mod win_job {
+    use std::ffi::c_void;
+    use std::os::windows::io::AsRawHandle;
+    use std::process::Child;
+
+    type Handle = *mut c_void;
+    type Bool = i32;
+
+    const PROCESS_QUERY_LIMITED_INFORMATION: u32 = 0x1000;
+    const STILL_ACTIVE: u32 = 259;
+
+    #[link(name = "kernel32")]
+    unsafe extern "system" {
+        fn CreateJobObjectW(security_attributes: *mut c_void, name: *const u16) -> Handle;
+        fn AssignProcessToJobObject(job: Handle, process: Handle) -> Bool;
+        fn TerminateJobObject(job: Handle, exit_code: u32) -> Bool;
+        fn OpenProcess(desired_access: u32, inherit_handles: Bool, process_id: u32) -> Handle;
+        fn GetExitCodeProcess(process: Handle, exit_code: *mut u32) -> Bool;
+        fn CloseHandle(object: Handle) -> Bool;
+    }
+
+    pub struct JobObject(Handle);
+
+    impl JobObject {
+        pub fn for_child(child: &Child) -> Option<Self> {
+            // SAFETY: Creating an anonymous Job Object with null security attributes and name.
+            let handle = unsafe { CreateJobObjectW(std::ptr::null_mut(), std::ptr::null()) };
+            if handle.is_null() {
+                return None;
+            }
+            let job = Self(handle);
+            // SAFETY: `child.as_raw_handle()` is a valid process handle owned by `child`.
+            let assigned = unsafe { AssignProcessToJobObject(job.0, child.as_raw_handle()) };
+            if assigned == 0 {
+                return None;
+            }
+            Some(job)
+        }
+
+        pub fn terminate(&self) {
+            // SAFETY: `self.0` is a valid Job Object handle owned by `self`.
+            unsafe {
+                TerminateJobObject(self.0, 1);
+            }
+        }
+    }
+
+    impl Drop for JobObject {
+        fn drop(&mut self) {
+            // SAFETY: `self.0` is a valid handle owned exclusively by `self`.
+            unsafe {
+                CloseHandle(self.0);
+            }
+        }
+    }
+
+    pub fn is_pid_alive(pid: u32) -> bool {
+        // SAFETY: Opening a process with query-only rights and immediately closing the handle.
+        unsafe {
+            let handle = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid);
+            if handle.is_null() {
+                return false;
+            }
+            let mut exit_code: u32 = 0;
+            let ok = GetExitCodeProcess(handle, &mut exit_code);
+            CloseHandle(handle);
+            ok != 0 && exit_code == STILL_ACTIVE
+        }
+    }
 }

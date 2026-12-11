@@ -30,8 +30,12 @@ impl FakeLatexmk {
         let dir = tempfile::tempdir()?;
         let bin_name = if cfg!(windows) { "latexmk.exe" } else { "latexmk" };
         let exe_path = dir.path().join(bin_name);
-        fs::copy(source_bin, &exe_path)?;
-        ensure_executable(&exe_path)?;
+        // Prefer hard-linking the already-executable binary so parallel tests share one inode
+        // without triggering per-copy OS binary verification or mutating shared permissions.
+        if fs::hard_link(source_bin, &exe_path).is_err() {
+            fs::copy(source_bin, &exe_path)?;
+            ensure_executable(&exe_path)?;
+        }
         let staged = Self { dir, exe_path };
         staged.update_scenario(scenario)?;
         Ok(staged)

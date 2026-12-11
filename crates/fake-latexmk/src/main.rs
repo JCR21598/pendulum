@@ -19,9 +19,6 @@ fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
 
     if args.first().map(String::as_str) == Some(SLEEP_CHILD_FLAG) {
-        if let Some(pid_path) = args.get(1) {
-            let _ = fs::write(pid_path, std::process::id().to_string());
-        }
         loop {
             thread::sleep(Duration::from_secs(60));
         }
@@ -77,7 +74,9 @@ fn main() -> ExitCode {
     if scenario.hang {
         if let Some(pid_file) = &scenario.pid_file {
             // Spawn a child in the same process group so callers can verify process-group kills.
-            let _ = Command::new(&exe).arg(SLEEP_CHILD_FLAG).arg(pid_file).spawn();
+            if let Ok(child) = Command::new(&exe).arg(SLEEP_CHILD_FLAG).spawn() {
+                let _ = fs::write(pid_file, child.id().to_string());
+            }
         }
         loop {
             thread::sleep(Duration::from_secs(60));
