@@ -165,6 +165,11 @@ impl Scope {
     /// entry is first moved, through the folder handle opened during the check, into a new staging
     /// folder directly inside the root. Only that folder's path goes to the Trash, once it is
     /// confirmed to still be the folder made for it. If the Trash fails, the entry is moved back.
+    ///
+    /// The Trash still looks that path up itself, after the check, so something that can rename
+    /// folders at the project's top level could swap the staging folder in between. Closing that
+    /// would mean a Trash of our own per OS; the staging folder's name (process id and a counter)
+    /// is predictable, not secret.
     pub fn trash_entry(&self, rel: &str, trash: impl FnOnce(&Path) -> io::Result<()>) -> Result<(), CoreError> {
         let at = self.locate(rel)?;
         self.trash_located(rel, at, trash)
