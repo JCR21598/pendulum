@@ -1,0 +1,17 @@
+{
+  "name": "missing-figure",
+  "category": "broken",
+  "description": "Missing image file on \\includegraphics line in main.tex line 5.",
+  "engine": "pdflatex",
+  "mains": ["main.tex"],
+  "outcome": "error",
+  "expectPdf": false,
+  "expectDiagnostics": [
+    {
+      "severity": "error",
+      "file": "main.tex",
+      "line": 5,
+      "messageContains": "not found"
+    }
+  ]
+}

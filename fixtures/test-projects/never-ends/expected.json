@@ -1,0 +1,11 @@
+{
+  "name": "never-ends",
+  "category": "broken",
+  "description": "Infinite tail-recursive macro loop; timeout or cancel must kill the entire process group with no stray processes.",
+  "engine": "pdflatex",
+  "mains": ["main.tex"],
+  "outcome": "timeout",
+  "expectPdf": false,
+  "timeoutMs": 2000,
+  "expectDiagnostics": []
+}

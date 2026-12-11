@@ -37,6 +37,7 @@ Run everything from the repository root.
 | `npm run qa` | Build and start a QA app that automated checks drive from the command line. See [QA mode](#qa-mode). |
 | `npm run qa:stop` | Stop this checkout's QA app and delete its temporary folder. |
 | `npm run test:qa` | End-to-end checks of QA mode against the real app. Needs an unlocked, awake display, so it isn't part of `npm test`. |
+| `npm run test:tex` | Compile all LaTeX test projects in `fixtures/test-projects/` with real TeX Live and check expected results (skips cleanly when TeX is missing). |
 
 Builds are unsigned for now. On macOS, open an unsigned build with right-click → Open the first time.
 
@@ -111,8 +112,10 @@ src/                     React UI
   diagnostics/           measurement workload, loaded only for smoke and measure runs
   qa/                    QA bridge: runs QA commands in the UI, loaded only in QA mode
 crates/pendulum-core/    the core: command contract, dispatcher, file scope and process policy (no Tauri)
+crates/fake-latexmk/     test-only stand-in for latexmk and test-project verification helpers (never ships)
 src-tauri/               Tauri host: window, one IPC command, capability and bundle config; QA server in src/qa/
 fixtures/sample/         the bundled sample project and its compiled PDF
+fixtures/test-projects/  repeatable working and broken LaTeX projects with expected-result files
 scripts/                 smoke/measure launcher, QA launcher (scripts/qa/) and contract generator
 docs/                    spikes, performance reports and QA window evidence
 ```

@@ -1,0 +1,25 @@
+{
+  "name": "bad-reference",
+  "category": "broken",
+  "description": "Undefined \\ref{nope} and \\cite{nope}; PDF still builds with 2 warnings linked to their lines.",
+  "engine": "pdflatex",
+  "mains": ["main.tex"],
+  "outcome": "success",
+  "expectPdf": true,
+  "pages": [1, 1],
+  "expectText": ["Bad Reference", "??"],
+  "expectDiagnostics": [
+    {
+      "severity": "warning",
+      "file": "main.tex",
+      "line": 4,
+      "messageContains": "Reference `nope'"
+    },
+    {
+      "severity": "warning",
+      "file": "main.tex",
+      "line": 6,
+      "messageContains": "Citation `nope'"
+    }
+  ]
+}

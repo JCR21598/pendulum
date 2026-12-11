@@ -1,0 +1,25 @@
+{
+  "name": "small",
+  "category": "working",
+  "description": "One-page multi-file project with a nested chapter, figure, and citation (reused from latex-bench/fixtures/original-small).",
+  "engine": "pdflatex",
+  "mains": ["main.tex"],
+  "outcome": "success",
+  "expectPdf": true,
+  "pages": [1, 1],
+  "expectText": [
+    "Pendulum source fixture",
+    "Pendulum build marker 41",
+    "Figure 1",
+    "Sample figure"
+  ],
+  "forbidText": ["??", "[?]"],
+  "minCitations": 1,
+  "expectBibText": ["A Book for Testing"],
+  "minRasterFigures": 1,
+  "synctexProbe": {
+    "file": "chapters/intro.tex",
+    "line": 1
+  },
+  "expectDiagnostics": []
+}
