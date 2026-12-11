@@ -22,7 +22,7 @@ use std::net::{TcpListener, TcpStream};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
 use std::sync::mpsc::{RecvTimeoutError, SyncSender, sync_channel};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
 use tauri::{AppHandle, Manager, WebviewWindow, WebviewWindowBuilder, Wry};
 
@@ -204,7 +204,14 @@ fn paused(waited: Duration) -> QaError {
 #[derive(Default)]
 pub struct Bridge {
     next_id: AtomicU32,
-    pending: Mutex<HashMap<u32, SyncSender<QaReply>>>,
+    pending: Mutex<HashMap<u32, Pending>>,
+}
+
+struct Pending {
+    reply: SyncSender<QaReply>,
+    /// Whether the command changes the workspace (edit, save, reload), so it must finish before the
+    /// project is switched.
+    changes: bool,
 }
 
 impl Bridge {
@@ -216,9 +223,15 @@ impl Bridge {
 
     fn deliver(&self, reply: QaReply) {
         let waiting = self.pending.lock().unwrap_or_else(|e| e.into_inner()).remove(&reply.id);
-        if let Some(sender) = waiting {
-            let _ = sender.send(reply);
+        if let Some(pending) = waiting {
+            let _ = pending.reply.send(reply); // nobody listens any more if the command timed out
         }
+    }
+
+    /// Whether an edit, save or reload is still running in the window. One that timed out stays
+    /// here until the UI answers it, since the UI may still be writing files.
+    pub fn busy(&self) -> bool {
+        self.pending.lock().unwrap_or_else(|e| e.into_inner()).values().any(|pending| pending.changes)
     }
 
     /// Send a command with `send` (which hands the script to the web view) and wait for its reply.
@@ -230,7 +243,8 @@ impl Bridge {
     ) -> Result<QaState, QaError> {
         let id = self.next_id.fetch_add(1, Ordering::Relaxed).wrapping_add(1);
         let (sender, receiver) = sync_channel(1);
-        self.pending.lock().unwrap_or_else(|e| e.into_inner()).insert(id, sender);
+        let changes = !matches!(command, QaUiCommand::State(_));
+        self.pending.lock().unwrap_or_else(|e| e.into_inner()).insert(id, Pending { reply: sender, changes });
         let forget = || self.pending.lock().unwrap_or_else(|e| e.into_inner()).remove(&id);
         let json = serde_json::to_string(command).map_err(|e| QaError::new("io", e.to_string()))?;
         // Queue the command for the bridge in `src/qa/bridge.ts`; it may not have loaded yet.
@@ -247,11 +261,34 @@ impl Bridge {
             Ok(QaReply { error: Some(error), .. }) => Err(error.into()),
             Ok(_) => Err(QaError::new("io", "the UI sent an empty reply")),
             Err(RecvTimeoutError::Timeout | RecvTimeoutError::Disconnected) => {
-                forget();
+                if !changes {
+                    forget();
+                }
                 Err(paused(timeout))
             }
         }
     }
+}
+
+/// Wait for the commands before this one to finish, so a project switch never lands in the middle of
+/// an edit or save. `ping` and `stop` don't wait, so a stuck app can still be inspected and stopped.
+fn take_turn<'a>(turns: &'a Mutex<()>, command: &QaCommand) -> Option<MutexGuard<'a, ()>> {
+    match command {
+        QaCommand::Ping | QaCommand::Stop => None,
+        _ => Some(turns.lock().unwrap_or_else(|e| e.into_inner())),
+    }
+}
+
+/// Refuse to switch projects while an edit, save or reload may still be writing to the current one.
+fn ensure_settled(bridge: &Bridge) -> Result<(), QaError> {
+    if bridge.busy() {
+        return Err(QaError::new(
+            "busy",
+            "an earlier edit, save or reload has not finished in the window, so the project can't be switched yet. \
+             Try again, or restart with `npm run qa:stop` and `npm run qa`",
+        ));
+    }
+    Ok(())
 }
 
 /// Split a request line into the per-run token and the command it carries.
@@ -307,6 +344,8 @@ struct Server {
     started: Instant,
     /// Seconds since `started` at the last command, for the idle timeout.
     last_command: AtomicU64,
+    /// Runs one command at a time, so a project switch never lands in the middle of an edit or save.
+    one_at_a_time: Mutex<()>,
 }
 
 /// Start QA mode once the main window exists: the control server, the control file the launcher
@@ -330,6 +369,7 @@ pub fn start(app: &AppHandle<Wry>, settings: QaSettings, bridge: Arc<Bridge>) ->
         bridge,
         started: Instant::now(),
         last_command: AtomicU64::new(0),
+        one_at_a_time: Mutex::new(()),
     });
     let idle = Arc::clone(&server);
     std::thread::spawn(move || idle.exit_when_idle());
@@ -392,6 +432,7 @@ impl Server {
             return Err(QaError::new("unauthorized", "wrong token: this is not your QA run"));
         }
         self.last_command.store(self.started.elapsed().as_secs(), Ordering::Relaxed);
+        let _turn = take_turn(&self.one_at_a_time, &command);
         let json = |value: QaState| serde_json::to_value(value).map_err(|e| QaError::new("io", e.to_string()));
         match command {
             QaCommand::Ping => Ok(serde_json::json!({
@@ -407,6 +448,7 @@ impl Server {
             QaCommand::Save(args) => json(self.ask(&QaUiCommand::Save(args), UI_TIMEOUT)?),
             QaCommand::Open(args) => {
                 let config = project_config(Path::new(&args.dir), args.main.as_deref())?;
+                ensure_settled(&self.bridge)?;
                 self.app.state::<Arc<Core>>().open_project(config)?;
                 json(self.ask(&QaUiCommand::Reload, OPEN_TIMEOUT)?)
             }
@@ -537,6 +579,41 @@ mod tests {
         assert_eq!(error.code, "timeout");
         assert!(error.message.contains("hidden or fully covered"), "{}", error.message);
         assert!(bridge.pending.lock().unwrap().is_empty(), "the late reply has nowhere to go");
+        assert!(ensure_settled(&bridge).is_ok(), "a slow state read doesn't block switching projects");
+    }
+
+    #[test]
+    fn the_project_is_not_switched_while_a_save_may_still_be_writing() {
+        let bridge = Arc::new(Bridge::default());
+        let sink = bridge.sink();
+        let mut sent = None;
+        let save = QaUiCommand::Save(QaSaveArgs { path: None });
+        let error = bridge
+            .ask(&save, Duration::from_millis(100), |script| {
+                sent = Some(id_in(&script));
+                Ok(())
+            })
+            .unwrap_err();
+        assert_eq!(error.code, "timeout");
+        assert_eq!(ensure_settled(&bridge).unwrap_err().code, "busy");
+
+        sink(QaReply { id: sent.unwrap(), state: Some(state()), error: None }); // the save finishes late
+        assert!(ensure_settled(&bridge).is_ok());
+    }
+
+    #[test]
+    fn an_open_waits_for_the_save_before_it() {
+        let turns = Mutex::new(());
+        let command = |line: &str| parse_request(line).unwrap().1;
+        let save = take_turn(&turns, &command(r#"{"token":"t","command":"save","args":{"path":null}}"#));
+        assert!(save.is_some());
+        assert!(turns.try_lock().is_err(), "an open would wait here");
+        for free in [r#"{"token":"t","command":"ping"}"#, r#"{"token":"t","command":"stop"}"#] {
+            assert!(take_turn(&turns, &command(free)).is_none(), "{free} must not wait");
+        }
+        drop(save);
+        let open = command(r#"{"token":"t","command":"open","args":{"dir":"/x","main":null}}"#);
+        assert!(take_turn(&turns, &open).is_some());
     }
 
     #[test]
