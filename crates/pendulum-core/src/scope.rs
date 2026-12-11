@@ -1,13 +1,15 @@
-//! Path confinement. A [`Scope`] is a folder the UI may read from; every path the UI sends is a
+//! Path confinement. A [`Scope`] is a folder the UI may read from (and write existing files in); every path the UI sends is a
 //! plain `/`-separated relative path that must resolve, after following symlinks, inside it.
 
 use crate::error::{CoreError, ErrorCode};
 use cap_fs_ext::{DirExt, FollowSymlinks, OpenOptionsFollowExt};
 use cap_std::ambient_authority;
 use cap_std::fs::{Dir, OpenOptions};
+use std::ffi::{OsStr, OsString};
 use std::fs::File;
-use std::io::{self, ErrorKind};
+use std::io::{self, ErrorKind, Write};
 use std::path::{Component, Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
 
 #[derive(Debug)]
 pub struct Scope {
@@ -75,10 +77,58 @@ impl Scope {
     }
 
     fn open_beneath(&self, rel: &str, inner: &Path) -> Result<File, CoreError> {
-        let opened = |e: io::Error| match e.kind() {
-            ErrorKind::NotFound => CoreError::new(ErrorCode::NotFound, format!("{rel} does not exist")),
-            _ => CoreError::path(format!("{rel} could not be opened inside the allowed folder")),
-        };
+        let (parent, file_name) = self.parent_beneath(rel, inner)?;
+        let mut options = OpenOptions::new();
+        options.read(true).follow(FollowSymlinks::No);
+        let file =
+            parent.as_ref().unwrap_or(&self.dir).open_with(&file_name, &options).map_err(opened(rel))?.into_std();
+        let is_file =
+            file.metadata().map_err(|_| CoreError::new(ErrorCode::Io, format!("{rel} could not be read")))?.is_file();
+        if !is_file {
+            return Err(CoreError::new(ErrorCode::NotFound, format!("{rel} is not a file")));
+        }
+        Ok(file)
+    }
+
+    /// Replace the contents of an existing project-relative file.
+    ///
+    /// The path is checked like [`Scope::open`], and its folders are opened the same way, one
+    /// component at a time without following symlinks. The new contents go to a fresh temporary
+    /// file next to the target, which is then renamed over it, so a crash never leaves a half-written
+    /// file and a target swapped for a symlink is replaced rather than followed. The file keeps its
+    /// permissions. Only existing files can be written: this never creates new paths.
+    pub fn replace(&self, rel: &str, contents: &[u8]) -> Result<(), CoreError> {
+        let resolved = self.resolve(rel)?;
+        let inner = resolved
+            .strip_prefix(&self.root)
+            .map_err(|_| CoreError::path(format!("{rel} resolves outside the allowed folder")))?;
+        self.replace_beneath(rel, inner, contents)
+    }
+
+    fn replace_beneath(&self, rel: &str, inner: &Path, contents: &[u8]) -> Result<(), CoreError> {
+        let (parent, file_name) = self.parent_beneath(rel, inner)?;
+        let dir = parent.as_ref().unwrap_or(&self.dir);
+        let io = |_| CoreError::new(ErrorCode::Io, format!("{rel} could not be written"));
+        let target = dir.symlink_metadata(&file_name).map_err(opened(rel))?;
+        if !target.is_file() {
+            return Err(CoreError::path(format!("{rel} is not a regular file inside the allowed folder")));
+        }
+
+        let (temp_name, mut temp) = create_temp(dir, &file_name).map_err(io)?;
+        let written = temp
+            .write_all(contents)
+            .and_then(|()| temp.sync_all())
+            .and_then(|()| dir.set_permissions(&temp_name, target.permissions()))
+            .and_then(|()| dir.rename(&temp_name, dir, &file_name));
+        if written.is_err() {
+            let _ = dir.remove_file(&temp_name);
+        }
+        written.map_err(io)
+    }
+
+    /// The folder that holds `inner`, opened beneath the root without following symlinks (`None`
+    /// for the root itself), and the file's name in it.
+    fn parent_beneath(&self, rel: &str, inner: &Path) -> Result<(Option<Dir>, OsString), CoreError> {
         let mut names = Vec::new();
         for component in inner.components() {
             match component {
@@ -91,18 +141,35 @@ impl Scope {
         };
         let mut parent: Option<Dir> = None;
         for name in names {
-            let next = parent.as_ref().unwrap_or(&self.dir).open_dir_nofollow(name).map_err(opened)?;
+            let next = parent.as_ref().unwrap_or(&self.dir).open_dir_nofollow(name).map_err(opened(rel))?;
             parent = Some(next);
         }
-        let mut options = OpenOptions::new();
-        options.read(true).follow(FollowSymlinks::No);
-        let file = parent.as_ref().unwrap_or(&self.dir).open_with(file_name, &options).map_err(opened)?.into_std();
-        let is_file =
-            file.metadata().map_err(|_| CoreError::new(ErrorCode::Io, format!("{rel} could not be read")))?.is_file();
-        if !is_file {
-            return Err(CoreError::new(ErrorCode::NotFound, format!("{rel} is not a file")));
+        Ok((parent, file_name.to_os_string()))
+    }
+}
+
+fn opened(rel: &str) -> impl Fn(io::Error) -> CoreError + '_ {
+    move |e| match e.kind() {
+        ErrorKind::NotFound => CoreError::new(ErrorCode::NotFound, format!("{rel} does not exist")),
+        _ => CoreError::path(format!("{rel} could not be opened inside the allowed folder")),
+    }
+}
+
+/// Create a new, uniquely named file next to `file_name`. `create_new` fails rather than reuse or
+/// follow anything already at that name.
+fn create_temp(dir: &Dir, file_name: &OsStr) -> io::Result<(OsString, File)> {
+    static COUNTER: AtomicU64 = AtomicU64::new(0);
+    let mut options = OpenOptions::new();
+    options.write(true).create_new(true).follow(FollowSymlinks::No);
+    loop {
+        let mut name = OsString::from(".");
+        name.push(file_name);
+        name.push(format!(".pendulum-{}-{}.tmp", std::process::id(), COUNTER.fetch_add(1, Ordering::Relaxed)));
+        match dir.open_with(&name, &options) {
+            Ok(file) => return Ok((name, file.into_std())),
+            Err(e) if e.kind() == ErrorKind::AlreadyExists => continue,
+            Err(e) => return Err(e),
         }
-        Ok(file)
     }
 }
 
@@ -189,6 +256,29 @@ mod tests {
         symlink(".git/config", project.path().join("main.tex")).unwrap();
         let err = scope.open_beneath("main.tex", checked(&scope, &resolved)).unwrap_err();
         assert_eq!(err.code, ErrorCode::PathRejected);
+    }
+
+    #[test]
+    fn a_file_swapped_for_an_outside_symlink_before_a_write_is_replaced_not_followed() {
+        let (project, outside, scope) = setup();
+        let resolved = scope.resolve("main.tex").unwrap();
+        fs::remove_file(project.path().join("main.tex")).unwrap();
+        symlink(outside.path().join("main.tex"), project.path().join("main.tex")).unwrap();
+        let err = scope.replace_beneath("main.tex", checked(&scope, &resolved), b"new").unwrap_err();
+        assert_eq!(err.code, ErrorCode::PathRejected);
+        assert_eq!(fs::read_to_string(outside.path().join("main.tex")).unwrap(), "secret");
+    }
+
+    #[test]
+    fn a_folder_swapped_for_an_outside_symlink_before_a_write_is_not_written_through() {
+        let (project, outside, scope) = setup();
+        let resolved = scope.resolve("chapters/intro.tex").unwrap();
+        fs::remove_dir_all(project.path().join("chapters")).unwrap();
+        symlink(outside.path(), project.path().join("chapters")).unwrap();
+        let err = scope.replace_beneath("chapters/intro.tex", checked(&scope, &resolved), b"new").unwrap_err();
+        assert_eq!(err.code, ErrorCode::PathRejected);
+        assert_eq!(fs::read_to_string(outside.path().join("intro.tex")).unwrap(), "secret");
+        assert_eq!(fs::read_dir(outside.path()).unwrap().count(), 2, "no temporary file left outside");
     }
 
     #[test]

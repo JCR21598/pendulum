@@ -1,4 +1,4 @@
-//! Reading files through a [`Scope`], with per-kind size limits and content checks.
+//! Reading and writing files through a [`Scope`], with per-kind size limits and content checks.
 
 use crate::error::{CoreError, ErrorCode};
 use crate::scope::Scope;
@@ -13,6 +13,14 @@ pub const MAX_PDF_BYTES: u64 = 256 * 1024 * 1024;
 pub fn read_text(scope: &Scope, rel: &str, max_bytes: u64) -> Result<String, CoreError> {
     let bytes = read_limited(scope, rel, max_bytes)?;
     String::from_utf8(bytes).map_err(|_| CoreError::new(ErrorCode::NotText, format!("{rel} is not UTF-8 text")))
+}
+
+/// Replace an existing source file's contents. Saving never creates files.
+pub fn write_text(scope: &Scope, rel: &str, text: &str, max_bytes: u64) -> Result<(), CoreError> {
+    if text.len() as u64 > max_bytes {
+        return Err(too_large(rel, max_bytes));
+    }
+    scope.replace(rel, text.as_bytes())
 }
 
 pub fn read_pdf(scope: &Scope, rel: &str, max_bytes: u64) -> Result<Vec<u8>, CoreError> {

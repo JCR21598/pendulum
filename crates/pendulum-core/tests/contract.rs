@@ -1,7 +1,10 @@
 //! The command contract: what the UI may send, and what is rejected before any handler runs.
 
-use pendulum_core::contract::{FileArgs, MAX_PATH_BYTES, MAX_REQUEST_BYTES, Request, parse_request};
+use pendulum_core::contract::{
+    FileArgs, MAX_CONTENT_REQUEST_BYTES, MAX_PATH_BYTES, MAX_REQUEST_BYTES, Request, TextFile, parse_request,
+};
 use pendulum_core::error::ErrorCode;
+use pendulum_core::files::MAX_TEXT_BYTES;
 use serde_json::json;
 
 fn code_of(value: serde_json::Value) -> ErrorCode {
@@ -26,12 +29,55 @@ fn accepts_every_documented_command() {
     }))
     .unwrap();
     assert!(matches!(report, Request::DiagnosticsReport(_)));
+    assert_eq!(
+        parse_request(json!({ "command": "file.writeText", "args": { "path": "main.tex", "text": "x" } })).unwrap(),
+        Request::FileWriteText(TextFile { path: "main.tex".into(), text: "x".into() })
+    );
+    let reply = parse_request(json!({ "command": "qa.reply", "args": { "id": 1, "state": null, "error": {
+        "code": "notFound", "message": "x.tex does not exist" } } }))
+    .unwrap();
+    assert!(matches!(reply, Request::QaReply(_)));
+}
+
+#[test]
+fn rejects_malformed_writes() {
+    assert_eq!(
+        code_of(json!({ "command": "file.writeText", "args": { "path": "main.tex" } })),
+        ErrorCode::InvalidRequest
+    );
+    assert_eq!(
+        code_of(json!({ "command": "file.writeText", "args": { "path": "", "text": "x" } })),
+        ErrorCode::InvalidRequest
+    );
+    assert_eq!(
+        code_of(json!({ "command": "file.writeText", "args": { "path": "main.tex", "text": "x", "mode": 0o777 } })),
+        ErrorCode::InvalidRequest
+    );
+    let huge = "a".repeat(MAX_CONTENT_REQUEST_BYTES);
+    assert_eq!(
+        code_of(json!({ "command": "file.writeText", "args": { "path": "main.tex", "text": huge } })),
+        ErrorCode::PayloadTooLarge
+    );
+    let over_file_limit = "a".repeat(MAX_TEXT_BYTES as usize + 1);
+    assert_eq!(
+        code_of(json!({ "command": "file.writeText", "args": { "path": "main.tex", "text": over_file_limit } })),
+        ErrorCode::FileTooLarge
+    );
+}
+
+#[test]
+fn rejects_qa_replies_with_both_or_neither_outcome() {
+    let neither = json!({ "command": "qa.reply", "args": { "id": 1, "state": null, "error": null } });
+    assert_eq!(code_of(neither), ErrorCode::InvalidRequest);
+    let missing_id = json!({ "command": "qa.reply", "args": { "state": null, "error": null } });
+    assert_eq!(code_of(missing_id), ErrorCode::InvalidRequest);
 }
 
 #[test]
 fn rejects_unknown_commands() {
     assert_eq!(code_of(json!({ "command": "process.spawn", "args": { "program": "sh" } })), ErrorCode::InvalidRequest);
     assert_eq!(code_of(json!({ "command": "file.write", "args": { "path": "x" } })), ErrorCode::InvalidRequest);
+    assert_eq!(code_of(json!({ "command": "qa.state", "args": { "text": true } })), ErrorCode::InvalidRequest);
     assert_eq!(code_of(json!({ "command": "" })), ErrorCode::InvalidRequest);
 }
 

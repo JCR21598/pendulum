@@ -8,6 +8,8 @@
 //! can call [`crate::dispatch::Core::handle_value`].
 
 use crate::error::CoreError;
+use crate::files::MAX_TEXT_BYTES;
+use crate::qa::QaReply;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
@@ -15,6 +17,9 @@ use ts_rs::TS;
 
 /// Largest accepted request, measured as serialized JSON.
 pub const MAX_REQUEST_BYTES: usize = 64 * 1024;
+/// Largest accepted request for the commands that carry file contents (`file.writeText`, `qa.reply`):
+/// a source file at the editor's limit, plus room for JSON escaping and the other fields.
+pub const MAX_CONTENT_REQUEST_BYTES: usize = 2 * MAX_TEXT_BYTES as usize + MAX_REQUEST_BYTES;
 /// Longest accepted project-relative path, in bytes.
 pub const MAX_PATH_BYTES: usize = 1024;
 /// Limits for diagnostics reports, which only carry timings.
@@ -37,12 +42,18 @@ pub enum Request {
     /// Read a compiled PDF from the build output folder. The reply is raw bytes.
     #[serde(rename = "file.readPdf")]
     FileReadPdf(FileArgs),
+    /// Replace the contents of an existing UTF-8 source file in the project folder.
+    #[serde(rename = "file.writeText")]
+    FileWriteText(TextFile),
     /// Check whether the LaTeX toolchain (latexmk) is installed.
     #[serde(rename = "toolchain.detect")]
     ToolchainDetect,
     /// Report timings for measurement runs. Forbidden unless the app was started for measurement.
     #[serde(rename = "diagnostics.report")]
     DiagnosticsReport(DiagnosticsReport),
+    /// Answer a QA command (see [`crate::qa`]). Forbidden unless the app is a QA build in QA mode.
+    #[serde(rename = "qa.reply")]
+    QaReply(Box<QaReply>),
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS, JsonSchema)]
@@ -82,6 +93,7 @@ pub struct WorkspaceInfo {
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS, JsonSchema)]
+#[serde(deny_unknown_fields)]
 pub struct TextFile {
     pub path: String,
     pub text: String,
@@ -108,8 +120,8 @@ pub enum Reply {
 
 /// Parse and validate a request from JSON text.
 pub fn parse_request_str(text: &str) -> Result<Request, CoreError> {
-    if text.len() > MAX_REQUEST_BYTES {
-        return Err(too_large());
+    if text.len() > MAX_CONTENT_REQUEST_BYTES {
+        return Err(too_large(MAX_CONTENT_REQUEST_BYTES));
     }
     let value: serde_json::Value =
         serde_json::from_str(text).map_err(|e| CoreError::invalid(format!("request is not JSON: {e}")))?;
@@ -122,8 +134,12 @@ pub fn parse_request_str(text: &str) -> Result<Request, CoreError> {
 /// missing fields, wrong types), then applies the limits serde can't express.
 pub fn parse_request(value: serde_json::Value) -> Result<Request, CoreError> {
     let size = serde_json::to_vec(&value).map(|v| v.len()).unwrap_or(usize::MAX);
-    if size > MAX_REQUEST_BYTES {
-        return Err(too_large());
+    let limit = match value.get("command").and_then(|c| c.as_str()) {
+        Some("file.writeText" | "qa.reply") => MAX_CONTENT_REQUEST_BYTES,
+        _ => MAX_REQUEST_BYTES,
+    };
+    if size > limit {
+        return Err(too_large(limit));
     }
     match &value {
         serde_json::Value::Object(map) if map.keys().all(|k| k == "command" || k == "args") => {}
@@ -138,22 +154,35 @@ pub fn parse_request(value: serde_json::Value) -> Result<Request, CoreError> {
     Ok(request)
 }
 
-fn too_large() -> CoreError {
-    CoreError::new(crate::error::ErrorCode::PayloadTooLarge, format!("request is over {MAX_REQUEST_BYTES} bytes"))
+fn too_large(limit: usize) -> CoreError {
+    CoreError::new(crate::error::ErrorCode::PayloadTooLarge, format!("request is over {limit} bytes"))
+}
+
+fn check_path(path: &str) -> Result<(), CoreError> {
+    if path.is_empty() {
+        return Err(CoreError::invalid("path is empty"));
+    }
+    if path.len() > MAX_PATH_BYTES {
+        return Err(CoreError::invalid(format!("path is over {MAX_PATH_BYTES} bytes")));
+    }
+    Ok(())
 }
 
 impl Request {
     fn validate(&self) -> Result<(), CoreError> {
         match self {
-            Request::FileReadText(args) | Request::FileReadPdf(args) => {
-                if args.path.is_empty() {
-                    return Err(CoreError::invalid("path is empty"));
-                }
-                if args.path.len() > MAX_PATH_BYTES {
-                    return Err(CoreError::invalid(format!("path is over {MAX_PATH_BYTES} bytes")));
+            Request::FileReadText(args) | Request::FileReadPdf(args) => check_path(&args.path),
+            Request::FileWriteText(file) => {
+                check_path(&file.path)?;
+                if file.text.len() as u64 > MAX_TEXT_BYTES {
+                    return Err(CoreError::new(
+                        crate::error::ErrorCode::FileTooLarge,
+                        format!("{} is over the {MAX_TEXT_BYTES}-byte limit", file.path),
+                    ));
                 }
                 Ok(())
             }
+            Request::QaReply(reply) => reply.validate(),
             Request::DiagnosticsReport(report) => {
                 if !is_metric_name(&report.event) {
                     return Err(CoreError::invalid("diagnostics event name is not allowed"));
