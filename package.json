@@ -17,6 +17,7 @@
     "test:web": "vitest run",
     "test:scripts": "node --test scripts/qa/ownership.test.mjs",
     "test:core": "cargo test --workspace",
+    "test:tex": "cargo test -p fake-latexmk --test real_tex -- --nocapture",
     "lint": "eslint . && tsc --noEmit && cargo fmt --all --check && cargo clippy --workspace --all-targets -- -D warnings",
     "contract": "node scripts/contract.mjs",
     "smoke": "node scripts/measure/run.mjs --smoke",
