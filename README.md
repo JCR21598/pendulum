@@ -139,6 +139,6 @@ when either is stale.
 
 | Platform | Build | Launch | Evidence |
 |---|---|---|---|
-| macOS (Apple silicon) | ✅ | ✅ | [docs/perf/2026-12-09-macos.md](docs/perf/2026-12-09-macos.md) |
-| Windows | not yet verified | not yet verified | Planned with the CI story. |
-| Linux | not yet verified | not yet verified | Planned with the CI story. |
+| macOS (Apple silicon) | ✅ | ✅ | [docs/perf/2026-12-09-macos.md](docs/perf/2026-12-09-macos.md), [docs/ci/README.md](docs/ci/README.md) |
+| Windows | ✅ | ✅ | [docs/ci/README.md](docs/ci/README.md) |
+| Linux | ✅ | ✅ | [docs/ci/README.md](docs/ci/README.md) |
