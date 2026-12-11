@@ -107,6 +107,12 @@ body {
   min-height: 0;
 }
 
+/* Another project is opening: these panes take no input until it has. */
+.workspace[inert] {
+  opacity: 0.6;
+  cursor: progress;
+}
+
 .panes {
   height: 100%;
 }

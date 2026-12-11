@@ -226,9 +226,15 @@ export function Workspace() {
   const [dialogError, setDialogError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const [notice, setNotice] = useState<Notice | null>(null);
+  /** Another project is opening: edits and file operations wait until it is loaded. */
+  const [switching, setSwitching] = useState(false);
   const treeRef = useRef<TreeHandle>(null);
   /** Counts finished renames, moves and trashes, so reads that straddle one can be dropped. */
   const moves = useRef(0);
+  /** Counts project switches, so replies about the previous project can be dropped. */
+  const project = useRef(0);
+  /** Counts file opens, so only the latest one shows its file. */
+  const opening = useRef(0);
   const editorRef = useRef<EditorHandle>(null);
   const pdfRef = useRef<PdfHandle>(null);
   // The latest load, PDF progress and active file, for code outside React's render (QA).
@@ -260,6 +266,7 @@ export function Workspace() {
     let cancelled = false;
     const settle = (next: LoadState) => {
       if (cancelled) return;
+      setSwitching(false);
       live.current.load = next;
       if (next.status === "ready") {
         const { pdf, source } = next.loaded;
@@ -318,8 +325,10 @@ export function Workspace() {
       const current = live.current.load.status === "ready" ? live.current.load.loaded : null;
       patchLoaded((l) => ({ ...l, info }));
       if (current && current.info.pdfFile !== info.pdfFile) {
+        const at = project.current;
         live.current.pdf = { status: "loading" };
         void readPdf(platform, info.pdfFile).then((pdf) => {
+          if (project.current !== at) return;
           if (pdf.status !== "loaded") live.current.pdf = pdf;
           patchLoaded((l) => (l.info.pdfFile === info.pdfFile ? { ...l, pdf } : l));
         });
@@ -354,6 +363,7 @@ export function Workspace() {
         activate,
         changed: onDocChange,
         reload: () => {
+          project.current++;
           live.current = { load: { status: "loading" }, pdf: { status: "loading" }, activePath: null };
           setGeneration((g) => g + 1);
         },
@@ -376,16 +386,19 @@ export function Workspace() {
 
   const openFile = async (path: string) => {
     if (!documents) return;
+    const ticket = ++opening.current;
     if (!documents.has(path)) {
-      const before = moves.current;
+      const before = { moves: moves.current, project: project.current };
+      // Another file was chosen since (only the latest choice shows), the project changed, or a
+      // rename, move or trash finished while reading, so `path` may name something else now.
+      const stale = () => opening.current !== ticket || project.current !== before.project;
       try {
         const file = await platform.readText(path);
-        // A rename, move or trash finished while reading (or the project changed): `path` may name
-        // something else now, so drop this read rather than open a file at a stale path.
         const current = live.current.load.status === "ready" ? live.current.load.loaded.documents : null;
-        if (moves.current !== before || current !== documents) return;
+        if (stale() || moves.current !== before.moves || current !== documents) return;
         if (!documents.has(path)) documents.open(path, createEditorState(path, file.text));
       } catch (error) {
+        if (stale()) return;
         const why =
           error instanceof PlatformError && error.code === "notText"
             ? "it isn't a text file"
@@ -410,12 +423,15 @@ export function Workspace() {
     failed?: (text: string) => void,
   ) => {
     setBusy(true);
+    const at = project.current;
     try {
       const info = await work();
+      if (project.current !== at) return; // about the previous project
       applyInfo(info);
       done(info);
       closeDialog();
     } catch (error) {
+      if (project.current !== at) return;
       if (failed) {
         closeDialog();
         failed(message(error));
@@ -424,7 +440,7 @@ export function Workspace() {
         setDialogError(message(error));
       }
     } finally {
-      void tree.refresh();
+      if (project.current === at) void tree.refresh();
     }
   };
 
@@ -449,7 +465,9 @@ export function Workspace() {
       () => {
         moves.current++;
         documents?.rename(from, to, relabelEditorState);
-        if (activePath !== null && isWithin(activePath, from)) activate(rebase(activePath, from, to));
+        // The active file now, not when the move started: a file may have opened meanwhile.
+        const active = live.current.activePath;
+        if (active !== null && isWithin(active, from)) activate(rebase(active, from, to));
         tree.moved(from, to);
         tree.reveal(to);
         setSelected(to);
@@ -465,7 +483,8 @@ export function Workspace() {
       () => {
         moves.current++;
         documents?.close(path);
-        if (activePath !== null && isWithin(activePath, path)) activate(null);
+        const active = live.current.activePath;
+        if (active !== null && isWithin(active, path)) activate(null);
         setSelected(parentOf(path) || null);
         setNotice({ tone: "info", text: `Moved ${path} to the Trash. You can restore it from there.` });
       },
@@ -474,12 +493,16 @@ export function Workspace() {
   };
 
   const setMain = (path: string) => {
+    const at = project.current;
     platform.updateSettings({ mainFile: path, engine: null, bibliography: null }).then(
       (info) => {
+        if (project.current !== at) return;
         applyInfo(info);
         setNotice({ tone: "info", text: `${path} is now the main file.` });
       },
-      (error: unknown) => setNotice({ tone: "error", text: `The main file could not be set: ${message(error)}` }),
+      (error: unknown) =>
+        project.current === at &&
+        setNotice({ tone: "error", text: `The main file could not be set: ${message(error)}` }),
     );
   };
 
@@ -515,6 +538,7 @@ export function Workspace() {
     else setDialog({ kind: "discard", unsaved: changed, run });
   };
   const onProjectOpened = useCallback(() => {
+    project.current++;
     setNotice(null);
     live.current = { load: { status: "loading" }, pdf: { status: "loading" }, activePath: null };
     setGeneration((g) => g + 1);
@@ -532,7 +556,9 @@ export function Workspace() {
           <ProjectMenu
             platform={platform}
             location={loaded?.info.location ?? null}
+            switching={switching}
             confirmSwitch={confirmSwitch}
+            onSwitching={setSwitching}
             onOpened={onProjectOpened}
             onError={onProjectError}
           />
@@ -540,7 +566,8 @@ export function Workspace() {
         </div>
       </header>
       {loaded && <SettingsIssues info={loaded.info} />}
-      <main className="workspace">
+      {/* While another project opens, these files are about to close: take no edits or changes. */}
+      <main className="workspace" inert={switching} aria-busy={switching}>
         {state.status === "loading" && (
           <p className="pane-message" role="status">
             Opening the workspace…
@@ -579,6 +606,7 @@ export function Workspace() {
                   documents={loaded.documents}
                   path={shownPath}
                   dirty={loaded.documents.isDirty(shownPath)}
+                  readOnly={switching}
                   onDocChange={onDocChange}
                 />
               ) : (

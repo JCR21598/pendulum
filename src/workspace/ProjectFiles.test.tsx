@@ -4,6 +4,7 @@ import { act, cleanup, render, screen, waitFor, within } from "@testing-library/
 import userEvent from "@testing-library/user-event";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { PlatformProvider } from "../platform/context";
+import type { WorkspaceInfo } from "../platform";
 import { type Platform, PlatformError } from "../platform/platform";
 import { type FakeProject, fakeProject } from "../test/fakeProject";
 import { Workspace } from "./Workspace";
@@ -354,5 +355,78 @@ describe("late replies", () => {
     await act(async () => read.resolve({ path: "chapters/intro.tex", text: "Intro\n" }));
     expect(screen.queryByRole("textbox", { name: "Source: chapters/intro.tex" })).toBeNull();
     expect(await editor("main.tex")).toBeTruthy();
+  });
+
+  it("takes no edits while another project opens, so none are dropped unasked", async () => {
+    const p = project();
+    const opened = deferred<WorkspaceInfo>();
+    p.platform.chooseProject = () => opened.promise;
+    await open(p);
+    await editor("main.tex");
+    await userEvent.click(screen.getByRole("button", { name: "Open Folder…" })); // nothing unsaved: no question
+    await waitFor(() => expect(screen.getByRole("main").getAttribute("aria-busy")).toBe("true"));
+    expect(screen.getByRole("button", { name: "Open Folder…" }).hasAttribute("disabled")).toBe(true);
+    await typeInEditor("main.tex", "% typed while opening\n");
+    expect((await editor("main.tex")).textContent).not.toContain("typed while opening");
+    await act(async () => opened.resolve(await p.platform.openWorkspace()));
+    await waitFor(() => expect(screen.getByRole("main").getAttribute("aria-busy")).toBe("false"));
+  });
+
+  it("drops a main-file reply about the previous project", async () => {
+    const p = project();
+    const reply = deferred<WorkspaceInfo>();
+    const first = await p.platform.openWorkspace();
+    let switched = false;
+    p.platform.updateSettings = () => reply.promise;
+    p.platform.openWorkspace = async () => (switched ? { ...first, name: "Other project", location: "/projects/other" } : first);
+    p.platform.chooseProject = async () => {
+      switched = true;
+      return p.platform.openWorkspace();
+    };
+    await open(p);
+    await expandPath("chapters");
+    await contextMenu("intro.tex", /set as main file/i); // the reply is still on its way
+    await userEvent.click(screen.getByRole("button", { name: "Open Folder…" }));
+    await waitFor(() => expect(screen.getByRole("heading", { level: 1 }).textContent).toBe("Other project"));
+    await act(async () => reply.resolve({ ...first, mainFile: "chapters/intro.tex" }));
+    expect(screen.getByRole("heading", { level: 1 }).textContent).toBe("Other project");
+    expect(screen.queryByRole("status", { name: /is now the main file/ })).toBeNull();
+    expect(screen.queryByText(/is now the main file/)).toBeNull();
+  });
+
+  it("keeps a file that finished opening just before its folder's move in the editor", async () => {
+    const p = project();
+    const read = deferred<{ path: string; text: string }>();
+    const moved = deferred<void>();
+    const realRead = p.platform.readText;
+    const realMove = p.platform.moveEntry;
+    p.platform.readText = (path) => (path === "chapters/intro.tex" ? read.promise : realRead(path));
+    p.platform.moveEntry = (from, to) => moved.promise.then(() => realMove(from, to));
+    await open(p);
+    await expandPath("chapters");
+    await userEvent.click(await item("intro.tex")); // the read is still on its way
+    await contextMenu("chapters", /rename or move/i);
+    const input = within(await screen.findByRole("dialog")).getByRole("textbox");
+    await userEvent.clear(input);
+    await userEvent.type(input, "parts{Enter}"); // the move is on its way too
+    await act(async () => read.resolve({ path: "chapters/intro.tex", text: "Intro\n" }));
+    expect(await editor("chapters/intro.tex")).toBeTruthy();
+    await act(async () => moved.resolve());
+    expect(await editor("parts/intro.tex")).toBeTruthy();
+  });
+
+  it("shows the file chosen last, even when an earlier choice finishes reading later", async () => {
+    const p = project();
+    const read = deferred<{ path: string; text: string }>();
+    const real = p.platform.readText;
+    p.platform.readText = (path) => (path === "chapters/intro.tex" ? read.promise : real(path));
+    await open(p);
+    await expandPath("chapters");
+    await userEvent.click(await item("intro.tex")); // slow
+    await userEvent.click(await item("refs.bib"));
+    expect(await editor("refs.bib")).toBeTruthy();
+    await act(async () => read.resolve({ path: "chapters/intro.tex", text: "Intro\n" }));
+    expect(await editor("refs.bib")).toBeTruthy();
+    expect(screen.queryByRole("textbox", { name: "Source: chapters/intro.tex" })).toBeNull();
   });
 });

@@ -8,19 +8,26 @@ function message(error: unknown) {
 /**
  * Open Folder… shows the native folder picker; Recent lists projects opened before, with folders
  * that no longer exist marked so they can be removed from the list. Both go through
- * `confirmSwitch`, which asks first when there are unsaved changes.
+ * `confirmSwitch`, which asks first when there are unsaved changes, and report the switch through
+ * `onSwitching` so the workspace can stop taking edits until it is settled.
  */
 export function ProjectMenu({
   platform,
   location,
+  switching,
   confirmSwitch,
+  onSwitching,
   onOpened,
   onError,
 }: {
   platform: Platform;
   /** The open project's folder, so it can be marked in the list. */
   location: string | null;
+  /** A project is opening: the menu is disabled until it is. */
+  switching: boolean;
   confirmSwitch(run: () => void): void;
+  /** A switch started (`true`), or ended without opening anything (`false`). */
+  onSwitching(on: boolean): void;
   onOpened(info: WorkspaceInfo): void;
   onError(message: string): void;
 }) {
@@ -31,16 +38,22 @@ export function ProjectMenu({
 
   const choose = () =>
     confirmSwitch(() => {
+      onSwitching(true);
       platform.chooseProject().then(
-        (info) => info && onOpened(info),
-        (error: unknown) => onError(`The folder could not be opened: ${message(error)}`),
+        (info) => (info ? onOpened(info) : onSwitching(false)),
+        (error: unknown) => {
+          onSwitching(false);
+          onError(`The folder could not be opened: ${message(error)}`);
+        },
       );
     });
 
   const openRecent = (project: RecentProject) => {
     setOpen(false);
     confirmSwitch(() => {
+      onSwitching(true);
       platform.openRecentProject(project.path).then(onOpened, (error: unknown) => {
+        onSwitching(false);
         onError(`${project.name} could not be opened: ${message(error)}`);
         void platform.recentProjects().then(setRecent, () => {});
       });
@@ -90,12 +103,13 @@ export function ProjectMenu({
 
   return (
     <div className="project-menu">
-      <button type="button" onClick={choose}>
+      <button type="button" disabled={switching} onClick={choose}>
         Open Folder…
       </button>
       <button
         ref={buttonRef}
         type="button"
+        disabled={switching}
         aria-haspopup="menu"
         aria-expanded={open}
         onClick={() => setOpen((o) => !o)}

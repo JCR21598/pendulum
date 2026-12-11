@@ -47,12 +47,15 @@ export function EditorPane({
   documents,
   path,
   dirty,
+  readOnly = false,
   onDocChange,
   ref,
 }: {
   documents: Documents;
   path: string;
   dirty: boolean;
+  /** Drop edits, e.g. while another project is opening and these files are about to close. */
+  readOnly?: boolean;
   /** Called after an edit changes the text of `path`. */
   onDocChange?: (path: string) => void;
   ref?: Ref<EditorHandle>;
@@ -61,10 +64,12 @@ export function EditorPane({
   const viewRef = useRef<EditorView | null>(null);
   const pathRef = useRef(path);
   const onDocChangeRef = useRef(onDocChange);
+  const readOnlyRef = useRef(readOnly);
 
   useEffect(() => {
     onDocChangeRef.current = onDocChange;
-  }, [onDocChange]);
+    readOnlyRef.current = readOnly;
+  }, [onDocChange, readOnly]);
 
   // One view for the pane's lifetime; switching files swaps its state.
   useEffect(() => {
@@ -72,6 +77,7 @@ export function EditorPane({
       parent: hostRef.current!,
       state: documents.state(pathRef.current),
       dispatchTransactions(transactions, view) {
+        if (readOnlyRef.current && transactions.some((tr) => tr.docChanged)) return;
         view.update(transactions);
         documents.update(pathRef.current, view.state);
         if (transactions.some((tr) => tr.docChanged)) onDocChangeRef.current?.(pathRef.current);
