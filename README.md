@@ -22,7 +22,7 @@ A project is an ordinary folder of LaTeX sources; Pendulum never moves its files
   lose, so it can be restored from there. (The item is staged in a hidden folder at the project's top level on its
   way, so the Trash's "Put Back" may not know its original folder; drag it back instead.)
 - Folders are shown at their own location only: a symlink to a folder shows as unavailable, so every file has one
-  path in the tree.
+  path in the tree. A main file named in `pendulum.json` through such a link is opened at its real location.
 - Open files follow renames and moves, keeping unsaved changes and undo history.
 - **Recent projects** are kept on this machine, in the app's data folder (`recent-projects.json`), never in the
   project. The app reopens the most recent project on launch.

@@ -157,7 +157,9 @@ pub fn load(scope: &Scope, main_override: Option<&str>) -> ProjectSettings {
             fallback
         }
         Some(Value::String(main)) => match check_main(scope, &main) {
-            Ok(()) => Some(main),
+            // Reported at its real location, so a name through a linked folder opens the file at
+            // the one path the file tree shows and moves keep up to date.
+            Ok(()) => Some(scope.physical_path(&main).unwrap_or(main)),
             Err(e) => {
                 issue("mainFile", format!("The main file can't be used: {}. {}", e.message, using(&fallback)));
                 fallback

@@ -268,9 +268,11 @@ fn a_main_file_named_through_a_linked_folder_follows_a_move_of_the_real_file() {
     fs::write(f.sample.path().join("src/thesis.tex"), "").unwrap();
     std::os::unix::fs::symlink("src", f.sample.path().join("alias")).unwrap();
     fs::write(f.sample.path().join("pendulum.json"), r#"{ "version": 1, "mainFile": "alias/thesis.tex" }"#).unwrap();
+    let info = workspace(call(&f.core, json!({ "command": "workspace.open" })));
     assert_eq!(
-        workspace(call(&f.core, json!({ "command": "workspace.open" }))).main_file.as_deref(),
-        Some("alias/thesis.tex")
+        info.main_file.as_deref(),
+        Some("src/thesis.tex"),
+        "reported at its real location, as the tree shows it"
     );
     assert_eq!(
         call(&f.core, json!({ "command": "entry.move", "args": { "from": "alias/thesis.tex", "to": "alias/t.tex" } })),

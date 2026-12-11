@@ -213,11 +213,9 @@ impl Core {
             Request::EntryMove(args) => {
                 let project = self.project();
                 let _settings = self.settings_lock.lock().unwrap_or_else(|e| e.into_inner());
-                let main = settings::load(&project.sources, None).main_file;
-                let physical = main.as_deref().and_then(|m| project.sources.physical_path(m));
+                let main = named_main_file(&project.sources);
                 project.sources.move_entry(&args.from, &args.to)?;
-                let before = main.as_deref().zip(physical.as_deref());
-                follow_main_file(&project.sources, before, &args.from, &args.to);
+                follow_main_file(&project.sources, main.as_deref(), &args.from, &args.to);
                 json(Response::Workspace(project.info()))
             }
             Request::EntryTrash(args) => {
@@ -285,26 +283,33 @@ impl Core {
     }
 }
 
+/// The main file, at its real location, if `pendulum.json` names it (rather than it being the
+/// default `main.tex` or the only top-level `.tex` file).
+fn named_main_file(sources: &Scope) -> Option<String> {
+    let main = settings::load(sources, None).main_file?;
+    let named = read_text(sources, SETTINGS_FILE, 64 * 1024)
+        .ok()
+        .and_then(|text| serde_json::from_str::<serde_json::Value>(&text).ok())?
+        .get("mainFile")?
+        .as_str()
+        .and_then(|named| sources.physical_path(named))?;
+    (named == main).then_some(main)
+}
+
 /// When the main file named in `pendulum.json` moves (itself or a folder above it), point the
-/// setting at its new path. `main` is where the main file really was before the move (see
-/// [`Scope::physical_path`]), so a setting that names it through a linked folder follows it too.
-/// Best effort: if the file can't be updated, the next reply reports the stale setting as an issue.
-fn follow_main_file(sources: &Scope, main: Option<(&str, &str)>, from: &str, to: &str) {
-    let Some((main, physical)) = main else { return };
-    let moved = if physical == from {
+/// setting at its new path. `main` is where it really was before the move (see
+/// [`named_main_file`]), so a setting that named it through a linked folder follows it too. Best
+/// effort: if the file can't be updated, the next reply reports the stale setting as an issue.
+fn follow_main_file(sources: &Scope, main: Option<&str>, from: &str, to: &str) {
+    let Some(main) = main else { return };
+    let moved = if main == from {
         to.to_string()
-    } else if let Some(rest) = physical.strip_prefix(from).and_then(|r| r.strip_prefix('/')) {
+    } else if let Some(rest) = main.strip_prefix(from).and_then(|r| r.strip_prefix('/')) {
         format!("{to}/{rest}")
     } else {
         return;
     };
-    let named_in_file = read_text(sources, SETTINGS_FILE, 64 * 1024)
-        .ok()
-        .and_then(|text| serde_json::from_str::<serde_json::Value>(&text).ok())
-        .is_some_and(|v| v.get("mainFile").and_then(|m| m.as_str()) == Some(main));
-    if named_in_file {
-        let _ = settings::update(sources, &SettingsUpdate { main_file: Some(moved), ..Default::default() });
-    }
+    let _ = settings::update(sources, &SettingsUpdate { main_file: Some(moved), ..Default::default() });
 }
 
 /// The operating system's Trash. On macOS this asks NSFileManager directly rather than Finder,
