@@ -2,7 +2,18 @@ import { invoke, isTauri } from "@tauri-apps/api/core";
 import { type DiagnosticsMode, type Platform, PlatformError } from "./platform";
 import { createTauriPlatform } from "./tauri";
 
-export type { QaState, QaUiCommand, TextFile, ToolchainStatus, WorkspaceInfo } from "./bindings";
+export type {
+  EntryKind,
+  FolderEntry,
+  FolderListing,
+  QaState,
+  QaUiCommand,
+  RecentProject,
+  SettingsIssue,
+  TextFile,
+  ToolchainStatus,
+  WorkspaceInfo,
+} from "./bindings";
 export { PlatformProvider, usePlatform } from "./context";
 export { type DiagnosticsMode, type Platform, PlatformError } from "./platform";
 
@@ -31,6 +42,16 @@ function unavailablePlatform(): Platform {
     readText: fail,
     writeText: fail,
     readPdf: fail,
+    listFolder: fail,
+    createFile: fail,
+    createFolder: fail,
+    moveEntry: fail,
+    trashEntry: fail,
+    chooseProject: fail,
+    recentProjects: fail,
+    openRecentProject: fail,
+    forgetRecentProject: fail,
+    updateSettings: fail,
     detectToolchain: fail,
     reportDiagnostics: fail,
     qaReply: fail,

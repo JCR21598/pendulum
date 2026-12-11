@@ -26,8 +26,7 @@ fn harness() -> Harness {
         name: "Test".into(),
         project_root: project.path().into(),
         output_root: output.path().into(),
-        main_file: "main.tex".into(),
-        pdf_file: "main.pdf".into(),
+        main_file: None,
         toolchain: ToolchainSearch::new(vec![]),
     })
     .unwrap();

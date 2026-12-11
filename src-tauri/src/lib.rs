@@ -3,9 +3,10 @@
 //! live in the core; this crate only adapts the transport (JSON replies as JSON, PDF bytes raw).
 
 use pendulum_core::contract::{DiagnosticsReport, Reply};
-use pendulum_core::dispatch::{Core, CoreConfig};
+use pendulum_core::dispatch::{Core, CoreConfig, FolderPicker};
 use pendulum_core::error::{CoreError, ErrorCode};
 use pendulum_core::process::ToolchainSearch;
+use pendulum_core::recent::RecentStore;
 use std::io::Write;
 use std::sync::Arc;
 use std::time::Instant;
@@ -67,6 +68,25 @@ pub fn register_commands<R: Runtime>(builder: tauri::Builder<R>) -> tauri::Build
     builder.invoke_handler(tauri::generate_handler![core_call])
 }
 
+/// The native folder picker, shown on the main thread (macOS requires it) over the main window.
+/// The webview gets no dialog permission: it can only ask the core to show this picker, and the
+/// core opens whatever folder the user chooses.
+pub fn folder_picker<R: Runtime>(app: tauri::AppHandle<R>) -> FolderPicker {
+    Box::new(move || {
+        let (tx, rx) = std::sync::mpsc::channel();
+        let handle = app.clone();
+        app.run_on_main_thread(move || {
+            let mut dialog = rfd::FileDialog::new().set_title("Open a LaTeX project folder");
+            if let Some(window) = handle.get_webview_window("main") {
+                dialog = dialog.set_parent(&window);
+            }
+            let _ = tx.send(dialog.pick_folder());
+        })
+        .ok()?;
+        rx.recv().ok().flatten()
+    })
+}
+
 /// Core configuration for the bundled sample project.
 pub fn sample_config(resource_dir: &std::path::Path) -> CoreConfig {
     let sample = resource_dir.join("sample");
@@ -74,8 +94,7 @@ pub fn sample_config(resource_dir: &std::path::Path) -> CoreConfig {
         name: "Sample paper".into(),
         project_root: sample.join("project"),
         output_root: sample.join("output"),
-        main_file: "main.tex".into(),
-        pdf_file: "main.pdf".into(),
+        main_file: None,
         toolchain: ToolchainSearch::from_environment(),
     }
 }
@@ -107,12 +126,31 @@ pub fn run() {
     let mut app = builder
         .setup(move |app| {
             let config = sample_config(&app.path().resource_dir()?);
+            #[allow(unused_mut)]
+            let mut app_data = app.path().app_data_dir()?;
+            // Projects the host was told to open (QA's `--project`) win over the recent list.
+            #[allow(unused_mut)]
+            let mut chosen_project = false;
             #[cfg(feature = "qa")]
             let config = match qa.as_ref().and_then(|qa| qa.project.as_deref()) {
-                Some(dir) => qa::project_config(dir, None).map_err(|e| e.message)?,
+                Some(dir) => {
+                    chosen_project = true;
+                    qa::project_config(dir, None).map_err(|e| e.message)?
+                }
                 None => config,
             };
-            let mut core = Core::new(config).map_err(|e| format!("the project could not be opened: {e}"))?;
+            #[cfg(feature = "qa")]
+            if let Some(qa) = &qa {
+                app_data = qa.app_data_dir(); // never the user's own recent projects
+            }
+            let mut core = Core::new(config)
+                .map_err(|e| format!("the project could not be opened: {e}"))?
+                .with_recent(RecentStore::new(app_data))
+                .with_folder_picker(folder_picker(app.handle().clone()));
+            // Measurement runs always measure the sample; everyone else picks up where they left off.
+            if mode == DiagnosticsMode::Off && !chosen_project {
+                core.reopen_recent();
+            }
             if mode != DiagnosticsMode::Off {
                 let handle = app.handle().clone();
                 core = core.with_diagnostics(Box::new(move |report| {

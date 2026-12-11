@@ -1,6 +1,6 @@
 import { StreamLanguage } from "@codemirror/language";
 import { stex } from "@codemirror/legacy-modes/mode/stex";
-import { EditorState } from "@codemirror/state";
+import { Compartment, EditorState } from "@codemirror/state";
 import { EditorView } from "@codemirror/view";
 import { basicSetup } from "codemirror";
 import { type Ref, useEffect, useImperativeHandle, useLayoutEffect, useRef } from "react";
@@ -22,18 +22,21 @@ const theme = EditorView.theme({
   ".cm-cursor": { borderLeftColor: "var(--text)" },
 });
 
+/** The editor's accessible name, which names the file and changes when the file is renamed. */
+const label = new Compartment();
+const labelFor = (path: string) => EditorView.contentAttributes.of({ "aria-label": `Source: ${path}` });
+
 /** A fresh editor state for a file just read from disk. */
 export function createEditorState(path: string, text: string): EditorState {
   return EditorState.create({
     doc: text,
-    extensions: [
-      basicSetup,
-      StreamLanguage.define(stex),
-      EditorView.lineWrapping,
-      EditorView.contentAttributes.of({ "aria-label": `Source: ${path}` }),
-      theme,
-    ],
+    extensions: [basicSetup, StreamLanguage.define(stex), EditorView.lineWrapping, label.of(labelFor(path)), theme],
   });
+}
+
+/** The same editor state (text, selection, undo history) for a file now at `path`. */
+export function relabelEditorState(state: EditorState, path: string): EditorState {
+  return state.update({ effects: label.reconfigure(labelFor(path)) }).state;
 }
 
 /**
@@ -44,12 +47,15 @@ export function EditorPane({
   documents,
   path,
   dirty,
+  readOnly = false,
   onDocChange,
   ref,
 }: {
   documents: Documents;
   path: string;
   dirty: boolean;
+  /** Drop edits, e.g. while another project is opening and these files are about to close. */
+  readOnly?: boolean;
   /** Called after an edit changes the text of `path`. */
   onDocChange?: (path: string) => void;
   ref?: Ref<EditorHandle>;
@@ -58,10 +64,12 @@ export function EditorPane({
   const viewRef = useRef<EditorView | null>(null);
   const pathRef = useRef(path);
   const onDocChangeRef = useRef(onDocChange);
+  const readOnlyRef = useRef(readOnly);
 
   useEffect(() => {
     onDocChangeRef.current = onDocChange;
-  }, [onDocChange]);
+    readOnlyRef.current = readOnly;
+  }, [onDocChange, readOnly]);
 
   // One view for the pane's lifetime; switching files swaps its state.
   useEffect(() => {
@@ -69,6 +77,7 @@ export function EditorPane({
       parent: hostRef.current!,
       state: documents.state(pathRef.current),
       dispatchTransactions(transactions, view) {
+        if (readOnlyRef.current && transactions.some((tr) => tr.docChanged)) return;
         view.update(transactions);
         documents.update(pathRef.current, view.state);
         if (transactions.some((tr) => tr.docChanged)) onDocChangeRef.current?.(pathRef.current);

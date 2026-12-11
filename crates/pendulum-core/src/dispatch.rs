@@ -1,29 +1,47 @@
 //! The single entry point for every transport: validate a request, run it, return a typed reply.
 
-use crate::contract::{DiagnosticsReport, Reply, Request, Response, TextFile, WorkspaceInfo, parse_request};
+use crate::contract::{
+    DiagnosticsReport, FolderEntry, FolderListing, Reply, Request, Response, TextFile, WorkspaceInfo, parse_request,
+};
 use crate::error::{CoreError, ErrorCode};
 use crate::files::{MAX_PDF_BYTES, MAX_TEXT_BYTES, read_pdf, read_text, write_text};
 use crate::process::{ToolchainSearch, detect_toolchain};
 use crate::qa::QaReply;
+use crate::recent::RecentStore;
 use crate::scope::Scope;
-use std::path::PathBuf;
-use std::sync::{RwLock, RwLockReadGuard};
+use crate::settings::{self, SETTINGS_FILE, SettingsUpdate};
+use std::io;
+use std::path::{Path, PathBuf};
+use std::sync::{Mutex, RwLock, RwLockReadGuard};
 
 /// What the host tells the core about the project to open.
 #[derive(Debug, Clone)]
 pub struct CoreConfig {
     pub name: String,
-    /// Source files: `file.readText` and `file.writeText` reach only files in here.
+    /// Source files: file and folder commands reach only entries in here.
     pub project_root: PathBuf,
-    /// Build output, kept outside the project: `file.readPdf` reads only from here.
+    /// Build output: `file.readPdf` reads only from here. The project folder itself for projects
+    /// the user opens; a separate folder for the bundled sample.
     pub output_root: PathBuf,
-    pub main_file: String,
-    pub pdf_file: String,
+    /// Takes the place of `pendulum.json`'s `mainFile` (QA's `--main`). `None`: the settings decide.
+    pub main_file: Option<String>,
     pub toolchain: ToolchainSearch,
+}
+
+impl CoreConfig {
+    /// A project folder the user picked: sources and build output both live in it.
+    pub fn for_folder(dir: &Path, toolchain: ToolchainSearch) -> Self {
+        let name = dir.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_else(|| "Project".into());
+        Self { name, project_root: dir.to_path_buf(), output_root: dir.to_path_buf(), main_file: None, toolchain }
+    }
 }
 
 pub type DiagnosticsSink = Box<dyn Fn(&DiagnosticsReport) + Send + Sync>;
 pub type QaSink = Box<dyn Fn(QaReply) + Send + Sync>;
+/// Shows the native folder picker and returns the chosen folder, or `None` if the user cancels.
+pub type FolderPicker = Box<dyn Fn() -> Option<PathBuf> + Send + Sync>;
+/// Moves a file or folder, given by absolute path, to the Trash.
+pub type TrashFn = Box<dyn Fn(&Path) -> io::Result<()> + Send + Sync>;
 
 struct Project {
     config: CoreConfig,
@@ -37,17 +55,54 @@ impl Project {
         let output = Scope::new(&config.output_root)?;
         Ok(Self { config, sources, output })
     }
+
+    /// The workspace as it is on disk now. Settings are read each time, so a rename or an edit to
+    /// `pendulum.json` shows up in the next reply.
+    fn info(&self) -> WorkspaceInfo {
+        let settings = settings::load(&self.sources, self.config.main_file.as_deref());
+        let pdf_file = settings.main_file.as_deref().map(pdf_for);
+        WorkspaceInfo {
+            name: self.config.name.clone(),
+            location: self.config.project_root.to_string_lossy().into_owned(),
+            main_file: settings.main_file.clone(),
+            pdf_file,
+            settings,
+        }
+    }
+}
+
+/// latexmk writes `<stem>.pdf` into the folder it runs in, whatever folder the main file is in.
+fn pdf_for(main_file: &str) -> String {
+    let name = main_file.rsplit('/').next().unwrap_or(main_file);
+    let stem = name.len().checked_sub(4).filter(|&i| name.is_char_boundary(i)).map_or(name, |i| &name[..i]);
+    format!("{stem}.pdf")
 }
 
 pub struct Core {
     project: RwLock<Project>,
     diagnostics: Option<DiagnosticsSink>,
     qa: Option<QaSink>,
+    picker: Option<FolderPicker>,
+    recent: Option<RecentStore>,
+    /// Serializes changes to the recent list, which is read, changed and written whole.
+    recent_lock: Mutex<()>,
+    /// Serializes changes to `pendulum.json`, which is read, changed and written whole.
+    settings_lock: Mutex<()>,
+    trash: TrashFn,
 }
 
 impl Core {
     pub fn new(config: CoreConfig) -> Result<Self, CoreError> {
-        Ok(Self { project: RwLock::new(Project::open(config)?), diagnostics: None, qa: None })
+        Ok(Self {
+            project: RwLock::new(Project::open(config)?),
+            diagnostics: None,
+            qa: None,
+            picker: None,
+            recent: None,
+            recent_lock: Mutex::new(()),
+            settings_lock: Mutex::new(()),
+            trash: Box::new(os_trash),
+        })
     }
 
     /// Enable `diagnostics.report`. Only measurement runs install a sink.
@@ -62,12 +117,51 @@ impl Core {
         self
     }
 
+    /// Enable `project.choose`. The desktop host installs the native folder picker.
+    pub fn with_folder_picker(mut self, picker: FolderPicker) -> Self {
+        self.picker = Some(picker);
+        self
+    }
+
+    /// Remember opened projects in an app data folder, and enable reopening them.
+    pub fn with_recent(mut self, store: RecentStore) -> Self {
+        self.recent = Some(store);
+        self
+    }
+
+    /// Replace the operating system's Trash, e.g. in tests.
+    pub fn with_trash(mut self, trash: TrashFn) -> Self {
+        self.trash = trash;
+        self
+    }
+
     /// Switch to another project. Requests already running finish against the old one; the UI
     /// must reload to pick the new one up.
     pub fn open_project(&self, config: CoreConfig) -> Result<(), CoreError> {
         let project = Project::open(config)?;
         *self.project.write().unwrap_or_else(|e| e.into_inner()) = project;
         Ok(())
+    }
+
+    /// Open the most recent project whose folder still exists. Returns whether one was opened.
+    pub fn reopen_recent(&self) -> bool {
+        let Some(store) = &self.recent else { return false };
+        store.list().into_iter().filter(|p| p.available).any(|p| self.open_folder(Path::new(&p.path)).is_ok())
+    }
+
+    /// Open a folder the user chose and put it at the top of the recent list.
+    fn open_folder(&self, dir: &Path) -> Result<WorkspaceInfo, CoreError> {
+        let toolchain = self.project().config.toolchain.clone();
+        let config = CoreConfig::for_folder(dir, toolchain);
+        let name = config.name.clone();
+        self.open_project(config)?;
+        // The project is open now. The recent list is only a shortcut: failing to save it must not
+        // report the open as failed.
+        if let Some(store) = &self.recent {
+            let _guard = self.recent_lock.lock().unwrap_or_else(|e| e.into_inner());
+            let _ = store.record(dir, &name);
+        }
+        Ok(self.project().info())
     }
 
     fn project(&self) -> RwLockReadGuard<'_, Project> {
@@ -81,29 +175,92 @@ impl Core {
     }
 
     pub fn handle(&self, request: Request) -> Result<Reply, CoreError> {
+        let json = |response| Ok(Reply::Json(response));
         match request {
-            Request::WorkspaceOpen => {
-                let config = &self.project().config;
-                Ok(Reply::Json(Response::Workspace(WorkspaceInfo {
-                    name: config.name.clone(),
-                    main_file: config.main_file.clone(),
-                    pdf_file: config.pdf_file.clone(),
-                })))
-            }
+            Request::WorkspaceOpen => json(Response::Workspace(self.project().info())),
             Request::FileReadText(args) => {
                 let text = read_text(&self.project().sources, &args.path, MAX_TEXT_BYTES)?;
-                Ok(Reply::Json(Response::Text(TextFile { path: args.path, text })))
+                json(Response::Text(TextFile { path: args.path, text }))
             }
             Request::FileWriteText(file) => {
                 write_text(&self.project().sources, &file.path, &file.text, MAX_TEXT_BYTES)?;
-                Ok(Reply::Json(Response::Ack))
+                json(Response::Ack)
             }
             Request::FileReadPdf(args) => {
                 Ok(Reply::Bytes(read_pdf(&self.project().output, &args.path, MAX_PDF_BYTES)?))
             }
+            Request::FolderList(args) => {
+                let listing = self.project().sources.list(&args.path)?;
+                let child =
+                    |name: &str| if args.path.is_empty() { name.to_string() } else { format!("{}/{name}", args.path) };
+                let entries = listing
+                    .entries
+                    .into_iter()
+                    .map(|(name, kind)| FolderEntry { path: child(&name), name, kind })
+                    .collect();
+                json(Response::Folder(FolderListing { path: args.path, entries, truncated: listing.truncated }))
+            }
+            Request::FileCreate(args) => {
+                let project = self.project();
+                project.sources.create_file(&args.path)?;
+                json(Response::Workspace(project.info()))
+            }
+            Request::FolderCreate(args) => {
+                let project = self.project();
+                project.sources.create_folder(&args.path)?;
+                json(Response::Workspace(project.info()))
+            }
+            Request::EntryMove(args) => {
+                let project = self.project();
+                let _settings = self.settings_lock.lock().unwrap_or_else(|e| e.into_inner());
+                let main = named_main_file(&project.sources);
+                project.sources.move_entry(&args.from, &args.to)?;
+                follow_main_file(&project.sources, main.as_deref(), &args.from, &args.to);
+                json(Response::Workspace(project.info()))
+            }
+            Request::EntryTrash(args) => {
+                let project = self.project();
+                project.sources.trash_entry(&args.path, |path| (self.trash)(path))?;
+                json(Response::Workspace(project.info()))
+            }
+            Request::ProjectChoose => {
+                let picker = self
+                    .picker
+                    .as_ref()
+                    .ok_or_else(|| CoreError::new(ErrorCode::Forbidden, "the folder picker is not available"))?;
+                match picker() {
+                    Some(dir) => json(Response::Workspace(self.open_folder(&dir)?)),
+                    None => json(Response::Cancelled),
+                }
+            }
+            Request::ProjectRecent => {
+                json(Response::RecentProjects(self.recent.as_ref().map(|s| s.list()).unwrap_or_default()))
+            }
+            Request::ProjectOpenRecent(args) => {
+                let store = self.recent_store()?;
+                if !store.contains(&args.path) {
+                    return Err(CoreError::path("that folder is not in the recent projects list"));
+                }
+                if !Path::new(&args.path).is_dir() {
+                    return Err(CoreError::new(ErrorCode::NotFound, "the project folder no longer exists"));
+                }
+                json(Response::Workspace(self.open_folder(Path::new(&args.path))?))
+            }
+            Request::ProjectForgetRecent(args) => {
+                let store = self.recent_store()?;
+                let _guard = self.recent_lock.lock().unwrap_or_else(|e| e.into_inner());
+                store.forget(&args.path)?;
+                json(Response::RecentProjects(store.list()))
+            }
+            Request::ProjectUpdateSettings(update) => {
+                let project = self.project();
+                let _settings = self.settings_lock.lock().unwrap_or_else(|e| e.into_inner());
+                settings::update(&project.sources, &update)?;
+                json(Response::Workspace(project.info()))
+            }
             Request::ToolchainDetect => {
                 let toolchain = self.project().config.toolchain.clone();
-                Ok(Reply::Json(Response::Toolchain(detect_toolchain(&toolchain))))
+                json(Response::Toolchain(detect_toolchain(&toolchain)))
             }
             Request::DiagnosticsReport(report) => {
                 let sink = self
@@ -111,13 +268,59 @@ impl Core {
                     .as_ref()
                     .ok_or_else(|| CoreError::new(ErrorCode::Forbidden, "diagnostics are disabled"))?;
                 sink(&report);
-                Ok(Reply::Json(Response::Ack))
+                json(Response::Ack)
             }
             Request::QaReply(reply) => {
                 let sink = self.qa.as_ref().ok_or_else(|| CoreError::new(ErrorCode::Forbidden, "QA mode is off"))?;
                 sink(*reply);
-                Ok(Reply::Json(Response::Ack))
+                json(Response::Ack)
             }
         }
     }
+
+    fn recent_store(&self) -> Result<&RecentStore, CoreError> {
+        self.recent.as_ref().ok_or_else(|| CoreError::new(ErrorCode::Forbidden, "recent projects are not available"))
+    }
+}
+
+/// The main file, at its real location, if `pendulum.json` names it (rather than it being the
+/// default `main.tex` or the only top-level `.tex` file).
+fn named_main_file(sources: &Scope) -> Option<String> {
+    let main = settings::load(sources, None).main_file?;
+    let named = read_text(sources, SETTINGS_FILE, 64 * 1024)
+        .ok()
+        .and_then(|text| serde_json::from_str::<serde_json::Value>(&text).ok())?
+        .get("mainFile")?
+        .as_str()
+        .and_then(|named| sources.physical_path(named))?;
+    (named == main).then_some(main)
+}
+
+/// When the main file named in `pendulum.json` moves (itself or a folder above it), point the
+/// setting at its new path. `main` is where it really was before the move (see
+/// [`named_main_file`]), so a setting that named it through a linked folder follows it too. Best
+/// effort: if the file can't be updated, the next reply reports the stale setting as an issue.
+fn follow_main_file(sources: &Scope, main: Option<&str>, from: &str, to: &str) {
+    let Some(main) = main else { return };
+    let moved = if main == from {
+        to.to_string()
+    } else if let Some(rest) = main.strip_prefix(from).and_then(|r| r.strip_prefix('/')) {
+        format!("{to}/{rest}")
+    } else {
+        return;
+    };
+    let _ = settings::update(sources, &SettingsUpdate { main_file: Some(moved), ..Default::default() });
+}
+
+/// The operating system's Trash. On macOS this asks NSFileManager directly rather than Finder,
+/// which would need permission to automate Finder.
+fn os_trash(path: &Path) -> io::Result<()> {
+    #[allow(unused_mut)]
+    let mut context = trash::TrashContext::default();
+    #[cfg(target_os = "macos")]
+    {
+        use trash::macos::{DeleteMethod, TrashContextExtMacos};
+        context.set_delete_method(DeleteMethod::NsFileManager);
+    }
+    context.delete(path).map_err(|e| io::Error::other(e.to_string()))
 }

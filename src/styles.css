@@ -14,6 +14,10 @@
   --ok: #1f7a4d;
   --warn: #9a5b00;
   --pdf-bg: #c9ced8;
+  --danger: #b3261e;
+  --selected: rgba(47, 95, 208, 0.12);
+  --overlay: rgba(20, 24, 32, 0.35);
+  --shadow: 0 8px 28px rgba(0, 0, 0, 0.18);
 }
 
 @media (prefers-color-scheme: dark) {
@@ -30,6 +34,10 @@
     --ok: #6fd3a0;
     --warn: #f2b84b;
     --pdf-bg: #0e1015;
+    --danger: #ff8a80;
+    --selected: rgba(127, 163, 255, 0.16);
+    --overlay: rgba(0, 0, 0, 0.5);
+    --shadow: 0 8px 28px rgba(0, 0, 0, 0.5);
   }
 }
 
@@ -97,6 +105,12 @@ body {
 .workspace {
   flex: 1;
   min-height: 0;
+}
+
+/* Another project is opening: these panes take no input until it has. */
+.workspace[inert] {
+  opacity: 0.6;
+  cursor: progress;
 }
 
 .panes {
@@ -258,4 +272,341 @@ kbd {
 .divider:focus-visible {
   background: var(--accent);
   outline: none;
+}
+
+/* Header actions: Open Folder…, Recent and the toolchain badge. */
+
+.app-header-actions {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+
+.project-menu {
+  position: relative;
+  display: flex;
+  gap: 4px;
+}
+
+button {
+  font: inherit;
+  font-size: 12px;
+  color: var(--text);
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  padding: 3px 10px;
+  cursor: pointer;
+}
+
+button:hover:not(:disabled) {
+  border-color: var(--accent);
+}
+
+button:disabled {
+  opacity: 0.55;
+  cursor: default;
+}
+
+button.primary {
+  color: #fff;
+  background: var(--accent);
+  border-color: var(--accent);
+}
+
+button.danger {
+  color: #fff;
+  background: var(--danger);
+  border-color: var(--danger);
+}
+
+.link-button {
+  border: none;
+  background: none;
+  padding: 0 4px;
+  color: var(--accent);
+}
+
+.icon-button {
+  min-width: 26px;
+  height: 24px;
+  padding: 0 6px;
+}
+
+/* Menus: the tree's context menu and the recent projects list. */
+
+.menu {
+  position: fixed;
+  z-index: 20;
+  min-width: 180px;
+  margin: 0;
+  padding: 4px;
+  list-style: none;
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  box-shadow: var(--shadow);
+}
+
+.menu button {
+  display: block;
+  width: 100%;
+  text-align: left;
+  border: none;
+  border-radius: 4px;
+  padding: 5px 10px;
+}
+
+.menu button:hover:not(:disabled),
+.menu button:focus-visible {
+  background: var(--selected);
+  outline: none;
+}
+
+.menu .menu-danger {
+  color: var(--danger);
+}
+
+.recent-menu {
+  position: absolute;
+  top: calc(100% + 4px);
+  right: 0;
+  width: min(420px, 80vw);
+  max-height: 60vh;
+  overflow: auto;
+}
+
+.recent-item {
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+  padding: 6px 10px;
+}
+
+.recent-name {
+  font-weight: 500;
+}
+
+.recent-path {
+  font: 11px var(--font-mono);
+  color: var(--text-muted);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.recent-tag,
+.menu-note {
+  color: var(--text-muted);
+  font-weight: 400;
+}
+
+.menu-note {
+  margin: 6px 10px;
+}
+
+.recent-missing .link-button {
+  align-self: flex-start;
+  padding: 2px 0;
+}
+
+/* The file tree. */
+
+.tree-toolbar {
+  margin-left: auto;
+  display: flex;
+  gap: 2px;
+}
+
+.tree {
+  flex: 1;
+  min-height: 0;
+  overflow: auto;
+  margin: 0;
+  padding: 4px 0;
+  list-style: none;
+  font-size: 13px;
+}
+
+.tree-item {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  padding: 2px 8px;
+  white-space: nowrap;
+  cursor: default;
+  user-select: none;
+}
+
+.tree-item:hover {
+  background: var(--active-line);
+}
+
+.tree-item[aria-selected="true"] {
+  background: var(--selected);
+}
+
+.tree-active .tree-name {
+  font-weight: 600;
+}
+
+.tree-icon {
+  width: 12px;
+  flex: none;
+  color: var(--text-muted);
+  text-align: center;
+}
+
+.tree-name {
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.tree-unavailable .tree-name {
+  color: var(--text-muted);
+  font-style: italic;
+}
+
+.tree-badge {
+  font-size: 10px;
+  padding: 0 5px;
+  border: 1px solid var(--accent);
+  border-radius: 999px;
+  color: var(--accent);
+}
+
+.tree-note {
+  padding: 2px 8px;
+  font-size: 12px;
+  color: var(--text-muted);
+}
+
+.tree-note-error {
+  color: var(--warn);
+}
+
+.pane-footer {
+  margin: 0;
+  padding: 4px 10px;
+  font-size: 11px;
+  color: var(--text-muted);
+  border-top: 1px solid var(--border);
+  white-space: nowrap;
+  overflow: hidden;
+}
+
+/* Problems in pendulum.json, and the status bar. */
+
+.settings-issues {
+  padding: 4px 14px;
+  font-size: 12px;
+  color: var(--warn);
+  border-bottom: 1px solid var(--border);
+  background: var(--surface-2);
+}
+
+.settings-issues ul {
+  margin: 0;
+  padding-left: 16px;
+}
+
+.status-bar {
+  min-height: 0;
+}
+
+.notice {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  margin: 0;
+  padding: 5px 14px;
+  font-size: 12px;
+  border-top: 1px solid var(--border);
+  background: var(--surface-2);
+}
+
+.notice-error {
+  color: var(--warn);
+}
+
+/* Dialogs. */
+
+.overlay {
+  position: fixed;
+  inset: 0;
+  z-index: 30;
+  display: grid;
+  place-items: center;
+  background: var(--overlay);
+}
+
+.dialog {
+  width: min(460px, calc(100vw - 32px));
+  padding: 18px 20px;
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  box-shadow: var(--shadow);
+}
+
+.dialog-title {
+  margin: 0 0 12px;
+  font-size: 15px;
+  font-weight: 600;
+  overflow-wrap: anywhere;
+}
+
+.dialog-body p {
+  margin: 0 0 10px;
+  overflow-wrap: anywhere;
+}
+
+.field {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.field-label {
+  font-size: 12px;
+  color: var(--text-muted);
+}
+
+.field input {
+  font: 13px var(--font-mono);
+  padding: 6px 8px;
+  color: var(--text);
+  background: var(--surface-2);
+  border: 1px solid var(--border);
+  border-radius: 6px;
+}
+
+.field input[aria-invalid="true"] {
+  border-color: var(--danger);
+}
+
+.dialog-hint {
+  margin: 6px 0 0;
+  font-size: 12px;
+  color: var(--text-muted);
+}
+
+.dialog-error,
+.dialog-warning {
+  margin: 8px 0 0;
+  font-size: 12px;
+  color: var(--danger);
+  overflow-wrap: anywhere;
+}
+
+.dialog-actions {
+  display: flex;
+  justify-content: flex-end;
+  gap: 8px;
+  margin-top: 16px;
+}
+
+.dialog-actions button {
+  padding: 5px 14px;
 }

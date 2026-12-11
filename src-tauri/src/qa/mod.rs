@@ -152,18 +152,15 @@ pub fn project_config(dir: &Path, main_file: Option<&str>) -> Result<CoreConfig,
     } else {
         (dir.to_path_buf(), dir.to_path_buf())
     };
-    let main_file = main_file.unwrap_or("main.tex").to_string();
-    let Some(stem) = main_file.strip_suffix(".tex") else {
+    if main_file.is_some_and(|main| !main.ends_with(".tex")) {
         return Err(QaError::new("invalidRequest", "the main file must be a .tex file"));
-    };
-    let pdf_file = format!("{}.pdf", stem.rsplit('/').next().unwrap_or(stem));
+    }
     let name = dir.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_else(|| "Project".into());
     Ok(CoreConfig {
         name,
         project_root,
         output_root,
-        main_file,
-        pdf_file,
+        main_file: main_file.map(str::to_string),
         toolchain: ToolchainSearch::from_environment(),
     })
 }
@@ -326,7 +323,8 @@ enum QaCommand {
 struct OpenArgs {
     /// Absolute path of the project folder.
     dir: String,
-    /// The main source file, relative to the project folder; `main.tex` if omitted.
+    /// The main source file, relative to the project folder. If omitted, the project's settings
+    /// decide (`pendulum.json`, else `main.tex` or the only top-level `.tex` file).
     main: Option<String>,
 }
 
@@ -656,13 +654,13 @@ mod tests {
         let config = project_config(sample.path(), None).unwrap();
         assert_eq!(config.project_root, sample.path().join("project"));
         assert_eq!(config.output_root, sample.path().join("output"));
-        assert_eq!((config.main_file.as_str(), config.pdf_file.as_str()), ("main.tex", "main.pdf"));
+        assert_eq!(config.main_file, None, "the project's settings decide");
 
         let plain = tempfile::tempdir().unwrap();
         let config = project_config(plain.path(), Some("thesis/thesis.tex")).unwrap();
         assert_eq!(config.project_root, plain.path());
         assert_eq!(config.output_root, plain.path());
-        assert_eq!(config.pdf_file, "thesis.pdf");
+        assert_eq!(config.main_file.as_deref(), Some("thesis/thesis.tex"));
 
         assert_eq!(project_config(Path::new("relative"), None).unwrap_err().code, "notFound");
         assert_eq!(project_config(plain.path(), Some("main.md")).unwrap_err().code, "invalidRequest");

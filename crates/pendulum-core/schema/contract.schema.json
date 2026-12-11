@@ -1,5 +1,26 @@
 {
   "$defs": {
+    "Bibliography": {
+      "oneOf": [
+        {
+          "enum": [
+            "bibtex",
+            "biber"
+          ],
+          "type": "string"
+        },
+        {
+          "const": "auto",
+          "description": "Whatever the document needs: latexmk runs BibTeX or Biber when the build asks for it.",
+          "type": "string"
+        },
+        {
+          "const": "none",
+          "description": "Never run a bibliography tool.",
+          "type": "string"
+        }
+      ]
+    },
     "CoreError": {
       "additionalProperties": false,
       "properties": {
@@ -39,6 +60,31 @@
       ],
       "type": "object"
     },
+    "Engine": {
+      "enum": [
+        "pdflatex",
+        "xelatex",
+        "lualatex"
+      ],
+      "type": "string"
+    },
+    "EntryKind": {
+      "description": "What a listing shows for one entry. A symlink to a file inside the project shows as a file.",
+      "oneOf": [
+        {
+          "enum": [
+            "file",
+            "folder"
+          ],
+          "type": "string"
+        },
+        {
+          "const": "unavailable",
+          "description": "Present but out of reach: a symlink to a folder, one that leads outside the project, into a\nGit folder or nowhere, or a name that can't be written as a project path (e.g. one\ncontaining `:`).",
+          "type": "string"
+        }
+      ]
+    },
     "ErrorCode": {
       "description": "Machine-readable reason a command failed. The UI branches on this, never on `message`.",
       "oneOf": [
@@ -65,6 +111,21 @@
         {
           "const": "fileTooLarge",
           "description": "The file is over the size limit for its kind.",
+          "type": "string"
+        },
+        {
+          "const": "alreadyExists",
+          "description": "A file or folder already exists at the path a create or move would use.",
+          "type": "string"
+        },
+        {
+          "const": "permissionDenied",
+          "description": "The operating system refused the operation, e.g. on a read-only folder.",
+          "type": "string"
+        },
+        {
+          "const": "invalidName",
+          "description": "A new file or folder name can't be used on every platform (see [`crate::names`]).",
           "type": "string"
         },
         {
@@ -109,6 +170,123 @@
       },
       "required": [
         "path"
+      ],
+      "type": "object"
+    },
+    "FolderEntry": {
+      "properties": {
+        "kind": {
+          "$ref": "#/$defs/EntryKind"
+        },
+        "name": {
+          "type": "string"
+        },
+        "path": {
+          "description": "Project-relative path.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "name",
+        "path",
+        "kind"
+      ],
+      "type": "object"
+    },
+    "FolderListing": {
+      "properties": {
+        "entries": {
+          "description": "Sorted by name.",
+          "items": {
+            "$ref": "#/$defs/FolderEntry"
+          },
+          "type": "array"
+        },
+        "path": {
+          "description": "The folder listed, project-relative (`\"\"` for the project folder).",
+          "type": "string"
+        },
+        "truncated": {
+          "description": "The folder holds more entries than one listing returns.",
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "path",
+        "entries",
+        "truncated"
+      ],
+      "type": "object"
+    },
+    "MoveArgs": {
+      "additionalProperties": false,
+      "properties": {
+        "from": {
+          "description": "The entry to move, project-relative.",
+          "type": "string"
+        },
+        "to": {
+          "description": "Its new project-relative path: another name, another folder, or both.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "from",
+        "to"
+      ],
+      "type": "object"
+    },
+    "ProjectArgs": {
+      "additionalProperties": false,
+      "properties": {
+        "path": {
+          "description": "A project folder's absolute path, exactly as `project.recent` lists it.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "path"
+      ],
+      "type": "object"
+    },
+    "ProjectSettings": {
+      "description": "The settings in effect: `pendulum.json` with defaults filled in.",
+      "properties": {
+        "bibliography": {
+          "$ref": "#/$defs/Bibliography"
+        },
+        "engine": {
+          "$ref": "#/$defs/Engine"
+        },
+        "hasFile": {
+          "description": "Whether `pendulum.json` exists.",
+          "type": "boolean"
+        },
+        "issues": {
+          "description": "Problems found while reading, each with what was used instead.",
+          "items": {
+            "$ref": "#/$defs/SettingsIssue"
+          },
+          "type": "array"
+        },
+        "mainFile": {
+          "description": "The document to compile, relative to the project folder. `null` when there is none to use.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "writable": {
+          "description": "Whether updates may write `pendulum.json`: false while it can't be read in full.",
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "engine",
+        "bibliography",
+        "hasFile",
+        "writable",
+        "issues"
       ],
       "type": "object"
     },
@@ -496,6 +674,28 @@
       ],
       "type": "object"
     },
+    "RecentProject": {
+      "description": "A recent project as the UI sees it.",
+      "properties": {
+        "available": {
+          "description": "Whether the folder still exists.",
+          "type": "boolean"
+        },
+        "name": {
+          "type": "string"
+        },
+        "path": {
+          "description": "The folder's absolute path on this machine, as recorded when it was opened.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "path",
+        "name",
+        "available"
+      ],
+      "type": "object"
+    },
     "Request": {
       "description": "A command from the UI. Serialized as `{ \"command\": \"<name>\", \"args\": { ... } }`.",
       "oneOf": [
@@ -558,6 +758,178 @@
             },
             "command": {
               "const": "file.writeText",
+              "type": "string"
+            }
+          },
+          "required": [
+            "command",
+            "args"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "List one folder of the project (`\"\"` for the project folder itself).",
+          "properties": {
+            "args": {
+              "$ref": "#/$defs/FileArgs"
+            },
+            "command": {
+              "const": "folder.list",
+              "type": "string"
+            }
+          },
+          "required": [
+            "command",
+            "args"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "Create an empty file. Never replaces an existing entry.",
+          "properties": {
+            "args": {
+              "$ref": "#/$defs/FileArgs"
+            },
+            "command": {
+              "const": "file.create",
+              "type": "string"
+            }
+          },
+          "required": [
+            "command",
+            "args"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "Create an empty folder. Never replaces an existing entry.",
+          "properties": {
+            "args": {
+              "$ref": "#/$defs/FileArgs"
+            },
+            "command": {
+              "const": "folder.create",
+              "type": "string"
+            }
+          },
+          "required": [
+            "command",
+            "args"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "Rename or move a file or folder inside the project. Never replaces an existing entry.",
+          "properties": {
+            "args": {
+              "$ref": "#/$defs/MoveArgs"
+            },
+            "command": {
+              "const": "entry.move",
+              "type": "string"
+            }
+          },
+          "required": [
+            "command",
+            "args"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "Move a file or folder to the operating system's Trash, from where it can be restored.",
+          "properties": {
+            "args": {
+              "$ref": "#/$defs/FileArgs"
+            },
+            "command": {
+              "const": "entry.trash",
+              "type": "string"
+            }
+          },
+          "required": [
+            "command",
+            "args"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "Ask the user for a project folder with the native folder picker, then open it.",
+          "properties": {
+            "command": {
+              "const": "project.choose",
+              "type": "string"
+            }
+          },
+          "required": [
+            "command"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "List recently opened projects, most recent first.",
+          "properties": {
+            "command": {
+              "const": "project.recent",
+              "type": "string"
+            }
+          },
+          "required": [
+            "command"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "Open a recent project. The path must be one `project.recent` lists.",
+          "properties": {
+            "args": {
+              "$ref": "#/$defs/ProjectArgs"
+            },
+            "command": {
+              "const": "project.openRecent",
+              "type": "string"
+            }
+          },
+          "required": [
+            "command",
+            "args"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "Remove a project from the recent list. Its folder is left alone.",
+          "properties": {
+            "args": {
+              "$ref": "#/$defs/ProjectArgs"
+            },
+            "command": {
+              "const": "project.forgetRecent",
+              "type": "string"
+            }
+          },
+          "required": [
+            "command",
+            "args"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "Change the shared settings in `pendulum.json`.",
+          "properties": {
+            "args": {
+              "$ref": "#/$defs/SettingsUpdate"
+            },
+            "command": {
+              "const": "project.updateSettings",
               "type": "string"
             }
           },
@@ -672,6 +1044,54 @@
         },
         {
           "properties": {
+            "data": {
+              "$ref": "#/$defs/FolderListing"
+            },
+            "kind": {
+              "const": "folder",
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind",
+            "data"
+          ],
+          "type": "object"
+        },
+        {
+          "properties": {
+            "data": {
+              "items": {
+                "$ref": "#/$defs/RecentProject"
+              },
+              "type": "array"
+            },
+            "kind": {
+              "const": "recentProjects",
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind",
+            "data"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "The user closed the folder picker without choosing a folder.",
+          "properties": {
+            "kind": {
+              "const": "cancelled",
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind"
+          ],
+          "type": "object"
+        },
+        {
+          "properties": {
             "kind": {
               "const": "ack",
               "type": "string"
@@ -683,6 +1103,60 @@
           "type": "object"
         }
       ]
+    },
+    "SettingsIssue": {
+      "properties": {
+        "field": {
+          "description": "The setting concerned (`mainFile`, `engine`, ...), or `null` for the file as a whole.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "message": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "message"
+      ],
+      "type": "object"
+    },
+    "SettingsUpdate": {
+      "additionalProperties": false,
+      "description": "Changes to the shared settings. Fields left out (`null`) stay as they are.",
+      "properties": {
+        "bibliography": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Bibliography"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "engine": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Engine"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "mainFile": {
+          "default": null,
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "type": "object"
     },
     "TextFile": {
       "additionalProperties": false,
@@ -731,22 +1205,35 @@
     },
     "WorkspaceInfo": {
       "properties": {
-        "mainFile": {
-          "description": "The main source file, relative to the project folder.",
+        "location": {
+          "description": "The project folder's absolute path as it was opened (as the recent list records it), to show\nthe user where the project lives.",
           "type": "string"
+        },
+        "mainFile": {
+          "description": "The main source file, relative to the project folder; `null` when there is none to use.",
+          "type": [
+            "string",
+            "null"
+          ]
         },
         "name": {
           "type": "string"
         },
         "pdfFile": {
-          "description": "The compiled PDF, relative to the build output folder.",
-          "type": "string"
+          "description": "The compiled PDF for the main file, relative to the build output folder.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "settings": {
+          "$ref": "#/$defs/ProjectSettings"
         }
       },
       "required": [
         "name",
-        "mainFile",
-        "pdfFile"
+        "location",
+        "settings"
       ],
       "type": "object"
     }

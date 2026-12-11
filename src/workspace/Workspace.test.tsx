@@ -112,11 +112,21 @@ describe("Workspace", () => {
 
   it("shows an error when the workspace can't be loaded", async () => {
     const platform = fakePlatform({
+      openWorkspace: () => Promise.reject(new PlatformError("notFound", "scope root does not exist")),
+    });
+    renderWorkspace(platform);
+    const alert = await screen.findByRole("alert");
+    expect(alert.textContent).toMatch(/could not be opened: scope root does not exist/);
+  });
+
+  it("still opens the project when its main file can't be read, and says why", async () => {
+    const platform = fakePlatform({
       readText: () => Promise.reject(new PlatformError("pathRejected", "main.tex resolves outside the allowed folder")),
     });
     renderWorkspace(platform);
     const alert = await screen.findByRole("alert");
-    expect(alert.textContent).toMatch(/outside the allowed folder/);
+    expect(alert.textContent).toMatch(/main\.tex could not be opened: main\.tex resolves outside the allowed folder/);
+    expect(await screen.findByRole("tree", { name: /files in sample paper/i })).toBeTruthy();
   });
 
   it("doesn't report diagnostics in a normal session", async () => {

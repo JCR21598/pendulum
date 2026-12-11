@@ -10,6 +10,9 @@ const ERROR_CODES: ReadonlySet<string> = new Set<ErrorCode>([
   "pathRejected",
   "notFound",
   "fileTooLarge",
+  "alreadyExists",
+  "permissionDenied",
+  "invalidName",
   "notText",
   "notPdf",
   "processRejected",
@@ -74,6 +77,38 @@ export function createTauriPlatform(invoke: Invoke, diagnostics: DiagnosticsMode
     },
     async readPdf(path) {
       return expectPdf(await call({ command: "file.readPdf", args: { path } }));
+    },
+    async listFolder(path) {
+      return expectKind(await call({ command: "folder.list", args: { path } }), "folder").data;
+    },
+    async createFile(path) {
+      return expectKind(await call({ command: "file.create", args: { path } }), "workspace").data;
+    },
+    async createFolder(path) {
+      return expectKind(await call({ command: "folder.create", args: { path } }), "workspace").data;
+    },
+    async moveEntry(from, to) {
+      return expectKind(await call({ command: "entry.move", args: { from, to } }), "workspace").data;
+    },
+    async trashEntry(path) {
+      return expectKind(await call({ command: "entry.trash", args: { path } }), "workspace").data;
+    },
+    async chooseProject() {
+      const reply = await call({ command: "project.choose" });
+      if (typeof reply === "object" && reply !== null && (reply as { kind?: unknown }).kind === "cancelled") return null;
+      return expectKind(reply, "workspace").data;
+    },
+    async recentProjects() {
+      return expectKind(await call({ command: "project.recent" }), "recentProjects").data;
+    },
+    async openRecentProject(path) {
+      return expectKind(await call({ command: "project.openRecent", args: { path } }), "workspace").data;
+    },
+    async forgetRecentProject(path) {
+      return expectKind(await call({ command: "project.forgetRecent", args: { path } }), "recentProjects").data;
+    },
+    async updateSettings(update) {
+      return expectKind(await call({ command: "project.updateSettings", args: update }), "workspace").data;
     },
     async detectToolchain() {
       return expectKind(await call({ command: "toolchain.detect" }), "toolchain").data;

@@ -26,8 +26,7 @@ fn fixture() -> Fixture {
         name: "Sample".into(),
         project_root: project.path().to_path_buf(),
         output_root: output.path().to_path_buf(),
-        main_file: "main.tex".into(),
-        pdf_file: "main.pdf".into(),
+        main_file: None,
         toolchain: ToolchainSearch::new(vec![]),
     };
     Fixture { _project: project, _output: output, config }
@@ -43,14 +42,16 @@ fn json_reply(reply: Reply) -> Response {
 #[test]
 fn opens_the_workspace() {
     let f = fixture();
-    let core = Core::new(f.config).unwrap();
+    let core = Core::new(f.config.clone()).unwrap();
     let Response::Workspace(info) = json_reply(core.handle_value(json!({ "command": "workspace.open" })).unwrap())
     else {
         panic!("wrong response kind")
     };
     assert_eq!(info.name, "Sample");
-    assert_eq!(info.main_file, "main.tex");
-    assert_eq!(info.pdf_file, "main.pdf");
+    assert_eq!(info.main_file.as_deref(), Some("main.tex"));
+    assert_eq!(info.pdf_file.as_deref(), Some("main.pdf"));
+    assert_eq!(info.location, f.config.project_root.to_str().unwrap());
+    assert!(info.settings.issues.is_empty());
 }
 
 #[test]

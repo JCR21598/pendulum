@@ -10,6 +10,9 @@
 use crate::error::CoreError;
 use crate::files::MAX_TEXT_BYTES;
 use crate::qa::QaReply;
+use crate::recent::RecentProject;
+use crate::scope::EntryKind;
+use crate::settings::{ProjectSettings, SettingsUpdate};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
@@ -22,6 +25,8 @@ pub const MAX_REQUEST_BYTES: usize = 64 * 1024;
 pub const MAX_CONTENT_REQUEST_BYTES: usize = 2 * MAX_TEXT_BYTES as usize + MAX_REQUEST_BYTES;
 /// Longest accepted project-relative path, in bytes.
 pub const MAX_PATH_BYTES: usize = 1024;
+/// Longest accepted absolute project folder path (recent projects), in bytes.
+pub const MAX_LOCATION_BYTES: usize = 4096;
 /// Limits for diagnostics reports, which only carry timings.
 pub const MAX_DIAGNOSTIC_METRICS: usize = 64;
 pub const MAX_DIAGNOSTIC_NAME_BYTES: usize = 64;
@@ -45,6 +50,36 @@ pub enum Request {
     /// Replace the contents of an existing UTF-8 source file in the project folder.
     #[serde(rename = "file.writeText")]
     FileWriteText(TextFile),
+    /// List one folder of the project (`""` for the project folder itself).
+    #[serde(rename = "folder.list")]
+    FolderList(FileArgs),
+    /// Create an empty file. Never replaces an existing entry.
+    #[serde(rename = "file.create")]
+    FileCreate(FileArgs),
+    /// Create an empty folder. Never replaces an existing entry.
+    #[serde(rename = "folder.create")]
+    FolderCreate(FileArgs),
+    /// Rename or move a file or folder inside the project. Never replaces an existing entry.
+    #[serde(rename = "entry.move")]
+    EntryMove(MoveArgs),
+    /// Move a file or folder to the operating system's Trash, from where it can be restored.
+    #[serde(rename = "entry.trash")]
+    EntryTrash(FileArgs),
+    /// Ask the user for a project folder with the native folder picker, then open it.
+    #[serde(rename = "project.choose")]
+    ProjectChoose,
+    /// List recently opened projects, most recent first.
+    #[serde(rename = "project.recent")]
+    ProjectRecent,
+    /// Open a recent project. The path must be one `project.recent` lists.
+    #[serde(rename = "project.openRecent")]
+    ProjectOpenRecent(ProjectArgs),
+    /// Remove a project from the recent list. Its folder is left alone.
+    #[serde(rename = "project.forgetRecent")]
+    ProjectForgetRecent(ProjectArgs),
+    /// Change the shared settings in `pendulum.json`.
+    #[serde(rename = "project.updateSettings")]
+    ProjectUpdateSettings(SettingsUpdate),
     /// Check whether the LaTeX toolchain (latexmk) is installed.
     #[serde(rename = "toolchain.detect")]
     ToolchainDetect,
@@ -65,6 +100,22 @@ pub struct FileArgs {
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS, JsonSchema)]
 #[serde(deny_unknown_fields)]
+pub struct MoveArgs {
+    /// The entry to move, project-relative.
+    pub from: String,
+    /// Its new project-relative path: another name, another folder, or both.
+    pub to: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct ProjectArgs {
+    /// A project folder's absolute path, exactly as `project.recent` lists it.
+    pub path: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS, JsonSchema)]
+#[serde(deny_unknown_fields)]
 pub struct DiagnosticsReport {
     /// Short event name: starts with a lowercase letter, then ASCII letters, digits, `.`, `-`, `_`.
     pub event: String,
@@ -79,6 +130,10 @@ pub enum Response {
     Workspace(WorkspaceInfo),
     Text(TextFile),
     Toolchain(ToolchainStatus),
+    Folder(FolderListing),
+    RecentProjects(Vec<RecentProject>),
+    /// The user closed the folder picker without choosing a folder.
+    Cancelled,
     Ack,
 }
 
@@ -86,10 +141,33 @@ pub enum Response {
 #[serde(rename_all = "camelCase")]
 pub struct WorkspaceInfo {
     pub name: String,
-    /// The main source file, relative to the project folder.
-    pub main_file: String,
-    /// The compiled PDF, relative to the build output folder.
-    pub pdf_file: String,
+    /// The project folder's absolute path as it was opened (as the recent list records it), to show
+    /// the user where the project lives.
+    pub location: String,
+    /// The main source file, relative to the project folder; `null` when there is none to use.
+    pub main_file: Option<String>,
+    /// The compiled PDF for the main file, relative to the build output folder.
+    pub pdf_file: Option<String>,
+    pub settings: ProjectSettings,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct FolderListing {
+    /// The folder listed, project-relative (`""` for the project folder).
+    pub path: String,
+    /// Sorted by name.
+    pub entries: Vec<FolderEntry>,
+    /// The folder holds more entries than one listing returns.
+    pub truncated: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS, JsonSchema)]
+pub struct FolderEntry {
+    pub name: String,
+    /// Project-relative path.
+    pub path: String,
+    pub kind: EntryKind,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS, JsonSchema)]
@@ -171,7 +249,21 @@ fn check_path(path: &str) -> Result<(), CoreError> {
 impl Request {
     fn validate(&self) -> Result<(), CoreError> {
         match self {
-            Request::FileReadText(args) | Request::FileReadPdf(args) => check_path(&args.path),
+            Request::FileReadText(args)
+            | Request::FileReadPdf(args)
+            | Request::FileCreate(args)
+            | Request::FolderCreate(args)
+            | Request::EntryTrash(args) => check_path(&args.path),
+            Request::FolderList(args) if args.path.is_empty() => Ok(()),
+            Request::FolderList(args) => check_path(&args.path),
+            Request::EntryMove(args) => check_path(&args.from).and_then(|()| check_path(&args.to)),
+            Request::ProjectOpenRecent(args) | Request::ProjectForgetRecent(args) => {
+                if args.path.is_empty() || args.path.len() > MAX_LOCATION_BYTES {
+                    return Err(CoreError::invalid("project path is empty or too long"));
+                }
+                Ok(())
+            }
+            Request::ProjectUpdateSettings(update) => update.main_file.as_deref().map_or(Ok(()), check_path),
             Request::FileWriteText(file) => {
                 check_path(&file.path)?;
                 if file.text.len() as u64 > MAX_TEXT_BYTES {
@@ -195,7 +287,9 @@ impl Request {
                 }
                 Ok(())
             }
-            Request::WorkspaceOpen | Request::ToolchainDetect => Ok(()),
+            Request::WorkspaceOpen | Request::ToolchainDetect | Request::ProjectChoose | Request::ProjectRecent => {
+                Ok(())
+            }
         }
     }
 }

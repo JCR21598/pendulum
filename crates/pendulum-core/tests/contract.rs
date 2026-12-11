@@ -144,3 +144,48 @@ fn parses_from_json_text_too() {
     );
     assert_eq!(pendulum_core::contract::parse_request_str("{not json").unwrap_err().code, ErrorCode::InvalidRequest);
 }
+
+#[test]
+fn accepts_the_project_and_structure_commands() {
+    let ok = |value: serde_json::Value| parse_request(value.clone()).unwrap_or_else(|e| panic!("{value}: {e}"));
+    assert_eq!(
+        ok(json!({ "command": "folder.list", "args": { "path": "" } })),
+        Request::FolderList(FileArgs { path: "".into() })
+    );
+    ok(json!({ "command": "folder.list", "args": { "path": "chapters/deep" } }));
+    ok(json!({ "command": "file.create", "args": { "path": "chapters/new.tex" } }));
+    ok(json!({ "command": "folder.create", "args": { "path": "chapters/new" } }));
+    ok(json!({ "command": "entry.move", "args": { "from": "a.tex", "to": "b/a.tex" } }));
+    ok(json!({ "command": "entry.trash", "args": { "path": "a.tex" } }));
+    ok(json!({ "command": "project.choose" }));
+    ok(json!({ "command": "project.recent" }));
+    ok(json!({ "command": "project.openRecent", "args": { "path": "/Users/me/Paper" } }));
+    ok(json!({ "command": "project.forgetRecent", "args": { "path": "/Users/me/Paper" } }));
+    ok(
+        json!({ "command": "project.updateSettings", "args": { "mainFile": "thesis.tex", "engine": "xelatex", "bibliography": null } }),
+    );
+    ok(json!({ "command": "project.updateSettings", "args": {} }));
+}
+
+#[test]
+fn rejects_malformed_project_and_structure_commands() {
+    for value in [
+        json!({ "command": "file.create", "args": { "path": "" } }),
+        json!({ "command": "entry.trash", "args": { "path": "" } }),
+        json!({ "command": "entry.move", "args": { "from": "a.tex" } }),
+        json!({ "command": "entry.move", "args": { "from": "a.tex", "to": "" } }),
+        json!({ "command": "entry.move", "args": { "from": "a.tex", "to": "b.tex", "overwrite": true } }),
+        json!({ "command": "project.choose", "args": { "path": "/etc" } }),
+        json!({ "command": "project.openRecent", "args": { "path": "" } }),
+        json!({ "command": "project.updateSettings", "args": { "engine": "tectonic" } }),
+        json!({ "command": "project.updateSettings", "args": { "mainFile": "" } }),
+        json!({ "command": "project.updateSettings", "args": { "shell": "rm -rf" } }),
+    ] {
+        assert_eq!(code_of(value.clone()), ErrorCode::InvalidRequest, "{value}");
+    }
+    let long = "a".repeat(pendulum_core::contract::MAX_LOCATION_BYTES + 1);
+    assert_eq!(
+        code_of(json!({ "command": "project.openRecent", "args": { "path": long } })),
+        ErrorCode::InvalidRequest
+    );
+}

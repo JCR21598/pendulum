@@ -27,6 +27,9 @@ pendulum-core = { path = "../crates/pendulum-core" }
 tauri = { version = "2.13", features = [] }
 serde.workspace = true
 serde_json.workspace = true
+# The native folder picker, called from Rust only: the webview gets no dialog permission. GTK 3 on
+# Linux, which Tauri already uses, rather than the default XDG portal.
+rfd = { version = "0.18", default-features = false, features = ["gtk3"] }
 
 [target.'cfg(target_os = "macos")'.dependencies]
 objc2 = { version = "0.6", optional = true }

@@ -1,6 +1,7 @@
 import { type RefObject, useCallback, useEffect, useRef, useState } from "react";
 import { Group, Panel, Separator, useDefaultLayout } from "react-resizable-panels";
 import {
+  type EntryKind,
   type Platform,
   PlatformError,
   type TextFile,
@@ -9,10 +10,15 @@ import {
   type WorkspaceInfo,
 } from "../platform";
 import type { QaTarget } from "../qa/bridge";
+import { ConfirmDialog, PathDialog } from "./dialogs";
 import { Documents } from "./documents";
-import { createEditorState, EditorPane, type EditorHandle, isMac } from "./EditorPane";
+import { createEditorState, EditorPane, type EditorHandle, isMac, modLabel, relabelEditorState } from "./EditorPane";
 import { PdfPane, type PdfHandle, type PdfTimings } from "./PdfPane";
+import { ProjectMenu } from "./ProjectMenu";
 import { workspaceQaTarget } from "./qaTarget";
+import { FileTree, type TreeCommand, type TreeHandle } from "./tree/FileTree";
+import { isWithin, joinPath, nameOf, parentOf, rebase } from "./tree/paths";
+import { useProjectTree } from "./tree/useProjectTree";
 
 export interface LoadTimings {
   workspaceMs: number;
@@ -25,7 +31,10 @@ export type PdfSource = { status: "loaded"; data: Uint8Array } | { status: "miss
 
 export interface Loaded {
   info: WorkspaceInfo;
-  source: TextFile;
+  /** The main file as first opened, or `null` when there is none or it couldn't be read. */
+  source: TextFile | null;
+  /** Why the main file couldn't be opened, if it couldn't. */
+  sourceError: string | null;
   pdf: PdfSource;
   timings: LoadTimings;
   documents: Documents;
@@ -36,31 +45,57 @@ type LoadState = { status: "loading" } | { status: "error"; message: string } | 
 /** How far the PDF preview got: `ready` once its first page is on screen. */
 export type PdfProgress = { status: "loading" | "ready" } | { status: "missing" | "error"; message: string };
 
+/** A message for the status bar: what an operation did, or why it failed. */
+type Notice = { tone: "info" | "error"; text: string };
+
+/** The dialog on screen, if any. */
+type Dialog =
+  | { kind: "create"; type: "file" | "folder"; folder: string }
+  | { kind: "move"; path: string; entry: EntryKind }
+  | { kind: "trash"; path: string; entry: EntryKind; unsaved: string[] }
+  | { kind: "discard"; unsaved: string[]; run: () => void };
+
 async function timed<T>(work: Promise<T>): Promise<[T, number]> {
   const started = performance.now();
   const value = await work;
   return [value, performance.now() - started];
 }
 
-async function readPdf(platform: Platform, path: string): Promise<PdfSource> {
+function message(error: unknown) {
+  return error instanceof Error ? error.message : String(error);
+}
+
+async function readPdf(platform: Platform, path: string | null): Promise<PdfSource> {
+  if (path === null) return { status: "missing", message: "The project has no main file yet." };
   try {
     return { status: "loaded", data: await platform.readPdf(path) };
   } catch (error) {
     // The source still opens without a PDF; the preview says why there is none.
-    const message = error instanceof Error ? error.message : String(error);
-    return { status: error instanceof PlatformError && error.code === "notFound" ? "missing" : "error", message };
+    return { status: error instanceof PlatformError && error.code === "notFound" ? "missing" : "error", message: message(error) };
+  }
+}
+
+/** The main file, or why it couldn't be read: the tree still opens either way. */
+async function readSource(platform: Platform, path: string | null): Promise<TextFile | string | null> {
+  if (path === null) return null;
+  try {
+    return await platform.readText(path);
+  } catch (error) {
+    return `${path} could not be opened: ${message(error)}`;
   }
 }
 
 async function loadWorkspace(platform: Platform): Promise<Loaded> {
   const [info, workspaceMs] = await timed(platform.openWorkspace());
-  const [[source, sourceMs], [pdf, pdfMs]] = await Promise.all([
-    timed(platform.readText(info.mainFile)),
+  const [[read, sourceMs], [pdf, pdfMs]] = await Promise.all([
+    timed(readSource(platform, info.mainFile)),
     timed(readPdf(platform, info.pdfFile)),
   ]);
+  const source = typeof read === "string" ? null : read;
+  const sourceError = typeof read === "string" ? read : null;
   const documents = new Documents();
-  documents.open(source.path, createEditorState(source.path, source.text));
-  return { info, source, pdf, timings: { workspaceMs, sourceMs, pdfMs }, documents };
+  if (source) documents.open(source.path, createEditorState(source.path, source.text));
+  return { info, source, sourceError, pdf, timings: { workspaceMs, sourceMs, pdfMs }, documents };
 }
 
 function useLayoutStorage(): Storage | undefined {
@@ -72,15 +107,22 @@ function useLayoutStorage(): Storage | undefined {
 }
 
 /**
- * Pane focus shortcuts: Mod+1 editor, Mod+2 preview, F6 cycles between them.
+ * Pane focus shortcuts: Mod+0 files, Mod+1 editor, Mod+2 preview, F6 cycles editor and preview.
  * Captured at the window so they work wherever focus is, including inside CodeMirror.
  */
-function usePaneShortcuts(editor: RefObject<EditorHandle | null>, pdf: RefObject<PdfHandle | null>) {
+function usePaneShortcuts(
+  tree: RefObject<TreeHandle | null>,
+  editor: RefObject<EditorHandle | null>,
+  pdf: RefObject<PdfHandle | null>,
+) {
   useEffect(() => {
     const onKeyDown = (event: KeyboardEvent) => {
       const mod = isMac ? event.metaKey : event.ctrlKey;
       const plainMod = mod && !event.shiftKey && !event.altKey;
-      if (plainMod && event.key === "1") {
+      if (plainMod && event.key === "0") {
+        event.preventDefault();
+        tree.current?.focus();
+      } else if (plainMod && event.key === "1") {
         event.preventDefault();
         editor.current?.focus();
       } else if (plainMod && event.key === "2") {
@@ -93,7 +135,7 @@ function usePaneShortcuts(editor: RefObject<EditorHandle | null>, pdf: RefObject
     };
     window.addEventListener("keydown", onKeyDown, true);
     return () => window.removeEventListener("keydown", onKeyDown, true);
-  }, [editor, pdf]);
+  }, [tree, editor, pdf]);
 }
 
 /** In QA builds, hand the QA bridge a way to drive this workspace (see `src/qa/`). */
@@ -120,28 +162,79 @@ function ToolchainBadge({ status }: { status: ToolchainStatus | "error" | null }
   return <span className="badge badge-ok">latexmk {version ?? "(version unknown)"}</span>;
 }
 
-function PdfUnavailable({ name, pdf }: { name: string; pdf: Exclude<PdfSource, { status: "loaded" }> }) {
+function PdfUnavailable({ name, pdf }: { name: string | null; pdf: Exclude<PdfSource, { status: "loaded" }> }) {
+  const text =
+    name === null
+      ? "Choose a main file (right-click a .tex file in Files) to preview its PDF."
+      : pdf.status === "missing"
+        ? "No PDF yet. It appears here once the project is compiled."
+        : `The PDF could not be loaded: ${pdf.message}`;
   return (
     <section className="pane" aria-labelledby="preview-title">
       <header className="pane-header">
         <h2 id="preview-title" className="pane-title">
-          {name}
+          {name ?? "Preview"}
         </h2>
       </header>
       <p className="pane-message" role={pdf.status === "error" ? "alert" : "status"}>
-        {pdf.status === "missing" ? "No PDF yet. It appears here once the project is compiled." : `The PDF could not be loaded: ${pdf.message}`}
+        {text}
       </p>
     </section>
   );
 }
+
+function NoFileOpen() {
+  return (
+    <section className="pane" aria-labelledby="editor-title">
+      <header className="pane-header">
+        <h2 id="editor-title" className="pane-title">
+          Editor
+        </h2>
+      </header>
+      <p className="pane-message">
+        Choose a file in Files to edit it (<kbd>{modLabel}</kbd> <kbd>0</kbd> moves there).
+      </p>
+    </section>
+  );
+}
+
+function SettingsIssues({ info }: { info: WorkspaceInfo }) {
+  if (info.settings.issues.length === 0) return null;
+  return (
+    <section className="settings-issues" aria-label="Project settings problems">
+      <ul>
+        {info.settings.issues.map((issue) => (
+          <li key={`${issue.field ?? ""}:${issue.message}`}>{issue.message}</li>
+        ))}
+      </ul>
+    </section>
+  );
+}
+
+/** "chapter 1" for top-level paths, "chapters/chapter 1" otherwise: where something is going. */
+const folderLabel = (folder: string) => (folder === "" ? "the project folder" : folder);
 
 export function Workspace() {
   const platform = usePlatform();
   const [state, setState] = useState<LoadState>({ status: "loading" });
   const [generation, setGeneration] = useState(0);
   const [activePath, setActivePath] = useState<string | null>(null);
+  const [selected, setSelected] = useState<string | null>(null);
   const [, setEdits] = useState(0);
   const [toolchain, setToolchain] = useState<ToolchainStatus | "error" | null>(null);
+  const [dialog, setDialog] = useState<Dialog | null>(null);
+  const [dialogError, setDialogError] = useState<string | null>(null);
+  const [busy, setBusy] = useState(false);
+  const [notice, setNotice] = useState<Notice | null>(null);
+  /** Another project is opening: edits and file operations wait until it is loaded. */
+  const [switching, setSwitching] = useState(false);
+  const treeRef = useRef<TreeHandle>(null);
+  /** Counts finished renames, moves and trashes, so reads that straddle one can be dropped. */
+  const moves = useRef(0);
+  /** Counts project switches, so replies about the previous project can be dropped. */
+  const project = useRef(0);
+  /** Counts file opens, so only the latest one shows its file. */
+  const opening = useRef(0);
   const editorRef = useRef<EditorHandle>(null);
   const pdfRef = useRef<PdfHandle>(null);
   // The latest load, PDF progress and active file, for code outside React's render (QA).
@@ -151,9 +244,10 @@ export function Workspace() {
     activePath: null,
   });
   const storage = useLayoutStorage();
-  const layout = useDefaultLayout({ id: "pendulum.workspace", panelIds: ["editor", "preview"], storage });
+  const layout = useDefaultLayout({ id: "pendulum.workspace.v2", panelIds: ["files", "editor", "preview"], storage });
+  const tree = useProjectTree(platform, generation);
 
-  usePaneShortcuts(editorRef, pdfRef);
+  usePaneShortcuts(treeRef, editorRef, pdfRef);
 
   // WebKit pauses animation frames, and with them pdf.js rendering, while the window is hidden or
   // fully covered. Measurement runs log visibility so a stalled run can be told apart from a hang.
@@ -172,12 +266,16 @@ export function Workspace() {
     let cancelled = false;
     const settle = (next: LoadState) => {
       if (cancelled) return;
+      setSwitching(false);
       live.current.load = next;
       if (next.status === "ready") {
         const { pdf, source } = next.loaded;
         live.current.pdf = pdf.status === "loaded" ? { status: "loading" } : pdf;
-        live.current.activePath = source.path;
-        setActivePath(source.path);
+        live.current.activePath = source?.path ?? null;
+        setActivePath(source?.path ?? null);
+        setSelected(source?.path ?? null);
+        const { sourceError } = next.loaded;
+        setNotice(sourceError ? { tone: "error", text: sourceError } : null);
       } else if (next.status === "error") {
         live.current.pdf = { status: "error", message: next.message };
       }
@@ -186,7 +284,7 @@ export function Workspace() {
     live.current = { load: { status: "loading" }, pdf: { status: "loading" }, activePath: null };
     loadWorkspace(platform).then(
       (loaded) => settle({ status: "ready", loaded }),
-      (error: unknown) => settle({ status: "error", message: error instanceof Error ? error.message : String(error) }),
+      (error: unknown) => settle({ status: "error", message: message(error) }),
     );
     return () => {
       cancelled = true;
@@ -205,12 +303,47 @@ export function Workspace() {
   }, [platform]);
 
   const loaded = state.status === "ready" ? state.loaded : null;
+
+  const activate = useCallback((path: string | null) => {
+    live.current.activePath = path;
+    setActivePath(path);
+  }, []);
+
+  /** Replace the loaded workspace in place (same documents), keeping QA's view in step. */
+  const patchLoaded = useCallback((patch: (loaded: Loaded) => Loaded) => {
+    setState((prev) => {
+      if (prev.status !== "ready") return prev;
+      const next: LoadState = { status: "ready", loaded: patch(prev.loaded) };
+      live.current.load = next;
+      return next;
+    });
+  }, []);
+
+  /** Take in what the core says the workspace is now; reload the PDF if the main file changed. */
+  const applyInfo = useCallback(
+    (info: WorkspaceInfo) => {
+      const current = live.current.load.status === "ready" ? live.current.load.loaded : null;
+      patchLoaded((l) => ({ ...l, info }));
+      if (current && current.info.pdfFile !== info.pdfFile) {
+        const at = project.current;
+        live.current.pdf = { status: "loading" };
+        void readPdf(platform, info.pdfFile).then((pdf) => {
+          if (project.current !== at) return;
+          if (pdf.status !== "loaded") live.current.pdf = pdf;
+          patchLoaded((l) => (l.info.pdfFile === info.pdfFile ? { ...l, pdf } : l));
+        });
+      }
+    },
+    [platform, patchLoaded],
+  );
+
   const onPdfReady = useCallback(
     (pdf: PdfTimings) => {
       live.current.pdf = { status: "ready" };
-      if (platform.diagnostics === "off" || !loaded) return;
+      if (platform.diagnostics === "off" || !loaded?.source) return;
+      const source = loaded.source;
       void import("../diagnostics/run").then(({ runDiagnostics }) =>
-        runDiagnostics(platform, { load: loaded.timings, pdf, source: loaded.source, info: loaded.info, editorRef, pdfRef }),
+        runDiagnostics(platform, { load: loaded.timings, pdf, source, info: loaded.info, editorRef, pdfRef }),
       );
     },
     [platform, loaded],
@@ -227,28 +360,214 @@ export function Workspace() {
         live,
         editor: editorRef,
         pdf: pdfRef,
-        activate: (path) => {
-          live.current.activePath = path;
-          setActivePath(path);
-        },
+        activate,
         changed: onDocChange,
         reload: () => {
+          project.current++;
           live.current = { load: { status: "loading" }, pdf: { status: "loading" }, activePath: null };
           setGeneration((g) => g + 1);
         },
       }),
-    [platform, onDocChange],
+    [platform, onDocChange, activate],
   );
   useQaBridge(platform, qaTarget);
+
+  const documents = loaded?.documents ?? null;
+  /** Open files with unsaved changes, optionally only those at or under `within`. */
+  const unsaved = (within?: string) =>
+    documents ? documents.paths().filter((p) => documents.isDirty(p) && (within === undefined || isWithin(p, within))) : [];
+  const dirty = new Set(unsaved());
+
+  const closeDialog = () => {
+    setDialog(null);
+    setDialogError(null);
+    setBusy(false);
+  };
+
+  const openFile = async (path: string) => {
+    if (!documents) return;
+    const ticket = ++opening.current;
+    if (!documents.has(path)) {
+      const before = { moves: moves.current, project: project.current };
+      // Another file was chosen since (only the latest choice shows), the project changed, or a
+      // rename, move or trash finished while reading, so `path` may name something else now.
+      const stale = () => opening.current !== ticket || project.current !== before.project;
+      try {
+        const file = await platform.readText(path);
+        const current = live.current.load.status === "ready" ? live.current.load.loaded.documents : null;
+        if (stale() || moves.current !== before.moves || current !== documents) return;
+        if (!documents.has(path)) documents.open(path, createEditorState(path, file.text));
+      } catch (error) {
+        if (stale()) return;
+        const why =
+          error instanceof PlatformError && error.code === "notText"
+            ? "it isn't a text file"
+            : error instanceof PlatformError && error.code === "fileTooLarge"
+              ? "it is too large for the editor"
+              : message(error);
+        setNotice({ tone: "error", text: `${nameOf(path)} can't be opened in the editor: ${why}.` });
+        return;
+      }
+    }
+    activate(path);
+  };
+
+  /**
+   * Run a structure change. On success, take in the new workspace info and close the dialog. On
+   * failure, show why in the dialog (so the name can be corrected), or through `failed`. Either way
+   * the tree is read again, so it shows what is on disk.
+   */
+  const change = async (
+    work: () => Promise<WorkspaceInfo>,
+    done: (info: WorkspaceInfo) => void,
+    failed?: (text: string) => void,
+  ) => {
+    setBusy(true);
+    const at = project.current;
+    try {
+      const info = await work();
+      if (project.current !== at) return; // about the previous project
+      applyInfo(info);
+      done(info);
+      closeDialog();
+    } catch (error) {
+      if (project.current !== at) return;
+      if (failed) {
+        closeDialog();
+        failed(message(error));
+      } else {
+        setBusy(false);
+        setDialogError(message(error));
+      }
+    } finally {
+      if (project.current === at) void tree.refresh();
+    }
+  };
+
+  const create = (type: "file" | "folder", folder: string, name: string) => {
+    const path = joinPath(folder, name);
+    void change(
+      () => (type === "file" ? platform.createFile(path) : platform.createFolder(path)),
+      () => {
+        if (folder !== "") tree.expand(folder);
+        tree.reveal(path);
+        setSelected(path);
+        setNotice({ tone: "info", text: `Created ${path}.` });
+        if (type === "file") void openFile(path);
+      },
+    );
+  };
+
+  const move = (from: string, to: string) => {
+    if (to === from) return closeDialog();
+    void change(
+      () => platform.moveEntry(from, to),
+      () => {
+        moves.current++;
+        documents?.rename(from, to, relabelEditorState);
+        // The active file now, not when the move started: a file may have opened meanwhile.
+        const active = live.current.activePath;
+        if (active !== null && isWithin(active, from)) activate(rebase(active, from, to));
+        tree.moved(from, to);
+        tree.reveal(to);
+        setSelected(to);
+        const renamed = parentOf(from) === parentOf(to);
+        setNotice({ tone: "info", text: renamed ? `Renamed ${nameOf(from)} to ${nameOf(to)}.` : `Moved ${from} to ${to}.` });
+      },
+    );
+  };
+
+  const trash = (path: string) => {
+    void change(
+      () => platform.trashEntry(path),
+      () => {
+        moves.current++;
+        documents?.close(path);
+        const active = live.current.activePath;
+        if (active !== null && isWithin(active, path)) activate(null);
+        setSelected(parentOf(path) || null);
+        setNotice({ tone: "info", text: `Moved ${path} to the Trash. You can restore it from there.` });
+      },
+      (text) => setNotice({ tone: "error", text }),
+    );
+  };
+
+  const setMain = (path: string) => {
+    const at = project.current;
+    platform.updateSettings({ mainFile: path, engine: null, bibliography: null }).then(
+      (info) => {
+        if (project.current !== at) return;
+        applyInfo(info);
+        setNotice({ tone: "info", text: `${path} is now the main file.` });
+      },
+      (error: unknown) =>
+        project.current === at &&
+        setNotice({ tone: "error", text: `The main file could not be set: ${message(error)}` }),
+    );
+  };
+
+  const onCommand = (command: TreeCommand, path: string | null, kind?: EntryKind) => {
+    setNotice(null);
+    switch (command) {
+      case "open":
+        if (path) void openFile(path);
+        return;
+      case "newFile":
+      case "newFolder":
+        setDialog({ kind: "create", type: command === "newFile" ? "file" : "folder", folder: path ?? "" });
+        return;
+      case "rename":
+        if (path && kind) setDialog({ kind: "move", path, entry: kind });
+        return;
+      case "trash":
+        if (path && kind) setDialog({ kind: "trash", path, entry: kind, unsaved: unsaved(path) });
+        return;
+      case "setMain":
+        if (path) setMain(path);
+        return;
+      case "refresh":
+        void tree.refresh();
+        return;
+    }
+  };
+
+  /** Ask before a project switch drops unsaved changes. */
+  const confirmSwitch = (run: () => void) => {
+    const changed = unsaved();
+    if (changed.length === 0) run();
+    else setDialog({ kind: "discard", unsaved: changed, run });
+  };
+  const onProjectOpened = useCallback(() => {
+    project.current++;
+    setNotice(null);
+    live.current = { load: { status: "loading" }, pdf: { status: "loading" }, activePath: null };
+    setGeneration((g) => g + 1);
+  }, []);
+  const onProjectError = useCallback((text: string) => setNotice({ tone: "error", text }), []);
 
   const shownPath = loaded && activePath && loaded.documents.has(activePath) ? activePath : null;
   return (
     <div className="app">
       <header className="app-header">
-        <h1 className="app-title">{loaded?.info.name ?? "Pendulum"}</h1>
-        <ToolchainBadge status={toolchain} />
+        <h1 className="app-title" title={loaded?.info.location}>
+          {loaded?.info.name ?? "Pendulum"}
+        </h1>
+        <div className="app-header-actions">
+          <ProjectMenu
+            platform={platform}
+            location={loaded?.info.location ?? null}
+            switching={switching}
+            confirmSwitch={confirmSwitch}
+            onSwitching={setSwitching}
+            onOpened={onProjectOpened}
+            onError={onProjectError}
+          />
+          <ToolchainBadge status={toolchain} />
+        </div>
       </header>
-      <main className="workspace">
+      {loaded && <SettingsIssues info={loaded.info} />}
+      {/* While another project opens, these files are about to close: take no edits or changes. */}
+      <main className="workspace" inert={switching} aria-busy={switching}>
         {state.status === "loading" && (
           <p className="pane-message" role="status">
             Opening the workspace…
@@ -259,25 +578,44 @@ export function Workspace() {
             The workspace could not be opened: {state.message}
           </p>
         )}
-        {loaded && shownPath && (
+        {loaded && (
           <Group
             orientation="horizontal"
             className="panes"
             defaultLayout={layout.defaultLayout}
             onLayoutChanged={layout.onLayoutChanged}
           >
-            <Panel id="editor" minSize="20%" defaultSize="50%">
-              <EditorPane
-                ref={editorRef}
-                documents={loaded.documents}
-                path={shownPath}
-                dirty={loaded.documents.isDirty(shownPath)}
-                onDocChange={onDocChange}
+            <Panel id="files" minSize="12%" defaultSize="20%">
+              <FileTree
+                ref={treeRef}
+                tree={tree}
+                projectName={loaded.info.name}
+                selected={selected}
+                onSelect={setSelected}
+                activePath={shownPath}
+                mainFile={loaded.info.mainFile}
+                dirty={dirty}
+                onCommand={onCommand}
               />
             </Panel>
+            <Separator className="divider" aria-label="Resize files and editor" />
+            <Panel id="editor" minSize="20%" defaultSize="40%">
+              {shownPath ? (
+                <EditorPane
+                  ref={editorRef}
+                  documents={loaded.documents}
+                  path={shownPath}
+                  dirty={loaded.documents.isDirty(shownPath)}
+                  readOnly={switching}
+                  onDocChange={onDocChange}
+                />
+              ) : (
+                <NoFileOpen />
+              )}
+            </Panel>
             <Separator className="divider" aria-label="Resize editor and preview" />
-            <Panel id="preview" minSize="20%" defaultSize="50%">
-              {loaded.pdf.status === "loaded" ? (
+            <Panel id="preview" minSize="20%" defaultSize="40%">
+              {loaded.pdf.status === "loaded" && loaded.info.pdfFile ? (
                 <PdfPane
                   ref={pdfRef}
                   name={loaded.info.pdfFile}
@@ -286,12 +624,86 @@ export function Workspace() {
                   onError={onPdfError}
                 />
               ) : (
-                <PdfUnavailable name={loaded.info.pdfFile} pdf={loaded.pdf} />
+                <PdfUnavailable
+                  name={loaded.info.pdfFile}
+                  pdf={loaded.pdf.status === "loaded" ? { status: "missing", message: "" } : loaded.pdf}
+                />
               )}
             </Panel>
           </Group>
         )}
       </main>
+      <footer className="status-bar">
+        {notice && (
+          <p className={`notice notice-${notice.tone}`} role={notice.tone === "error" ? "alert" : "status"}>
+            <span>{notice.text}</span>
+            <button type="button" className="link-button" aria-label="Dismiss message" onClick={() => setNotice(null)}>
+              ×
+            </button>
+          </p>
+        )}
+      </footer>
+      {dialog?.kind === "create" && (
+        <PathDialog
+          title={dialog.type === "file" ? "New File" : "New Folder"}
+          label={dialog.type === "file" ? "File name" : "Folder name"}
+          hint={`In ${folderLabel(dialog.folder)}.`}
+          initial={dialog.type === "file" ? "untitled.tex" : "untitled folder"}
+          submitLabel="Create"
+          error={dialogError}
+          busy={busy}
+          onSubmit={(name) => create(dialog.type, dialog.folder, name)}
+          onCancel={closeDialog}
+        />
+      )}
+      {dialog?.kind === "move" && (
+        <PathDialog
+          title={`Rename or Move ${nameOf(dialog.path)}`}
+          label="New path in the project"
+          hint="Change the name to rename it, or the folders before it to move it (e.g. chapters/intro.tex)."
+          initial={dialog.path}
+          submitLabel={dialog.entry === "folder" ? "Rename or Move Folder" : "Rename or Move"}
+          error={dialogError}
+          busy={busy}
+          onSubmit={(to) => move(dialog.path, to.replace(/^\/+|\/+$/g, ""))}
+          onCancel={closeDialog}
+        />
+      )}
+      {dialog?.kind === "trash" && (
+        <ConfirmDialog
+          title={`Move ${nameOf(dialog.path)} to the Trash?`}
+          confirmLabel="Move to Trash"
+          busy={busy}
+          onConfirm={() => trash(dialog.path)}
+          onCancel={closeDialog}
+        >
+          <p>
+            {dialog.entry === "folder"
+              ? `The folder ${dialog.path} and everything in it will be moved to the Trash.`
+              : `${dialog.path} will be moved to the Trash.`}{" "}
+            You can restore it from there.
+          </p>
+          {dialog.unsaved.length > 0 && (
+            <p className="dialog-warning">
+              Unsaved changes in {dialog.unsaved.join(", ")} will be lost.
+            </p>
+          )}
+        </ConfirmDialog>
+      )}
+      {dialog?.kind === "discard" && (
+        <ConfirmDialog
+          title="Discard unsaved changes?"
+          confirmLabel="Discard and Open"
+          onConfirm={() => {
+            const { run } = dialog;
+            closeDialog();
+            run();
+          }}
+          onCancel={closeDialog}
+        >
+          <p>Opening another project closes this one. Unsaved changes in {dialog.unsaved.join(", ")} will be lost.</p>
+        </ConfirmDialog>
+      )}
     </div>
   );
 }

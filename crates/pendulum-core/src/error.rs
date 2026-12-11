@@ -18,6 +18,12 @@ pub enum ErrorCode {
     NotFound,
     /// The file is over the size limit for its kind.
     FileTooLarge,
+    /// A file or folder already exists at the path a create or move would use.
+    AlreadyExists,
+    /// The operating system refused the operation, e.g. on a read-only folder.
+    PermissionDenied,
+    /// A new file or folder name can't be used on every platform (see [`crate::names`]).
+    InvalidName,
     /// The file is not valid UTF-8 text.
     NotText,
     /// The file is not a PDF.

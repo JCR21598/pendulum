@@ -1,5 +1,5 @@
-//! Path confinement. A [`Scope`] is a folder the UI may read from (and write existing files in); every path the UI sends is a
-//! plain `/`-separated relative path that must resolve, after following symlinks, inside it.
+//! Path confinement. A [`Scope`] is a folder the UI may read, write and reorganize; every path the UI
+//! sends is a plain `/`-separated relative path that must resolve, after following symlinks, inside it.
 
 use crate::error::{CoreError, ErrorCode};
 use cap_fs_ext::{DirExt, FollowSymlinks, OpenOptionsFollowExt};
@@ -10,6 +10,9 @@ use std::fs::File;
 use std::io::{self, ErrorKind, Write};
 use std::path::{Component, Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
+
+mod entries;
+pub use entries::{EntryKind, Listing, MAX_LIST_ENTRIES};
 
 #[derive(Debug)]
 pub struct Scope {
@@ -44,7 +47,15 @@ impl Scope {
     /// The containment and `.git` checks run again on the canonical path, so symlinks can't lead
     /// outside the root or into a Git folder.
     pub fn resolve(&self, rel: &str) -> Result<PathBuf, CoreError> {
-        let segments = check_relative(rel)?;
+        let resolved = self.root.join(self.canonical_inner(rel, &check_relative(rel)?)?);
+        if !resolved.is_file() {
+            return Err(CoreError::new(ErrorCode::NotFound, format!("{rel} is not a file")));
+        }
+        Ok(resolved)
+    }
+
+    /// The canonical form of `segments`, relative to the root: inside it, and not in a Git folder.
+    fn canonical_inner(&self, rel: &str, segments: &[&str]) -> Result<PathBuf, CoreError> {
         let joined = segments.iter().fold(self.root.clone(), |p, s| p.join(s));
         let resolved = joined.canonicalize().map_err(|e| match e.kind() {
             ErrorKind::NotFound => CoreError::new(ErrorCode::NotFound, format!("{rel} does not exist")),
@@ -56,10 +67,7 @@ impl Scope {
         if inner.components().any(|c| c.as_os_str().eq_ignore_ascii_case(".git")) {
             return Err(CoreError::path(format!("{rel} resolves inside a Git folder")));
         }
-        if !resolved.is_file() {
-            return Err(CoreError::new(ErrorCode::NotFound, format!("{rel} is not a file")));
-        }
-        Ok(resolved)
+        Ok(inner.to_path_buf())
     }
 
     /// Open a project-relative file for reading.
