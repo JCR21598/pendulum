@@ -26,7 +26,31 @@ fn release_builds_do_not_enable_the_qa_feature() {
     }
 }
 
-/// Just enough TOML reading for the `[features]` table's `default` entry.
+#[test]
+fn release_builds_do_not_include_fake_latexmk() {
+    for rel in ["Cargo.toml", "../crates/pendulum-core/Cargo.toml"] {
+        let deps = toml_like::dependencies_section(&read(rel));
+        assert!(
+            !deps.contains("fake-latexmk") && !deps.contains("fake_latexmk"),
+            "{rel} [dependencies] must not include fake-latexmk"
+        );
+    }
+
+    let config: Value = serde_json::from_str(&read("tauri.conf.json")).unwrap();
+    let config_text = config.to_string();
+    assert!(!config_text.contains("fake-latexmk"), "tauri.conf.json must not bundle fake-latexmk");
+    assert!(!config_text.contains("test-projects"), "tauri.conf.json must not bundle test-projects");
+
+    let package: Value = serde_json::from_str(&read("../package.json")).unwrap();
+    for (name, script) in package["scripts"].as_object().unwrap() {
+        let script = script.as_str().unwrap();
+        if script.contains("tauri build") || name.starts_with("build") {
+            assert!(!script.contains("fake-latexmk"), "the {name} script must not build fake-latexmk: {script}");
+        }
+    }
+}
+
+/// Just enough TOML reading for `[features]` and `[dependencies]` checks.
 mod toml_like {
     pub struct Manifest {
         pub default_features: Vec<String>,
@@ -45,5 +69,20 @@ mod toml_like {
             }
         }
         Manifest { default_features }
+    }
+
+    pub fn dependencies_section(text: &str) -> String {
+        let mut in_deps = false;
+        let mut out = String::new();
+        for line in text.lines().map(str::trim) {
+            if line.starts_with('[') {
+                in_deps =
+                    line == "[dependencies]" || (line.starts_with("[target.") && line.ends_with(".dependencies]"));
+            } else if in_deps && !line.starts_with('#') {
+                out.push_str(line);
+                out.push('\n');
+            }
+        }
+        out
     }
 }

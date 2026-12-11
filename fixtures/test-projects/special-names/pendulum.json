@@ -1,0 +1,4 @@
+{
+  "engine": "xelatex",
+  "main": "main.tex"
+}
