@@ -1,0 +1,23 @@
+{
+  "name": "special-names",
+  "category": "working",
+  "description": "Project with spaces and accented filenames (capítulo 1.tex), Unicode text, and XeLaTeX configured in project settings.",
+  "engine": "xelatex",
+  "projectSettingsFile": "pendulum.json",
+  "mains": ["main.tex"],
+  "outcome": "success",
+  "expectPdf": true,
+  "pages": [1, 1],
+  "expectText": [
+    "Unicode y nombres especiales",
+    "Análisis del péndulo",
+    "naïve café",
+    "pingüino"
+  ],
+  "forbidText": ["??", "[?]"],
+  "synctexProbe": {
+    "file": "chapters/capítulo 1.tex",
+    "line": 1
+  },
+  "expectDiagnostics": []
+}
