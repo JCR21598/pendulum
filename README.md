@@ -58,7 +58,8 @@ Run everything from the repository root.
 |---|---|
 | `npm ci` | Install the exact dependency versions from `package-lock.json`. Run this first. |
 | `npm run dev` | Start the app in development mode (Vite dev server with hot reload, debug Rust build). |
-| `npm test` | Run all tests: Vitest for the UI (`npm run test:web`), the QA launcher's safety checks (`npm run test:scripts`), then `cargo test` for the Rust crates (`npm run test:core`). |
+| `npm run check` | **Run before opening a PR.** Runs `npm run lint` and `npm test` in order. Prints one line per passing step and stops at the first failure with its name, output and a non-zero exit code. |
+| `npm test` | Run all tests: Vitest for the UI (`npm run test:web`), script tests (`npm run test:scripts`), then `cargo test` for the Rust crates (`npm run test:core`). |
 | `npm run lint` | ESLint, TypeScript type checking, `cargo fmt --check` and Clippy (warnings are errors). |
 | `npm run build` | Release build and installers for the current OS: `.app` and `.dmg` on macOS, `.deb` and AppImage on Linux, an NSIS installer on Windows. Output goes to `target/release/bundle/`. |
 | `npm run build:app` | macOS only: just the `.app` bundle, which is quicker than `npm run build`. |
