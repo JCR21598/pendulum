@@ -2,6 +2,11 @@
 
 This repo will be public: never commit secrets, personal contact details or local machine paths.
 
+## Before opening a PR
+
+Run `npm run check` from the repository root for lint, type checking, Rust formatting, Clippy and all default tests.
+If a step fails, rerun it with `npm run <step>` for focused output, then run the full check again.
+
 ## Trello workflow
 
 Stories are tracked on the Pendulum Trello board.
