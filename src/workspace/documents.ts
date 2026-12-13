@@ -6,14 +6,20 @@ interface OpenDocument {
   saved: Text;
   /** The editor's state for this file: text, selection and undo history. */
   state: EditorState;
+  /** The last save queued for this file; the next one starts after it settles. */
+  saving: Promise<unknown>;
 }
 
+/** Writes `text` to the file at `path`, rejecting if it couldn't be written. */
+export type WriteText = (path: string, text: string) => Promise<void>;
+
 /**
- * The source files open in the editor. Each keeps its own editor state, so switching files keeps
- * selection and undo history, and the text last read or saved, so unsaved changes can be told.
+ * The source files open in the editor, in the order they were opened (the editor's tabs). Each
+ * keeps its own editor state, so switching files keeps selection and undo history, and the text
+ * last read or saved, so unsaved changes can be told.
  */
 export class Documents {
-  readonly #docs = new Map<string, OpenDocument>();
+  #docs = new Map<string, OpenDocument>();
 
   has(path: string): boolean {
     return this.#docs.has(path);
@@ -26,7 +32,7 @@ export class Documents {
 
   /** Start tracking a file whose state was just created from its text on disk. */
   open(path: string, state: EditorState) {
-    if (!this.#docs.has(path)) this.#docs.set(path, { saved: state.doc, state });
+    if (!this.#docs.has(path)) this.#docs.set(path, { saved: state.doc, state, saving: Promise.resolve() });
   }
 
   state(path: string): EditorState {
@@ -42,9 +48,28 @@ export class Documents {
     return !doc.state.doc.eq(doc.saved);
   }
 
-  /** Record that `text` is now what the file holds on disk. */
-  markSaved(path: string, text: Text) {
-    this.#get(path).saved = text;
+  /**
+   * Save `path` through `write`. Saves of one file run one at a time, in order. Each writes the
+   * text as it is when its turn comes, to wherever the file is then (it may have been renamed),
+   * and only once the write succeeds is that text recorded as saved: edits made meanwhile stay
+   * unsaved, and a failed write leaves the buffer and its unsaved state as they were.
+   *
+   * Resolves `true` once written, `false` if the file was closed before its turn; rejects with the
+   * write's error.
+   */
+  save(path: string, write: WriteText): Promise<boolean> {
+    const doc = this.#get(path);
+    const run = async () => {
+      const at = this.#pathOf(doc);
+      if (at === null) return false;
+      const text = doc.state.doc;
+      await write(at, text.toString());
+      doc.saved = text;
+      return true;
+    };
+    const turn = doc.saving.then(run, run);
+    doc.saving = turn.catch(() => {});
+    return turn;
   }
 
   /** Open paths that are `path` itself or inside it, when `path` is a folder. */
@@ -54,14 +79,24 @@ export class Documents {
 
   /**
    * Follow a rename or move: every open file at or under `from` moves to the same place under
-   * `to`, keeping its text, unsaved changes and undo history. `relabel` updates each editor state
-   * for its new path. Returns the `[old, new]` paths that moved.
+   * `to`, keeping its place among the tabs, its text, unsaved changes and undo history. `relabel`
+   * updates each editor state for its new path. Returns the `[old, new]` paths that moved.
    */
   rename(from: string, to: string, relabel: (state: EditorState, path: string) => EditorState): Array<[string, string]> {
-    const moved = this.pathsWithin(from).map((path) => ({ path, next: rebase(path, from, to), doc: this.#get(path) }));
-    for (const { path } of moved) this.#docs.delete(path);
-    for (const { next, doc } of moved) this.#docs.set(next, { saved: doc.saved, state: relabel(doc.state, next) });
-    return moved.map(({ path, next }) => [path, next]);
+    const moved: Array<[string, string]> = [];
+    const next = new Map<string, OpenDocument>();
+    for (const [path, doc] of this.#docs) {
+      if (!isWithin(path, from)) {
+        next.set(path, doc);
+        continue;
+      }
+      const target = rebase(path, from, to);
+      doc.state = relabel(doc.state, target);
+      next.set(target, doc);
+      moved.push([path, target]);
+    }
+    this.#docs = next;
+    return moved;
   }
 
   /** Stop tracking `path` and any open files inside it. Returns the paths closed. */
@@ -69,6 +104,11 @@ export class Documents {
     const closed = this.pathsWithin(path);
     for (const p of closed) this.#docs.delete(p);
     return closed;
+  }
+
+  #pathOf(doc: OpenDocument): string | null {
+    for (const [path, d] of this.#docs) if (d === doc) return path;
+    return null;
   }
 
   #get(path: string): OpenDocument {
