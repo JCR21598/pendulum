@@ -59,6 +59,7 @@ export function fakeProject(files: Record<string, string>, overrides: Partial<Pl
     },
     writeText: async (path, text) => {
       if (typeof entries.get(path) !== "string") fail("notFound", `${path} does not exist`);
+      if (readOnly.has(parentOf(path))) fail("permissionDenied", `${path} could not be written: permission denied`);
       entries.set(path, text);
     },
     listFolder: async (path) => {

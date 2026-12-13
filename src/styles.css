@@ -160,6 +160,95 @@ body {
   white-space: nowrap;
 }
 
+.pane-actions {
+  margin-left: auto;
+  display: flex;
+  gap: 6px;
+}
+
+.pane-actions + .pane-hint {
+  margin-left: 0;
+}
+
+/* The editor's open files. The selected tab joins the header below it. */
+.tabs {
+  display: flex;
+  flex: none;
+  overflow-x: auto;
+  scrollbar-width: thin;
+  background: var(--bg);
+  border-bottom: 1px solid var(--border);
+}
+
+.tab {
+  display: flex;
+  flex: none;
+  align-items: center;
+  max-width: 220px;
+  border-right: 1px solid var(--border);
+  color: var(--text-muted);
+}
+
+.tab:hover {
+  background: var(--active-line);
+}
+
+.tab[data-selected] {
+  background: var(--surface-2);
+  color: var(--text);
+  box-shadow: inset 0 2px 0 var(--accent);
+  margin-bottom: -1px;
+  border-bottom: 1px solid var(--surface-2);
+}
+
+.tab-button {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  height: 30px;
+  padding: 0 4px 0 12px;
+  border: none;
+  border-radius: 0;
+  background: none;
+  color: inherit;
+  font-size: 12.5px;
+}
+
+.tab-button:focus-visible {
+  outline-offset: -3px;
+}
+
+.tab-name {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.tab-close {
+  width: 22px;
+  height: 22px;
+  margin-right: 4px;
+  padding: 0;
+  border: none;
+  border-radius: 4px;
+  background: none;
+  color: inherit;
+  font-size: 15px;
+  line-height: 1;
+  opacity: 0;
+}
+
+.tab:hover .tab-close,
+.tab[data-selected] .tab-close,
+.tab:focus-within .tab-close {
+  opacity: 1;
+}
+
+.tab-close:hover:not(:disabled) {
+  background: var(--selected);
+}
+
 .pane-hint {
   margin-left: auto;
   display: flex;
@@ -605,6 +694,10 @@ button.danger {
   justify-content: flex-end;
   gap: 8px;
   margin-top: 16px;
+}
+
+.dialog-actions .dialog-action-start {
+  margin-right: auto;
 }
 
 .dialog-actions button {

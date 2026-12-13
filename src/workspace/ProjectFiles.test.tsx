@@ -1,13 +1,13 @@
 // The project tree and its file operations, end to end against an in-memory project.
-import { EditorView } from "@codemirror/view";
 import { act, cleanup, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { PlatformProvider } from "../platform/context";
 import type { WorkspaceInfo } from "../platform";
 import { type Platform, PlatformError } from "../platform/platform";
 import { type FakeProject, fakeProject } from "../test/fakeProject";
+import { PlatformProvider } from "../platform/context";
 import { Workspace } from "./Workspace";
+import { contextMenu, editor, expandPath, item, openWorkspace, typeInEditor } from "../test/workspace";
 
 vi.mock("./pdf/viewer", () => ({
   loadPdf: vi.fn(() => ({ promise: Promise.resolve({ numPages: 1 }), destroy: vi.fn(async () => {}) })),
@@ -48,37 +48,7 @@ function project(overrides: Partial<Platform> = {}): FakeProject {
   );
 }
 
-async function open(p: FakeProject = project()) {
-  render(
-    <PlatformProvider platform={p.platform}>
-      <Workspace />
-    </PlatformProvider>,
-  );
-  await screen.findByRole("treeitem", { name: /main\.tex/ });
-  return p;
-}
-
-const item = (name: string | RegExp) => screen.findByRole("treeitem", { name: typeof name === "string" ? new RegExp(`^${escape(name)}`) : name });
-const escape = (s: string) => s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
-const editor = (path: string) => screen.findByRole("textbox", { name: `Source: ${path}` });
-
-/** Type into the open editor through CodeMirror, as a keystroke would. */
-async function typeInEditor(path: string, text: string) {
-  const view = EditorView.findFromDOM(await editor(path));
-  act(() => view!.dispatch({ changes: { from: 0, insert: text } }));
-}
-
-async function expandPath(path: string) {
-  for (const name of path.split("/")) {
-    const folder = await item(name);
-    if (folder.getAttribute("aria-expanded") === "false") await userEvent.click(folder);
-  }
-}
-
-async function contextMenu(name: string, command: RegExp) {
-  await userEvent.pointer({ keys: "[MouseRight]", target: await item(name) });
-  await userEvent.click(await screen.findByRole("menuitem", { name: command }));
-}
+const open = (p: FakeProject = project()) => openWorkspace(p);
 
 describe("project files", () => {
   it("shows the project as a nested tree, folders first, without flattening it", async () => {
