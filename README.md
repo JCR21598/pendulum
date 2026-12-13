@@ -32,7 +32,10 @@ A project is an ordinary folder of LaTeX sources; Pendulum never moves its files
   { "version": 1, "mainFile": "thesis.tex", "engine": "xelatex", "bibliography": "biber" }
   ```
 
-  Every field is optional. `mainFile` defaults to `main.tex`, or the only `.tex` file at the top level; `engine` is
+  Every field is optional, and all three can be changed in **Compile Settings** (click the TeX badge in the header).
+  Without `mainFile`, the main file is the one `.tex` file that starts a document with `\documentclass` (`standalone`
+  and `subfiles` parts don't count), else `main.tex` or the only `.tex` file at the top level. When several files
+  start a document, the app asks which one to build and saves the choice here. `engine` is
   `pdflatex`, `xelatex` or `lualatex` (default `pdflatex`); `bibliography` is `auto`, `bibtex`, `biber` or `none`
   (default `auto`: latexmk runs what the document needs). Missing or invalid values fall back to the defaults and are
   listed under the header. A file Pendulum can't fully read (invalid JSON, or a newer `version`) is never rewritten.
@@ -47,8 +50,10 @@ A project is an ordinary folder of LaTeX sources; Pendulum never moves its files
   - **Linux (Debian/Ubuntu):**
     `sudo apt install libwebkit2gtk-4.1-dev build-essential curl wget file libxdo-dev libssl-dev libayatana-appindicator3-dev librsvg2-dev`
   - **Windows:** Microsoft C++ Build Tools and WebView2 (preinstalled on Windows 10 and 11).
-- Optional: TeX Live (or MacTeX/MiKTeX) with `latexmk`. The app only checks for it today and shows the result in
-  its header; nothing needs TeX to build or test.
+- Optional: TeX Live 2020+ (or MacTeX, or MiKTeX 20+ with Perl for `latexmk`). The app finds it on `PATH` and in the
+  usual install folders, and Compile Settings lists each program it found (latexmk, pdfLaTeX, XeLaTeX, LuaLaTeX,
+  BibTeX, Biber, SyncTeX) with its version and location, plus what to install for the project's settings. Detection
+  only asks each program for its version. Nothing needs TeX to build or test.
 
 ## Commands
 
@@ -98,7 +103,7 @@ npm run qa:stop
 | `state` | `--text` | The state (below). |
 | `edit` | `<file> <line> <text>` | The state after the edit. Opens and shows the file first. |
 | `save` | `[<file>]` | The state after saving. Without a file, saves every file with unsaved changes. |
-| `open` | `<dir>`, `--main <file>` (default: the project's `pendulum.json`, else `main.tex` or the only top-level `.tex` file) | The state once the project is on screen. Unsaved edits are dropped. |
+| `open` | `<dir>`, `--main <file>` (default: the project's `pendulum.json`, else the one file that starts a document, `main.tex` or the only top-level `.tex` file) | The state once the project is on screen. Unsaved edits are dropped. |
 | `screenshot` | `--out <file.png>` | `{ path, width, height }`. |
 | `ping` | | `{ pid, branch, title, window, runDir, appDataDir }`. |
 | `stop` (`npm run qa:stop`) | | `{ stopped, pid }`, plus a `reason` when it left the process running. |
