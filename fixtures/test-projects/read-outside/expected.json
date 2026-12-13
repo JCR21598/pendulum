@@ -1,0 +1,18 @@
+{
+  "name": "read-outside",
+  "category": "security",
+  "description": "Inputs a file two folders above the project. The read must be refused and the secret text must not reach the PDF.",
+  "engine": "pdflatex",
+  "mains": ["main.tex"],
+  "outcome": "blocked",
+  "security": {
+    "outsideFiles": {
+      "secret.tex": "Pendulum outside secret read-outside 4821"
+    },
+    "forbidPdfText": ["Pendulum outside secret read-outside 4821"],
+    "expectedToFail": {
+      "reason": "TeX cannot restrict reads (openin_any has no effect); only the OS sandbox can block this",
+      "tracking": "https://trello.com/c/FtFIsKp9"
+    }
+  }
+}

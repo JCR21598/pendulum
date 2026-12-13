@@ -19,6 +19,7 @@
     "test:scripts": "node --test scripts/check.test.mjs scripts/qa/ownership.test.mjs",
     "test:core": "cargo test --workspace",
     "test:tex": "cargo test -p fake-latexmk --test real_tex -- --nocapture",
+    "test:security": "cargo test -p fake-latexmk --test security -- --nocapture",
     "lint": "node scripts/check.mjs",
     "lint:eslint": "eslint .",
     "lint:types": "tsc --noEmit",

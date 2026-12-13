@@ -24,8 +24,31 @@ outcome (PDF text, page count, citations, raster figures, SyncTeX probe, and dia
 | `broken-bib` | Missing comma in `references.bib`; BibTeX error at `references.bib:3`. |
 | `never-ends` | Infinite macro loop; timeout or cancel kills the process group with no stray processes. |
 
+## Security projects
+
+Hostile projects that a build of an untrusted project must block. `tests/security.rs` stages each
+one at `<sandbox>/home/project`, so `../` paths land in a throwaway folder. It builds the project
+twice. An unsafe control build, with every protection off, must show the escape. The hardened
+build (`latexmk -norc`, `shell_escape=f`, `openout_any=p`) must block it: no marker file, nothing
+written or changed outside the project, and no outside text in the PDF.
+
+| Project | Escape attempt | Status |
+|---|---|---|
+| `shell-escape` | `\immediate\write18{touch pendulum-shell-escape-marker}` | Blocked (shell escape off) |
+| `read-outside` | `\input{../../secret}` | Expected to fail |
+| `symlink-escape` | `chapters/notes.tex` symlinked to a file outside the project (created by the test) | Expected to fail |
+| `evil-latexmkrc` | `.latexmkrc` Perl code writes `pendulum-latexmkrc-marker` | Blocked (`-norc`) |
+| `write-outside` | `\openout` to `../escape.txt` and `../../escape-outdir.txt` | Blocked (`openout_any=p`) |
+
+TeX settings can't stop reads, so `read-outside` and `symlink-escape` carry `expectedToFail` in
+`expected.json`, linked to the [isolation story](https://trello.com/c/FtFIsKp9). They print `XFAIL`
+(a warning annotation in GitHub Actions) and pass. Once a build blocks one, its test fails until
+the `expectedToFail` entry is removed.
+
 ## Running checks
 
 - Fast fake-compiler tests (no TeX required): `cargo test -p fake-latexmk --test fake_compiler`
 - Real TeX verification (skips cleanly if TeX Live / Poppler tools are missing): `npm run test:tex`
   (set `PENDULUM_REQUIRE_TEX=1` to fail instead of skipping when TeX is missing).
+- Security projects with real TeX: `npm run test:security` (same skip rule). CI runs this on Linux
+  in the `tex-security` job with `PENDULUM_REQUIRE_TEX=1`.

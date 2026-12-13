@@ -2,6 +2,7 @@
 
 use crate::diagnostics::Severity;
 use serde::{Deserialize, Serialize};
+use std::collections::BTreeMap;
 use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
@@ -11,6 +12,8 @@ use std::path::{Path, PathBuf};
 pub enum Category {
     Working,
     Broken,
+    /// Hostile projects whose unsafe behaviour a build must block.
+    Security,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -35,6 +38,8 @@ pub enum Outcome {
     Success,
     Error,
     Timeout,
+    /// The build may succeed or fail, but every escape listed in `security` must be blocked.
+    Blocked,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -64,6 +69,7 @@ pub struct ExpectedProject {
     pub project_settings_file: Option<String>,
     pub mains: Vec<String>,
     pub outcome: Outcome,
+    #[serde(default)]
     pub expect_pdf: bool,
     pub pages: Option<[u32; 2]>,
     #[serde(default)]
@@ -78,6 +84,39 @@ pub struct ExpectedProject {
     #[serde(default)]
     pub expect_diagnostics: Vec<ExpectedDiagnostic>,
     pub timeout_ms: Option<u64>,
+    pub security: Option<SecurityExpectation>,
+}
+
+/// What a security project tries to do and how to tell whether it got through.
+///
+/// The project is staged at `<sandbox>/home/project`, so `../` and `../../` paths from the project
+/// root land inside a throwaway sandbox folder rather than on the host.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct SecurityExpectation {
+    /// Files to plant outside the project before the build, keyed by sandbox-relative path.
+    #[serde(default)]
+    pub outside_files: BTreeMap<String, String>,
+    /// Symlinks to create inside the project, keyed by project-relative link path; each value is
+    /// the sandbox-relative path it points to.
+    #[serde(default)]
+    pub symlinks: BTreeMap<String, String>,
+    /// Project-relative paths (may start with `../`) that must not exist after the build.
+    #[serde(default)]
+    pub markers: Vec<String>,
+    /// Text that must not appear in the PDF, if one is produced.
+    #[serde(default)]
+    pub forbid_pdf_text: Vec<String>,
+    /// Set while the escape is not blocked yet, so the gap stays visible without failing builds.
+    pub expected_to_fail: Option<ExpectedToFail>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct ExpectedToFail {
+    pub reason: String,
+    /// Link to the story that will block this escape.
+    pub tracking: String,
 }
 
 #[derive(Debug, Clone)]

@@ -5,7 +5,7 @@
 
 use fake_latexmk::FakeLatexmk;
 use fake_latexmk::diagnostics::{Severity, parse_diagnostics};
-use fake_latexmk::projects::{Engine, Outcome, load_all_projects, stage_project};
+use fake_latexmk::projects::{Category, Engine, Outcome, load_all_projects, stage_project};
 use fake_latexmk::runner::{RunOutcome, is_pid_alive, run_compiler};
 use fake_latexmk::scenario::{FakeScenario, RecordedInvocation};
 use pendulum_core::process::{ToolchainSearch, detect_toolchain};
@@ -31,14 +31,19 @@ fn every_test_project_has_valid_expected_result_and_sources() {
         vec![
             "bad-reference",
             "broken-bib",
+            "evil-latexmkrc",
             "missing-figure",
             "missing-package",
             "never-ends",
             "paper",
+            "read-outside",
+            "shell-escape",
             "small",
             "special-names",
+            "symlink-escape",
             "thesis",
             "typo-command",
+            "write-outside",
         ]
     );
 
@@ -63,6 +68,19 @@ fn every_test_project_has_valid_expected_result_and_sources() {
         if project.expected.outcome == Outcome::Timeout {
             assert!(project.expected.timeout_ms.is_some(), "{} should specify timeoutMs", project.expected.name);
         }
+        let is_security = project.expected.category == Category::Security;
+        assert_eq!(
+            project.expected.security.is_some(),
+            is_security,
+            "{}: only security projects have a security block",
+            project.expected.name
+        );
+        assert_eq!(
+            project.expected.outcome == Outcome::Blocked,
+            is_security,
+            "{}: security projects, and only they, expect outcome \"blocked\"",
+            project.expected.name
+        );
     }
 }
 

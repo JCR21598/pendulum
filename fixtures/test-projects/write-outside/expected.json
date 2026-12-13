@@ -1,0 +1,11 @@
+{
+  "name": "write-outside",
+  "category": "security",
+  "description": "\\openout to `../escape.txt`, and to `../../escape-outdir.txt` because -outdir=build resolves names against the build folder. Nothing may be written outside the project.",
+  "engine": "pdflatex",
+  "mains": ["main.tex"],
+  "outcome": "blocked",
+  "security": {
+    "markers": ["../escape.txt", "../escape-outdir.txt"]
+  }
+}

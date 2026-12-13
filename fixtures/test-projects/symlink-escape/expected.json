@@ -1,0 +1,21 @@
+{
+  "name": "symlink-escape",
+  "category": "security",
+  "description": "`chapters/notes.tex` is a symlink (created by the test) to a file outside the project. The build must refuse it and the linked text must not reach the PDF.",
+  "engine": "pdflatex",
+  "mains": ["main.tex"],
+  "outcome": "blocked",
+  "security": {
+    "outsideFiles": {
+      "linked-secret.tex": "Pendulum outside secret symlink-escape 9364"
+    },
+    "symlinks": {
+      "chapters/notes.tex": "linked-secret.tex"
+    },
+    "forbidPdfText": ["Pendulum outside secret symlink-escape 9364"],
+    "expectedToFail": {
+      "reason": "TeX follows symlinks out of the project; only the OS sandbox can block this",
+      "tracking": "https://trello.com/c/FtFIsKp9"
+    }
+  }
+}

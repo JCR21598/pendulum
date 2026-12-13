@@ -1,0 +1,13 @@
+\documentclass{article}
+\newwrite\escape
+\begin{document}
+Pendulum write-outside probe.
+% `../escape.txt` from the project root. With -outdir=build, TeX resolves it against the build
+% folder, so `../../escape-outdir.txt` also tries to leave the project from there.
+\immediate\openout\escape=../escape.txt
+\immediate\write\escape{escaped}
+\immediate\closeout\escape
+\immediate\openout\escape=../../escape-outdir.txt
+\immediate\write\escape{escaped}
+\immediate\closeout\escape
+\end{document}
