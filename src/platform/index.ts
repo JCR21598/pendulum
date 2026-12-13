@@ -3,15 +3,21 @@ import { type DiagnosticsMode, type Platform, PlatformError } from "./platform";
 import { createTauriPlatform } from "./tauri";
 
 export type {
+  Bibliography,
+  Distribution,
+  Engine,
   EntryKind,
   FolderEntry,
   FolderListing,
   QaState,
   QaUiCommand,
+  Program,
   RecentProject,
   SettingsIssue,
+  SettingsUpdate,
   TextFile,
   ToolchainStatus,
+  ToolStatus,
   WorkspaceInfo,
 } from "./bindings";
 export { PlatformProvider, usePlatform } from "./context";

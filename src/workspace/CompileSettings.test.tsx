@@ -1,0 +1,208 @@
+import { cleanup, render, screen, waitFor, within } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import type { SettingsUpdate, ToolchainIssue, WorkspaceInfo } from "../platform/bindings";
+import { PlatformProvider } from "../platform/context";
+import type { Platform } from "../platform/platform";
+import { fakePlatform, sampleToolchain, sampleWorkspace } from "../test/fakePlatform";
+import { Workspace } from "./Workspace";
+
+vi.mock("./pdf/viewer", () => ({
+  loadPdf: vi.fn(() => ({ promise: Promise.resolve({ numPages: 1 }), destroy: vi.fn(async () => {}) })),
+  openPdf: vi.fn(async () => ({ numPages: 1 })),
+  closePdf: vi.fn(async () => {}),
+  PdfViewer: {
+    create: vi.fn(async () => ({
+      pageCount: 1,
+      scale: 1,
+      fitWidth: true,
+      firstRender: Promise.resolve(1),
+      zoomBy: vi.fn(),
+      fitToWidth: vi.fn(),
+      onChange: vi.fn(() => () => {}),
+      destroy: vi.fn(),
+    })),
+  },
+}));
+
+afterEach(() => {
+  cleanup();
+  vi.clearAllMocks();
+});
+
+function renderWorkspace(platform: Platform) {
+  return render(
+    <PlatformProvider platform={platform}>
+      <Workspace />
+    </PlatformProvider>,
+  );
+}
+
+/** Opens the dialog from the header badge once detection has finished. */
+async function openSettings(badge = "TeX Live 2026") {
+  await userEvent.click(await screen.findByRole("button", { name: badge }));
+  return screen.getByRole("dialog", { name: "Compile Settings" });
+}
+
+/** A platform whose settings updates are applied to the workspace it reports, like the core. */
+function savingPlatform(start: WorkspaceInfo, overrides: Partial<Platform> = {}) {
+  let info = start;
+  const updateSettings = vi.fn(async (update: SettingsUpdate) => {
+    const main = update.mainFile ?? info.settings.mainFile;
+    info = {
+      ...info,
+      mainFile: main,
+      pdfFile: main?.replace(/\.tex$/, ".pdf") ?? null,
+      settings: {
+        ...info.settings,
+        mainFile: main,
+        engine: update.engine ?? info.settings.engine,
+        bibliography: update.bibliography ?? info.settings.bibliography,
+        mainCandidates: main ? [] : info.settings.mainCandidates,
+        hasFile: true,
+        issues: main ? [] : info.settings.issues,
+      },
+    };
+    return info;
+  });
+  const platform = fakePlatform({ openWorkspace: async () => info, updateSettings, ...overrides });
+  return { platform, updateSettings };
+}
+
+describe("Compile settings", () => {
+  it("lists every program with its version and location", async () => {
+    renderWorkspace(fakePlatform({ detectToolchain: async () => sampleToolchain(["biber"]) }));
+    const dialog = await openSettings();
+
+    const rows = within(dialog).getAllByRole("row").slice(1);
+    const cells = rows.map((row) => within(row).getAllByRole("cell").map((cell) => cell.textContent));
+    expect(rows.map((row) => within(row).getByRole("rowheader").textContent)).toEqual([
+      "latexmk",
+      "pdfLaTeX",
+      "XeLaTeX",
+      "LuaLaTeX",
+      "BibTeX",
+      "Biber",
+      "SyncTeX",
+    ]);
+    expect(cells[0]).toEqual(["4.87", "/usr/local/texlive/2026/bin/latexmk"]);
+    expect(cells[5]).toEqual(["not found", "—"]);
+    expect(within(dialog).getByRole("heading", { level: 3 }).textContent).toBe("TeX installation · TeX Live 2026");
+  });
+
+  it("shows what needs fixing and marks programs that aren't installed", async () => {
+    const issues: ToolchainIssue[] = [
+      {
+        severity: "error",
+        setting: "engine",
+        program: "xelatex",
+        message: "This project uses xelatex, which isn't installed.",
+      },
+      { severity: "warning", setting: null, program: "synctex", message: "SyncTeX isn't available." },
+    ];
+    const info = sampleWorkspace();
+    info.settings.engine = "xelatex";
+    renderWorkspace(
+      fakePlatform({
+        openWorkspace: async () => info,
+        detectToolchain: async () => sampleToolchain(["xelatex", "synctex"], { issues }),
+      }),
+    );
+    const dialog = await openSettings("LaTeX: 1 problem");
+
+    const problems = within(dialog).getByRole("list", { name: "Build problems" });
+    expect(within(problems).getAllByRole("listitem").map((li) => li.textContent)).toEqual([
+      "This project uses xelatex, which isn't installed.",
+      "SyncTeX isn't available.",
+    ]);
+    const engine = within(dialog).getByRole("combobox", { name: "Engine" });
+    expect(within(engine).getByRole("option", { name: "XeLaTeX (not installed)" })).toBeTruthy();
+    expect(within(engine).getByRole("option", { name: "pdfLaTeX" })).toBeTruthy();
+  });
+
+  it("saves only the settings that changed, then checks the installation again", async () => {
+    const detectToolchain = vi.fn(async () => sampleToolchain());
+    const { platform, updateSettings } = savingPlatform(sampleWorkspace(), { detectToolchain });
+    renderWorkspace(platform);
+    const dialog = await openSettings();
+    const save = within(dialog).getByRole("button", { name: "Save" });
+    expect((save as HTMLButtonElement).disabled).toBe(true);
+
+    await userEvent.selectOptions(within(dialog).getByRole("combobox", { name: "Engine" }), "lualatex");
+    await userEvent.selectOptions(within(dialog).getByRole("combobox", { name: "Bibliography" }), "biber");
+    await userEvent.click(save);
+
+    expect(updateSettings).toHaveBeenCalledWith({ mainFile: null, engine: "lualatex", bibliography: "biber" });
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+    expect(await screen.findByText("Compile settings saved.")).toBeTruthy();
+    await waitFor(() => expect(detectToolchain).toHaveBeenCalledTimes(2));
+
+    // The dialog opens with what was saved.
+    const again = await openSettings();
+    expect((within(again).getByRole("combobox", { name: "Engine" }) as HTMLSelectElement).value).toBe("lualatex");
+    expect((within(again).getByRole("combobox", { name: "Bibliography" }) as HTMLSelectElement).value).toBe("biber");
+  });
+
+  it("asks for a choice when several files could be the main file", async () => {
+    const message = "2 files could be the main file: paper.tex, talk.tex. Choose which one Pendulum builds.";
+    const info = sampleWorkspace({ mainFile: null, pdfFile: null });
+    info.settings = {
+      ...info.settings,
+      mainFile: null,
+      mainCandidates: ["paper.tex", "talk.tex"],
+      issues: [{ field: "mainFile", message }],
+    };
+    const { platform, updateSettings } = savingPlatform(info);
+    renderWorkspace(platform);
+
+    expect(await screen.findByText(message)).toBeTruthy();
+    await userEvent.click(screen.getByRole("button", { name: "Choose Main File…" }));
+    const dialog = screen.getByRole("dialog", { name: "Compile Settings" });
+    const main = within(dialog).getByRole("combobox", { name: "Main file" }) as HTMLSelectElement;
+    expect(main.value).toBe("");
+    expect(within(main).getAllByRole("option").map((o) => o.textContent)).toEqual([
+      "Choose the main file…",
+      "paper.tex",
+      "talk.tex",
+    ]);
+    expect(within(dialog).getByText(/Several files start a document/)).toBeTruthy();
+    expect((within(dialog).getByRole("button", { name: "Save" }) as HTMLButtonElement).disabled).toBe(true);
+
+    await userEvent.selectOptions(main, "talk.tex");
+    await userEvent.click(within(dialog).getByRole("button", { name: "Save" }));
+    expect(updateSettings).toHaveBeenCalledWith({ mainFile: "talk.tex", engine: null, bibliography: null });
+    await waitFor(() => expect(screen.queryByText(message)).toBeNull());
+  });
+
+  it("checks the installation again on request", async () => {
+    const detectToolchain = vi.fn(async () => sampleToolchain());
+    renderWorkspace(fakePlatform({ detectToolchain }));
+    const dialog = await openSettings();
+    await userEvent.click(within(dialog).getByRole("button", { name: "Check Again" }));
+    await waitFor(() => expect(detectToolchain).toHaveBeenCalledTimes(2));
+    expect(await within(dialog).findByRole("button", { name: "Check Again" })).toBeTruthy();
+  });
+
+  it("can't change a settings file it can't read", async () => {
+    const info = sampleWorkspace();
+    info.settings = { ...info.settings, hasFile: true, writable: false };
+    renderWorkspace(fakePlatform({ openWorkspace: async () => info }));
+    const dialog = await openSettings();
+    expect(within(dialog).getByRole("alert").textContent).toMatch(/can't be changed until it is fixed/);
+    for (const name of ["Main file", "Engine", "Bibliography"]) {
+      expect((within(dialog).getByRole("combobox", { name }) as HTMLSelectElement).disabled).toBe(true);
+    }
+  });
+
+  it("keeps the dialog open and says why when saving fails", async () => {
+    const updateSettings = vi.fn(async () => {
+      throw new Error("pendulum.json is read-only");
+    });
+    renderWorkspace(fakePlatform({ updateSettings }));
+    const dialog = await openSettings();
+    await userEvent.selectOptions(within(dialog).getByRole("combobox", { name: "Engine" }), "xelatex");
+    await userEvent.click(within(dialog).getByRole("button", { name: "Save" }));
+    expect((await within(dialog).findByRole("alert")).textContent).toMatch(/could not be saved/);
+    expect(screen.getByRole("dialog", { name: "Compile Settings" })).toBeTruthy();
+  });
+});

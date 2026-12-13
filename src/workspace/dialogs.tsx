@@ -1,12 +1,24 @@
 import { type FormEvent, type KeyboardEvent, type ReactNode, useEffect, useId, useRef, useState } from "react";
 
-const FOCUSABLE = "button:not([disabled]), input:not([disabled]), [tabindex]:not([tabindex='-1'])";
+const FOCUSABLE =
+  "button:not([disabled]), input:not([disabled]), select:not([disabled]), [tabindex]:not([tabindex='-1'])";
 
 /**
  * A modal dialog: focus moves into it (to the element marked `data-autofocus`, else the first
  * control), stays inside it, and returns where it was when the dialog closes. Escape cancels.
  */
-function Modal({ title, onCancel, children }: { title: string; onCancel(): void; children: ReactNode }) {
+export function Modal({
+  title,
+  wide,
+  onCancel,
+  children,
+}: {
+  title: string;
+  /** Room for a table, e.g. compile settings. */
+  wide?: boolean;
+  onCancel(): void;
+  children: ReactNode;
+}) {
   const titleId = useId();
   const ref = useRef<HTMLDivElement>(null);
 
@@ -41,7 +53,14 @@ function Modal({ title, onCancel, children }: { title: string; onCancel(): void;
 
   return (
     <div className="overlay">
-      <div ref={ref} role="dialog" aria-modal="true" aria-labelledby={titleId} className="dialog" onKeyDown={onKeyDown}>
+      <div
+        ref={ref}
+        role="dialog"
+        aria-modal="true"
+        aria-labelledby={titleId}
+        className={wide ? "dialog dialog-wide" : "dialog"}
+        onKeyDown={onKeyDown}
+      >
         <h2 id={titleId} className="dialog-title">
           {title}
         </h2>

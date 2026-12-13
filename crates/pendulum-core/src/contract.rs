@@ -13,6 +13,7 @@ use crate::qa::QaReply;
 use crate::recent::RecentProject;
 use crate::scope::EntryKind;
 use crate::settings::{ProjectSettings, SettingsUpdate};
+pub use crate::toolchain::ToolchainStatus;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
@@ -80,7 +81,8 @@ pub enum Request {
     /// Change the shared settings in `pendulum.json`.
     #[serde(rename = "project.updateSettings")]
     ProjectUpdateSettings(SettingsUpdate),
-    /// Check whether the LaTeX toolchain (latexmk) is installed.
+    /// Find the local TeX installation (latexmk, engines, BibTeX, Biber, SyncTeX), probe each
+    /// program's version without building anything, and check it against the project's settings.
     #[serde(rename = "toolchain.detect")]
     ToolchainDetect,
     /// Report timings for measurement runs. Forbidden unless the app was started for measurement.
@@ -175,18 +177,6 @@ pub struct FolderEntry {
 pub struct TextFile {
     pub path: String,
     pub text: String,
-}
-
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS, JsonSchema)]
-pub struct ToolchainStatus {
-    pub latexmk: ToolStatus,
-}
-
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS, JsonSchema)]
-pub struct ToolStatus {
-    pub found: bool,
-    /// The version it reported, if it ran and printed one.
-    pub version: Option<String>,
 }
 
 /// What a transport sends back: JSON, or raw bytes for binary payloads such as PDFs.

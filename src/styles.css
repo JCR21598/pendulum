@@ -503,11 +503,20 @@ button.danger {
   color: var(--warn);
   border-bottom: 1px solid var(--border);
   background: var(--surface-2);
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 12px;
 }
 
 .settings-issues ul {
   margin: 0;
   padding-left: 16px;
+}
+
+.settings-issues .link-button {
+  flex: none;
+  font-size: 12px;
 }
 
 .status-bar {
@@ -548,6 +557,12 @@ button.danger {
   border: 1px solid var(--border);
   border-radius: 10px;
   box-shadow: var(--shadow);
+}
+
+.dialog-wide {
+  width: min(640px, calc(100vw - 32px));
+  max-height: calc(100vh - 48px);
+  overflow-y: auto;
 }
 
 .dialog-title {
@@ -609,4 +624,112 @@ button.danger {
 
 .dialog-actions button {
   padding: 5px 14px;
+}
+
+/* Compile settings: the shared settings, then the TeX installation they run on. */
+
+.settings-grid {
+  display: grid;
+  grid-template-columns: max-content 1fr;
+  align-items: center;
+  gap: 8px 12px;
+  margin-top: 12px;
+}
+
+.settings-grid select {
+  font: inherit;
+  font-size: 13px;
+  padding: 4px 6px;
+  color: var(--text);
+  background: var(--surface-2);
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  min-width: 0;
+}
+
+.issue-list {
+  margin: 8px 0 0;
+  padding-left: 18px;
+  font-size: 12px;
+  color: var(--warn);
+}
+
+.issue-list li + li {
+  margin-top: 4px;
+}
+
+.issue-list .issue-error {
+  color: var(--danger);
+}
+
+.toolchain {
+  margin-top: 16px;
+  padding-top: 12px;
+  border-top: 1px solid var(--border);
+}
+
+.toolchain-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.section-title {
+  margin: 0;
+  font-size: 13px;
+  font-weight: 600;
+}
+
+.section-detail {
+  font-weight: 400;
+  color: var(--text-muted);
+}
+
+.tool-table {
+  width: 100%;
+  margin-top: 8px;
+  border-collapse: collapse;
+  font-size: 12px;
+  table-layout: fixed;
+}
+
+.tool-table th,
+.tool-table td {
+  padding: 3px 8px 3px 0;
+  text-align: left;
+  vertical-align: top;
+}
+
+.tool-table thead th {
+  font-weight: 400;
+  color: var(--text-muted);
+  border-bottom: 1px solid var(--border);
+}
+
+.tool-table th:first-child {
+  width: 22%;
+}
+
+.tool-table th:nth-child(2) {
+  width: 28%;
+}
+
+.tool-table tbody th {
+  font-weight: 500;
+}
+
+.tool-ok {
+  font-family: var(--font-mono);
+  overflow-wrap: anywhere;
+}
+
+.tool-warn {
+  color: var(--warn);
+}
+
+.tool-path {
+  font-family: var(--font-mono);
+  color: var(--text-muted);
+  overflow-wrap: anywhere;
 }

@@ -5,11 +5,12 @@ use crate::contract::{
 };
 use crate::error::{CoreError, ErrorCode};
 use crate::files::{MAX_PDF_BYTES, MAX_TEXT_BYTES, read_pdf, read_text, write_text};
-use crate::process::{ToolchainSearch, detect_toolchain};
+use crate::process::ToolchainSearch;
 use crate::qa::QaReply;
 use crate::recent::RecentStore;
 use crate::scope::Scope;
 use crate::settings::{self, SETTINGS_FILE, SettingsUpdate};
+use crate::toolchain;
 use std::io;
 use std::path::{Path, PathBuf};
 use std::sync::{Mutex, RwLock, RwLockReadGuard};
@@ -259,8 +260,12 @@ impl Core {
                 json(Response::Workspace(project.info()))
             }
             Request::ToolchainDetect => {
-                let toolchain = self.project().config.toolchain.clone();
-                json(Response::Toolchain(detect_toolchain(&toolchain)))
+                let (search, settings) = {
+                    let project = self.project();
+                    let settings = settings::load(&project.sources, project.config.main_file.as_deref());
+                    (project.config.toolchain.clone(), settings)
+                };
+                json(Response::Toolchain(toolchain::detect(&search).status(&settings)))
             }
             Request::DiagnosticsReport(report) => {
                 let sink = self

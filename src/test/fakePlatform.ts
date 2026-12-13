@@ -1,4 +1,4 @@
-import type { WorkspaceInfo } from "../platform/bindings";
+import type { Program, ToolchainStatus, WorkspaceInfo } from "../platform/bindings";
 import { type Platform, PlatformError } from "../platform/platform";
 
 export const SAMPLE_SOURCE = "\\documentclass[11pt]{article}\n\\begin{document}\nHello\n\\end{document}\n";
@@ -10,7 +10,40 @@ export function sampleWorkspace(overrides: Partial<WorkspaceInfo> = {}): Workspa
     location: "/projects/sample",
     mainFile: "main.tex",
     pdfFile: "main.pdf",
-    settings: { mainFile: "main.tex", engine: "pdflatex", bibliography: "auto", hasFile: false, writable: true, issues: [] },
+    settings: {
+      mainFile: "main.tex",
+      engine: "pdflatex",
+      bibliography: "auto",
+      mainCandidates: [],
+      hasFile: false,
+      writable: true,
+      issues: [],
+    },
+    ...overrides,
+  };
+}
+
+const VERSIONS: Record<Program, string> = {
+  latexmk: "4.87",
+  pdflatex: "3.141592653-2.6-1.40.29",
+  xelatex: "3.141592653-2.6-0.999998",
+  lualatex: "1.24.0",
+  bibtex: "0.99e",
+  biber: "2.22",
+  synctex: "1.5",
+};
+
+/** A complete TeX Live 2026 install, as `toolchain.detect` reports it, minus any `missing` programs. */
+export function sampleToolchain(missing: Program[] = [], overrides: Partial<ToolchainStatus> = {}): ToolchainStatus {
+  return {
+    distribution: { kind: "texLive", version: "2026", supported: true },
+    tools: (Object.keys(VERSIONS) as Program[]).map((program) =>
+      missing.includes(program)
+        ? { program, state: "missing", path: null, version: null, problem: null }
+        : { program, state: "ready", path: `/usr/local/texlive/2026/bin/${program}`, version: VERSIONS[program], problem: null },
+    ),
+    compatible: !missing.includes("latexmk"),
+    issues: [],
     ...overrides,
   };
 }
@@ -45,7 +78,7 @@ export function fakePlatform(overrides: Partial<Platform> = {}): Platform {
     openRecentProject: unsupported,
     forgetRecentProject: async () => [],
     updateSettings: unsupported,
-    detectToolchain: async () => ({ latexmk: { found: true, version: "4.86a" } }),
+    detectToolchain: async () => sampleToolchain(),
     reportDiagnostics: async () => {},
     qaReply: async () => {},
     ...overrides,

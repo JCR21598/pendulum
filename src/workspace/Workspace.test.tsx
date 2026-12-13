@@ -3,7 +3,7 @@ import userEvent from "@testing-library/user-event";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { PlatformProvider } from "../platform/context";
 import { type Platform, PlatformError } from "../platform/platform";
-import { fakePlatform } from "../test/fakePlatform";
+import { fakePlatform, sampleToolchain } from "../test/fakePlatform";
 import { Workspace } from "./Workspace";
 
 // jsdom has no canvas, so the pdf.js viewer is replaced with a stand-in that records zoom calls.
@@ -100,14 +100,15 @@ describe("Workspace", () => {
     expect(viewer.zoomBy).toHaveBeenCalledWith(1 / 1.2);
   });
 
-  it("reports the LaTeX toolchain status", async () => {
+  it("reports the TeX installation it found", async () => {
     renderWorkspace();
-    expect(await screen.findByText(/latexmk 4\.86a/i)).toBeTruthy();
+    expect(await screen.findByRole("button", { name: "TeX Live 2026" })).toBeTruthy();
   });
 
-  it("says when latexmk is missing", async () => {
-    renderWorkspace(fakePlatform({ detectToolchain: async () => ({ latexmk: { found: false, version: null } }) }));
-    expect(await screen.findByText(/latexmk not found/i)).toBeTruthy();
+  it("says when the TeX installation has problems", async () => {
+    const issues = [{ severity: "error" as const, setting: null, program: "latexmk" as const, message: "latexmk isn't installed." }];
+    renderWorkspace(fakePlatform({ detectToolchain: async () => sampleToolchain(["latexmk"], { issues }) }));
+    expect(await screen.findByRole("button", { name: "LaTeX: 1 problem" })).toBeTruthy();
   });
 
   it("shows an error when the workspace can't be loaded", async () => {

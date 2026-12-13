@@ -4,12 +4,13 @@ import {
   type EntryKind,
   type Platform,
   PlatformError,
+  type SettingsUpdate,
   type TextFile,
-  type ToolchainStatus,
   usePlatform,
   type WorkspaceInfo,
 } from "../platform";
 import type { QaTarget } from "../qa/bridge";
+import { CompileSettingsDialog, ToolchainBadge, type ToolchainState } from "./CompileSettings";
 import { ConfirmDialog, PathDialog } from "./dialogs";
 import { Documents } from "./documents";
 import { createEditorState, EditorPane, type EditorHandle, isMac, modLabel, relabelEditorState } from "./EditorPane";
@@ -53,7 +54,8 @@ type Dialog =
   | { kind: "create"; type: "file" | "folder"; folder: string }
   | { kind: "move"; path: string; entry: EntryKind }
   | { kind: "trash"; path: string; entry: EntryKind; unsaved: string[] }
-  | { kind: "discard"; unsaved: string[]; run: () => void };
+  | { kind: "discard"; unsaved: string[]; run: () => void }
+  | { kind: "compile" };
 
 async function timed<T>(work: Promise<T>): Promise<[T, number]> {
   const started = performance.now();
@@ -154,14 +156,6 @@ function useQaBridge(platform: Platform, target: () => QaTarget) {
   }, [platform, target]);
 }
 
-function ToolchainBadge({ status }: { status: ToolchainStatus | "error" | null }) {
-  if (status === null) return <span className="badge">Checking for LaTeX…</span>;
-  if (status === "error") return <span className="badge badge-warn">LaTeX check failed</span>;
-  const { found, version } = status.latexmk;
-  if (!found) return <span className="badge badge-warn">latexmk not found</span>;
-  return <span className="badge badge-ok">latexmk {version ?? "(version unknown)"}</span>;
-}
-
 function PdfUnavailable({ name, pdf }: { name: string | null; pdf: Exclude<PdfSource, { status: "loaded" }> }) {
   const text =
     name === null
@@ -198,8 +192,9 @@ function NoFileOpen() {
   );
 }
 
-function SettingsIssues({ info }: { info: WorkspaceInfo }) {
+function SettingsIssues({ info, onOpen }: { info: WorkspaceInfo; onOpen(): void }) {
   if (info.settings.issues.length === 0) return null;
+  const choose = info.settings.mainFile === null && info.settings.mainCandidates.length > 1;
   return (
     <section className="settings-issues" aria-label="Project settings problems">
       <ul>
@@ -207,6 +202,9 @@ function SettingsIssues({ info }: { info: WorkspaceInfo }) {
           <li key={`${issue.field ?? ""}:${issue.message}`}>{issue.message}</li>
         ))}
       </ul>
+      <button type="button" className="link-button" onClick={onOpen}>
+        {choose ? "Choose Main File…" : "Compile Settings…"}
+      </button>
     </section>
   );
 }
@@ -221,7 +219,9 @@ export function Workspace() {
   const [activePath, setActivePath] = useState<string | null>(null);
   const [selected, setSelected] = useState<string | null>(null);
   const [, setEdits] = useState(0);
-  const [toolchain, setToolchain] = useState<ToolchainStatus | "error" | null>(null);
+  const [toolchain, setToolchain] = useState<ToolchainState>(null);
+  /** Bumped to detect the toolchain again: its problems depend on the project's settings. */
+  const [toolchainCheck, setToolchainCheck] = useState(0);
   const [dialog, setDialog] = useState<Dialog | null>(null);
   const [dialogError, setDialogError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
@@ -300,7 +300,7 @@ export function Workspace() {
     return () => {
       cancelled = true;
     };
-  }, [platform]);
+  }, [platform, generation, toolchainCheck]);
 
   const loaded = state.status === "ready" ? state.loaded : null;
 
@@ -506,6 +506,37 @@ export function Workspace() {
     );
   };
 
+  /** Detect the toolchain again, showing it as being checked until the result is in. */
+  const recheckToolchain = () => {
+    setToolchain(null);
+    setToolchainCheck((n) => n + 1);
+  };
+
+  const saveCompileSettings = (update: SettingsUpdate) => {
+    const at = project.current;
+    setBusy(true);
+    platform.updateSettings(update).then(
+      (info) => {
+        if (project.current !== at) return;
+        setBusy(false);
+        applyInfo(info);
+        closeDialog();
+        recheckToolchain();
+        setNotice({ tone: "info", text: "Compile settings saved." });
+      },
+      (error: unknown) => {
+        if (project.current !== at) return;
+        setBusy(false);
+        setDialogError(`The settings could not be saved: ${message(error)}`);
+      },
+    );
+  };
+
+  const openCompileSettings = () => {
+    setDialogError(null);
+    setDialog({ kind: "compile" });
+  };
+
   const onCommand = (command: TreeCommand, path: string | null, kind?: EntryKind) => {
     setNotice(null);
     switch (command) {
@@ -562,10 +593,10 @@ export function Workspace() {
             onOpened={onProjectOpened}
             onError={onProjectError}
           />
-          <ToolchainBadge status={toolchain} />
+          <ToolchainBadge status={toolchain} onOpen={openCompileSettings} />
         </div>
       </header>
-      {loaded && <SettingsIssues info={loaded.info} />}
+      {loaded && <SettingsIssues info={loaded.info} onOpen={openCompileSettings} />}
       {/* While another project opens, these files are about to close: take no edits or changes. */}
       <main className="workspace" inert={switching} aria-busy={switching}>
         {state.status === "loading" && (
@@ -689,6 +720,17 @@ export function Workspace() {
             </p>
           )}
         </ConfirmDialog>
+      )}
+      {dialog?.kind === "compile" && loaded && (
+        <CompileSettingsDialog
+          info={loaded.info}
+          toolchain={toolchain}
+          busy={busy}
+          error={dialogError}
+          onSave={saveCompileSettings}
+          onRecheck={recheckToolchain}
+          onCancel={closeDialog}
+        />
       )}
       {dialog?.kind === "discard" && (
         <ConfirmDialog
