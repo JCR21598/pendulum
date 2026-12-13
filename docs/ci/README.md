@@ -10,7 +10,8 @@ Runs on every pull request and every push to `main` on `ubuntu-latest`:
 
 - **`web`**: `npm ci`, `eslint .`, `tsc --noEmit`, `npm run test:web`, `npm run test:scripts`, `npm run build:web`.
 - **`rust`**: installs Tauri's Linux GTK/WebKit dev packages, `npm ci`, `cargo fmt --all --check`, `cargo clippy --workspace --all-targets --locked -- -D warnings`, `cargo test --workspace --locked`, `npx tauri build --bundles deb -- --locked`, and uploads `pendulum-linux-deb` (7-day retention).
-- **`check`**: final aggregator (`needs: [web, rust]`, `if: always()`) that succeeds only when both dependencies report `success`.
+- **`tex-security`**: installs `latexmk`, `texlive-latex-base` and `poppler-utils`, then runs the LaTeX build security tests (`cargo test -p fake-latexmk --test security --locked`) with `PENDULUM_REQUIRE_TEX=1`, so a missing TeX install fails the job instead of skipping. Escapes not blocked yet show as `XFAIL` warning annotations without failing the job (see [`fixtures/test-projects/README.md`](../../fixtures/test-projects/README.md#security-projects)).
+- **`check`**: final aggregator (`needs: [web, rust, tex-security]`, `if: always()`) that succeeds only when all dependencies report `success`.
 
 ### 2. Platform Build Smoke ([`.github/workflows/platform-smoke.yml`](../../.github/workflows/platform-smoke.yml))
 
