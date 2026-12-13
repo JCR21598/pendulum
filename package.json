@@ -16,7 +16,7 @@
     "check": "node scripts/check.mjs",
     "test": "node scripts/check.mjs",
     "test:web": "vitest run",
-    "test:scripts": "node --test scripts/check.test.mjs scripts/qa/ownership.test.mjs",
+    "test:scripts": "node --test scripts/check.test.mjs scripts/qa/ownership.test.mjs scripts/fixtures/large-file.test.mjs",
     "test:core": "cargo test --workspace",
     "test:tex": "cargo test -p fake-latexmk --test real_tex -- --nocapture",
     "lint": "node scripts/check.mjs",
