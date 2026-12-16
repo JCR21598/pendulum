@@ -447,13 +447,14 @@ export function Workspace() {
    * Bring an open settings file in step with the disk, so saving its tab later can't put old
    * settings back. Unsaved changes are kept, with a warning if the file changed under them. A tab
    * that can't be read again closes rather than keep text that may be out of date. Runs in a
-   * settings turn.
+   * settings turn. It goes on while another project is being chosen: that can still be cancelled,
+   * and if it isn't, these documents are dropped anyway.
    */
   const syncSettingsTab = useCallback(async () => {
     const documents = openDocuments();
     if (!documents?.has(SETTINGS_FILE)) return;
     const at = project.current;
-    const gone = () => project.current !== at || switchingRef.current || !documents.has(SETTINGS_FILE);
+    const gone = () => project.current !== at || !documents.has(SETTINGS_FILE);
     const unlock = lockSettingsTab();
     try {
       const { text } = await platform.readText(SETTINGS_FILE);
@@ -475,7 +476,7 @@ export function Workspace() {
   /** Read the settings again, e.g. after their file was edited, into the workspace and its tab. */
   const refreshInfo = useCallback(() => {
     const at = project.current;
-    const gone = () => project.current !== at || switchingRef.current;
+    const gone = () => project.current !== at;
     return inSettingsTurn(async () => {
       try {
         for (;;) {

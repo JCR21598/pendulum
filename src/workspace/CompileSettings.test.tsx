@@ -440,4 +440,43 @@ describe("Compile settings and the settings file in the editor", () => {
     expect((await within(dialog).findByRole("alert")).textContent).toMatch(/unsaved changes/);
     expect(p.entries.has("main.tex")).toBe(true);
   });
+
+  it.each([
+    ["a settings change", async () => contextMenu("other.tex", /main/i), '{"mainFile":"other.tex"}'],
+    [
+      "Check Again",
+      async (p: { entries: Map<string, string | null> }) => {
+        p.entries.set("pendulum.json", '{"mainFile":"main.tex","engine":"xelatex"}');
+        const dialog = await openSettings();
+        await userEvent.click(within(dialog).getByRole("button", { name: "Check Again" }));
+        await userEvent.click(within(dialog).getByRole("button", { name: "Close" }));
+      },
+      '{"mainFile":"main.tex","engine":"xelatex"}',
+    ],
+  ])("finishes reloading the tab after %s when choosing another project is cancelled", async (_, start, expected) => {
+    const p = await settingsProject('{"mainFile":"main.tex"}');
+    await openSettingsFile();
+    const readText = p.platform.readText;
+    let deliver = () => {};
+    p.platform.readText = async (path) => {
+      const file = await readText(path);
+      await new Promise<void>((resolve) => (deliver = resolve));
+      return file;
+    };
+    let cancel = () => {};
+    p.platform.chooseProject = () => new Promise((resolve) => (cancel = () => resolve(null)));
+
+    await start(p);
+    await settle();
+    await userEvent.click(screen.getByRole("button", { name: /open folder/i }));
+    deliver(); // while the folder picker is open
+    await settle();
+    cancel();
+    await settle();
+
+    expect(await tabText()).toBe(expected);
+    await typeInEditor("pendulum.json", " ");
+    await saveTab();
+    await waitFor(() => expect(p.entries.get("pendulum.json")).toBe(` ${expected}`));
+  });
 });
