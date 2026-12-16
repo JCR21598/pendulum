@@ -270,6 +270,22 @@ mod installs {
     }
 
     #[test]
+    fn biber_beside_links_to_the_same_install_is_not_another_install() {
+        let root = tempfile::tempdir().unwrap();
+        let (texlive, package, shared) =
+            (root.path().join("texlive"), root.path().join("biber/bin"), root.path().join("shared"));
+        install(&texlive, "TeX Live 2026", &[Program::Biber]);
+        fs::create_dir_all(&package).unwrap();
+        program(&package, Program::Biber, Some("biber version: 2.22"));
+        fs::create_dir(&shared).unwrap();
+        for (p, from) in [(Program::Biber, &package), (Program::Pdflatex, &texlive)] {
+            std::os::unix::fs::symlink(from.join(p.name()), shared.join(p.name())).unwrap();
+        }
+        let status = status(&[texlive, shared], &settings(Engine::Pdflatex, Bibliography::Biber));
+        assert!(status.issues.is_empty(), "{:?}", status.issues);
+    }
+
+    #[test]
     fn a_folder_of_links_into_an_install_is_the_same_install() {
         let root = tempfile::tempdir().unwrap();
         let (links, texlive) = (root.path().join("links"), root.path().join("texlive"));

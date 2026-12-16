@@ -228,8 +228,10 @@ impl Toolchain {
         let real = |p: &Path| p.canonicalize().ok().and_then(|p| p.parent().map(Path::to_path_buf));
         let folder = at.parent()?;
         let same = Some(folder) == engine_at.parent() || real(at) == real(engine_at);
-        let has_engine = ENGINES.iter().any(|(_, p)| find_program(*p, &[folder.to_path_buf()]).is_some());
-        (!same && has_engine).then(|| format!("the TeX installation in {}", folder.display()))
+        // A package manager's folder may hold links to the engine's own installation.
+        let engines: Vec<_> = ENGINES.iter().filter_map(|(_, p)| find_program(*p, &[folder.to_path_buf()])).collect();
+        let others = !engines.is_empty() && engines.iter().all(|e| real(e) != real(engine_at));
+        (!same && others).then(|| format!("the TeX installation in {}", folder.display()))
     }
 
     /// The status to show, with what stands in the way of building a project with `settings`.
