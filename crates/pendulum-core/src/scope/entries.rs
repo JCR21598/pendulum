@@ -11,6 +11,7 @@ use super::{Scope, check_relative, create_temp, opened};
 use crate::error::{CoreError, ErrorCode};
 use crate::names::check_new_name;
 use cap_fs_ext::{DirExt, FollowSymlinks, MetadataExt, OpenOptionsFollowExt};
+use cap_std::ambient_authority;
 use cap_std::fs::{Dir, Metadata, OpenOptions};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
@@ -92,7 +93,11 @@ impl Scope {
         check_new_name(&at.name)?;
         let mut options = OpenOptions::new();
         options.write(true).create_new(true).follow(FollowSymlinks::No);
-        at.dir.open_with(&at.name, &options).map(drop).map_err(changed(rel, "created"))
+        at.dir.open_with(&at.name, &options).map(drop).map_err(|e| {
+            // Windows refuses access, rather than saying it exists, when a folder has the name.
+            let taken = e.kind() == ErrorKind::PermissionDenied && at.dir.symlink_metadata(&at.name).is_ok();
+            changed(rel, "created")(if taken { ErrorKind::AlreadyExists.into() } else { e })
+        })
     }
 
     /// Create a file holding `contents`. It is written to a temporary file first and renamed into
@@ -185,6 +190,7 @@ impl Scope {
         let failed = || CoreError::new(ErrorCode::Io, format!("{rel} could not be moved to the Trash"));
         let (stage_name, stage) = self.create_stage().map_err(changed(rel, "moved to the Trash"))?;
         if let Err(e) = rename_noreplace(&at.dir, &at.name, &stage, &at.name) {
+            drop(stage); // Windows can't remove a folder that is still open.
             let _ = self.dir.remove_dir(&stage_name);
             return Err(match e.kind() {
                 ErrorKind::CrossesDevices => CoreError::new(
@@ -207,6 +213,7 @@ impl Scope {
                 format!("{rel} could not be moved to the Trash or back; it is in the hidden folder {stage_name}"),
             ));
         }
+        drop(stage); // Windows can't remove a folder that is still open.
         let _ = self.dir.remove_dir(&stage_name);
         trashed
     }
@@ -291,7 +298,7 @@ impl Scope {
     }
 
     /// Locate now, trash later: how a racing change between the two is tested.
-    #[cfg(test)]
+    #[cfg(all(test, unix))]
     fn trash_after(
         &self,
         rel: &str,
@@ -355,11 +362,13 @@ fn has_entry_named(dir: &Dir, name: &str) -> io::Result<bool> {
 
 /// Whether `path` is a real folder (not a symlink) and the one `dir` has open.
 fn is_folder_at(path: &Path, dir: &Dir) -> bool {
-    let Ok(meta) = std::fs::symlink_metadata(path) else { return false };
-    let Ok(open) = dir.dir_metadata() else { return false };
-    let meta = Metadata::from_just_metadata(meta);
-    // Where a path lookup can't give a file id (Windows), the folder check is all there is.
-    meta.is_dir() && (meta.ino() == 0 || same_entry(&open, &meta))
+    let (Some(parent), Some(name)) = (path.parent(), path.file_name()) else { return false };
+    // Looked up through a handle on the parent: on Windows, metadata read from a path alone has no
+    // file id, and asking for one panics.
+    let Ok(parent) = Dir::open_ambient_dir(parent, ambient_authority()) else { return false };
+    let (Ok(found), Ok(open)) = (parent.symlink_metadata(name), dir.dir_metadata()) else { return false };
+    // Where the disk has no file ids, the folder check is all there is.
+    found.is_dir() && (found.ino() == 0 || same_entry(&open, &found))
 }
 
 /// Whether two entries are the same file or folder (same device and file id).
@@ -421,13 +430,14 @@ fn check_then_rename(from_dir: &Dir, from: &str, to_dir: &Dir, to: &str) -> io::
     }
 }
 
-#[cfg(all(test, unix))]
+#[cfg(test)]
 mod tests {
     use super::*;
     use std::fs;
+    #[cfg(unix)]
     use std::os::unix::fs::symlink;
-    use std::sync::Mutex;
 
+    #[cfg(unix)]
     #[test]
     fn a_folder_swapped_for_an_outside_symlink_before_trashing_is_not_followed() {
         let project = tempfile::tempdir().unwrap();
@@ -436,7 +446,7 @@ mod tests {
         fs::write(project.path().join("chapters/intro.tex"), "mine").unwrap();
         fs::write(outside.path().join("intro.tex"), "secret").unwrap();
         let scope = Scope::new(project.path()).unwrap();
-        let given = Mutex::new(None);
+        let given = std::sync::Mutex::new(None);
         scope
             .trash_after(
                 "chapters/intro.tex",
@@ -471,6 +481,18 @@ mod tests {
         assert_eq!(left, vec![std::ffi::OsString::from("chapters")], "no staging folder left behind");
     }
 
+    #[test]
+    fn only_the_folder_that_is_open_counts_as_the_staging_folder() {
+        let project = tempfile::tempdir().unwrap();
+        let scope = Scope::new(project.path()).unwrap();
+        let (name, stage) = scope.create_stage().unwrap();
+        let (other_name, _other) = scope.create_stage().unwrap();
+        assert!(is_folder_at(&scope.root().join(&name), &stage));
+        assert!(!is_folder_at(&scope.root().join(&other_name), &stage), "another real folder");
+        assert!(!is_folder_at(&scope.root().join("missing"), &stage));
+    }
+
+    #[cfg(unix)]
     #[test]
     fn a_staging_folder_swapped_for_a_symlink_is_not_trusted() {
         let project = tempfile::tempdir().unwrap();
