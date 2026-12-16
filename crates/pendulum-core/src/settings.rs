@@ -12,7 +12,8 @@
 //!
 //! Without a usable `mainFile`, the main file is the one `.tex` file that starts a document
 //! (`\documentclass`). When several do, none is picked: the UI asks the user, and the choice is
-//! saved here so it holds when the project is opened again.
+//! saved here so it holds when the project is opened again. The same goes for a project too large
+//! to search in full, where a file that wasn't looked at might start a document too.
 
 use crate::error::{CoreError, ErrorCode};
 use crate::files::read_text;
@@ -20,6 +21,7 @@ use crate::scope::{EntryKind, Scope};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
+use std::collections::VecDeque;
 use std::io::Read;
 use ts_rs::TS;
 
@@ -30,9 +32,9 @@ pub const SETTINGS_VERSION: u64 = 1;
 const MAX_SETTINGS_BYTES: u64 = 64 * 1024;
 /// The main file used when the settings don't name one, no file starts a document, and it exists.
 const DEFAULT_MAIN: &str = "main.tex";
-/// Limits on the search for files that start a document: how deep it goes, how many `.tex` files
-/// it opens, and how much of each it reads.
-const SCAN_MAX_DEPTH: usize = 6;
+/// Limits on the search for files that start a document: how many folders it lists, how many
+/// `.tex` files it opens, and how much of each it reads.
+const SCAN_MAX_FOLDERS: usize = 1_000;
 const SCAN_MAX_FILES: usize = 200;
 const SCAN_MAX_BYTES: u64 = 8 * 1024;
 
@@ -65,8 +67,8 @@ pub struct ProjectSettings {
     pub main_file: Option<String>,
     pub engine: Engine,
     pub bibliography: Bibliography,
-    /// When no main file is set and several files start a document, those files, so the user can
-    /// choose one. Empty otherwise.
+    /// When the user has to choose the main file, the files found that could be it: several start a
+    /// document, or the project is too large to search in full. Empty otherwise.
     pub main_candidates: Vec<String>,
     /// Whether `pendulum.json` exists.
     pub has_file: bool,
@@ -175,15 +177,27 @@ pub fn load(scope: &Scope, main_override: Option<&str>) -> ProjectSettings {
     };
 
     // No usable main file is named, so look for one.
-    let candidates = document_files(scope);
-    let (main, candidates) = match candidates.as_slice() {
+    let DocumentFiles { files, complete } = document_files(scope);
+    let (main, candidates) = match files.as_slice() {
+        // A file that wasn't looked at might start a document too, so nothing is picked.
+        [] if !complete => (None, default_main(scope).into_iter().collect()),
+        _ if !complete => (None, files),
         [] => (default_main(scope), Vec::new()),
         [only] => (Some(only.clone()), Vec::new()),
-        _ => (None, candidates),
+        _ => (None, files),
     };
     let next = match (&main, problem.is_some()) {
         (Some(main), true) => format!("Using {main}."),
         (Some(_), false) => String::new(),
+        (None, _) if !complete => {
+            let found = match candidates.as_slice() {
+                [] => String::new(),
+                files => format!(" Found so far: {}.", files.join(", ")),
+            };
+            format!(
+                "This project is too large to search in full for its main file.{found} Choose which file Pendulum builds; any .tex file can be chosen in the file tree."
+            )
+        }
         (None, _) if !candidates.is_empty() => format!(
             "{} files could be the main file: {}. Choose which one Pendulum builds.",
             candidates.len(),
@@ -286,37 +300,49 @@ fn check_main(scope: &Scope, main: &str) -> Result<(), CoreError> {
     scope.resolve(main).map(drop)
 }
 
+/// The files found by [`document_files`].
+struct DocumentFiles {
+    files: Vec<String>,
+    /// The whole project was searched. When false, files that weren't looked at may start a
+    /// document too.
+    complete: bool,
+}
+
 /// The `.tex` files that start a document, shallowest first. Classes for parts of a document
 /// (`standalone` figures, `subfiles` chapters) don't count. The search is bounded (see
-/// [`SCAN_MAX_FILES`]), so a huge project may miss some.
-pub fn document_files(scope: &Scope) -> Vec<String> {
-    let mut found = Vec::new();
+/// [`SCAN_MAX_FOLDERS`] and [`SCAN_MAX_FILES`]) and says when it stopped short. Folders that can't
+/// be read are passed over: a file in one couldn't be the main file anyway.
+fn document_files(scope: &Scope) -> DocumentFiles {
+    let mut files = Vec::new();
+    let mut complete = true;
     let mut opened = 0;
-    let mut level = vec![String::new()];
-    for _ in 0..=SCAN_MAX_DEPTH {
-        let mut next = Vec::new();
-        for folder in &level {
-            let Ok(listing) = scope.list(folder) else { continue };
-            for (name, kind) in listing.entries {
-                let path = if folder.is_empty() { name.clone() } else { format!("{folder}/{name}") };
-                match kind {
-                    EntryKind::Folder => next.push(path),
-                    EntryKind::File if name.to_ascii_lowercase().ends_with(".tex") => {
-                        if opened == SCAN_MAX_FILES {
-                            return found;
-                        }
-                        opened += 1;
-                        if starts_document(scope, &path) {
-                            found.push(path);
-                        }
+    let mut listed = 0;
+    let mut folders = VecDeque::from([String::new()]);
+    while let Some(folder) = folders.pop_front() {
+        if listed == SCAN_MAX_FOLDERS {
+            return DocumentFiles { files, complete: false };
+        }
+        listed += 1;
+        let Ok(listing) = scope.list(&folder) else { continue };
+        complete &= !listing.truncated;
+        for (name, kind) in listing.entries {
+            let path = if folder.is_empty() { name.clone() } else { format!("{folder}/{name}") };
+            match kind {
+                EntryKind::Folder => folders.push_back(path),
+                EntryKind::File if name.to_ascii_lowercase().ends_with(".tex") => {
+                    if opened == SCAN_MAX_FILES {
+                        return DocumentFiles { files, complete: false };
                     }
-                    _ => {}
+                    opened += 1;
+                    if starts_document(scope, &path) {
+                        files.push(path);
+                    }
                 }
+                _ => {}
             }
         }
-        level = next;
     }
-    found
+    DocumentFiles { files, complete }
 }
 
 /// Whether the start of a file has an uncommented `\documentclass` for a whole document.

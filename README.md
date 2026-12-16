@@ -35,7 +35,8 @@ A project is an ordinary folder of LaTeX sources; Pendulum never moves its files
   Every field is optional, and all three can be changed in **Compile Settings** (click the TeX badge in the header).
   Without `mainFile`, the main file is the one `.tex` file that starts a document with `\documentclass` (`standalone`
   and `subfiles` parts don't count), else `main.tex` or the only `.tex` file at the top level. When several files
-  start a document, the app asks which one to build and saves the choice here. `engine` is
+  start a document, or the project is too large to search in full (over 200 `.tex` files or 1,000 folders), the app
+  asks which one to build and saves the choice here. `engine` is
   `pdflatex`, `xelatex` or `lualatex` (default `pdflatex`); `bibliography` is `auto`, `bibtex`, `biber` or `none`
   (default `auto`: latexmk runs what the document needs). Missing or invalid values fall back to the defaults and are
   listed under the header. A file Pendulum can't fully read (invalid JSON, or a newer `version`) is never rewritten.

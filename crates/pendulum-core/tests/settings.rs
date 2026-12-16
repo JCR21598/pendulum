@@ -197,6 +197,62 @@ fn several_documents_need_a_choice_that_is_saved() {
     assert!(settings.issues.is_empty(), "{:?}", settings.issues);
 }
 
+/// One document, then enough chapters that the search stops before whatever comes last.
+fn too_many_files(last: (&str, &str)) -> (TempDir, Scope) {
+    let (dir, scope) = project(&[("000-paper.tex", DOC), last]);
+    for i in 0..200 {
+        fs::write(dir.path().join(format!("chapter-{i:03}.tex")), "\\chapter{One}").unwrap();
+    }
+    (dir, scope)
+}
+
+#[test]
+fn a_search_cut_short_asks_instead_of_picking_the_one_document_it_found() {
+    let (_dir, scope) = too_many_files(("zzz-slides.tex", DOC));
+    let settings = load(&scope, None);
+    assert_eq!(settings.main_file, None);
+    assert_eq!(settings.main_candidates, ["000-paper.tex"]);
+    let message = &settings.issues[0].message;
+    assert!(message.contains("too large to search in full") && message.contains("000-paper.tex"), "{message}");
+
+    // The choice may be a file the search didn't reach, and settles it.
+    update(&scope, &SettingsUpdate { main_file: Some("zzz-slides.tex".into()), ..Default::default() }).unwrap();
+    let settings = load(&scope, None);
+    assert_eq!(settings.main_file.as_deref(), Some("zzz-slides.tex"));
+    assert!(settings.issues.is_empty(), "{:?}", settings.issues);
+}
+
+#[test]
+fn a_search_cut_short_does_not_fall_back_to_main_tex_either() {
+    let (dir, scope) = too_many_files(("main.tex", "% no class here"));
+    fs::remove_file(dir.path().join("000-paper.tex")).unwrap();
+    fs::write(dir.path().join("zzz-slides.tex"), DOC).unwrap();
+    let settings = load(&scope, None);
+    assert_eq!(settings.main_file, None);
+    assert_eq!(settings.main_candidates, ["main.tex"]);
+}
+
+#[test]
+fn a_folder_too_large_to_list_in_full_needs_a_choice() {
+    let (dir, scope) = project(&[("paper.tex", DOC)]);
+    fs::create_dir(dir.path().join("data")).unwrap();
+    for i in 0..=pendulum_core::scope::MAX_LIST_ENTRIES {
+        fs::write(dir.path().join(format!("data/{i}.csv")), "").unwrap();
+    }
+    let settings = load(&scope, None);
+    assert_eq!(settings.main_file, None);
+    assert_eq!(settings.main_candidates, ["paper.tex"]);
+}
+
+#[test]
+fn deeply_nested_documents_are_found() {
+    let deep = "a/b/c/d/e/f/g/h/talk.tex";
+    let (_dir, scope) = project(&[("paper.tex", DOC), (deep, DOC)]);
+    let settings = load(&scope, None);
+    assert_eq!(settings.main_file, None);
+    assert_eq!(settings.main_candidates, ["paper.tex", deep]);
+}
+
 #[test]
 fn a_stale_main_file_falls_back_to_the_candidates() {
     let file = json!({ "version": 1, "mainFile": "gone.tex" });

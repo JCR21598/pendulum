@@ -59,8 +59,8 @@ export type ProjectSettings = {
  */
 mainFile: string | null, engine: Engine, bibliography: Bibliography, 
 /**
- * When no main file is set and several files start a document, those files, so the user can
- * choose one. Empty otherwise.
+ * When the user has to choose the main file, the files found that could be it: several start a
+ * document, or the project is too large to search in full. Empty otherwise.
  */
 mainCandidates: Array<string>, 
 /**
