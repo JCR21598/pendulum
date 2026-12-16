@@ -126,6 +126,36 @@ jobs:
           retention-days: 7
           if-no-files-found: error
 
+  tex-security:
+    name: LaTeX build security tests
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Install TeX Live and Poppler
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            latexmk \
+            texlive-latex-base \
+            poppler-utils
+
+      - uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
+        with:
+          toolchain: stable
+
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          key: ci-tex-security
+          save-if: ${{ github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository }}
+
+      - name: Run LaTeX build security tests
+        env:
+          # Fail instead of skipping if TeX is missing, so this job can't pass without running.
+          PENDULUM_REQUIRE_TEX: "1"
+        run: cargo test -p fake-latexmk --test security --locked -- --nocapture
+
   check:
     name: Check
     runs-on: ubuntu-latest
@@ -133,16 +163,19 @@ jobs:
     needs:
       - web
       - rust
+      - tex-security
     if: always()
     steps:
       - name: Verify all CI jobs succeeded
         env:
           WEB_RESULT: ${{ needs.web.result }}
           RUST_RESULT: ${{ needs.rust.result }}
+          TEX_SECURITY_RESULT: ${{ needs.tex-security.result }}
         run: |
-          echo "web:  ${WEB_RESULT}"
-          echo "rust: ${RUST_RESULT}"
-          if [ "${WEB_RESULT}" != "success" ] || [ "${RUST_RESULT}" != "success" ]; then
+          echo "web:          ${WEB_RESULT}"
+          echo "rust:         ${RUST_RESULT}"
+          echo "tex-security: ${TEX_SECURITY_RESULT}"
+          if [ "${WEB_RESULT}" != "success" ] || [ "${RUST_RESULT}" != "success" ] || [ "${TEX_SECURITY_RESULT}" != "success" ]; then
             echo "::error::One or more required CI jobs did not succeed."
             exit 1
           fi

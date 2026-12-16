@@ -1,13 +1,15 @@
 //! Integration test that compiles every project in `fixtures/test-projects/` with real TeX Live
 //! (`latexmk`) and verifies its `expected.json` (PDF text, page count, citations, raster figures,
-//! SyncTeX, diagnostics, and timeout/cancel process cleanup).
+//! SyncTeX, diagnostics, and timeout/cancel process cleanup). Security projects run in
+//! `tests/security.rs` instead.
 //!
 //! Skips cleanly with a clear message when TeX tools are not installed, unless
 //! `PENDULUM_REQUIRE_TEX=1` is set in the environment.
 
 use fake_latexmk::diagnostics::{Severity, parse_diagnostics};
-use fake_latexmk::projects::{Outcome, TestProject, load_all_projects, mirror_subdirs, stage_project};
+use fake_latexmk::projects::{Category, Outcome, TestProject, load_all_projects, mirror_subdirs, stage_project};
 use fake_latexmk::runner::{RunOutcome, is_process_group_alive, run_compiler};
+use fake_latexmk::tools::{find_tools, tex_required};
 use pendulum_core::process::ToolchainSearch;
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -25,36 +27,8 @@ struct TexTools {
     synctex: PathBuf,
 }
 
-fn find_tool(name: &str, dirs: &[PathBuf]) -> Option<PathBuf> {
-    let file_name = if cfg!(windows) { format!("{name}.exe") } else { name.to_string() };
-    dirs.iter().filter(|d| d.is_absolute()).map(|d| d.join(&file_name)).find(|p| is_executable(p))
-}
-
-fn is_executable(path: &Path) -> bool {
-    let Ok(meta) = fs::metadata(path) else { return false };
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        meta.is_file() && meta.permissions().mode() & 0o111 != 0
-    }
-    #[cfg(not(unix))]
-    meta.is_file()
-}
-
 fn discover_tex_tools(dirs: &[PathBuf]) -> Result<TexTools, Vec<&'static str>> {
-    let names = ["latexmk", "pdftotext", "pdfinfo", "pdfimages", "synctex"];
-    let mut missing = Vec::new();
-    let mut found = Vec::new();
-    for name in names {
-        match find_tool(name, dirs) {
-            Some(path) => found.push(path),
-            None => missing.push(name),
-        }
-    }
-    if !missing.is_empty() {
-        return Err(missing);
-    }
-    let mut it = found.into_iter();
+    let mut it = find_tools(&["latexmk", "pdftotext", "pdfinfo", "pdfimages", "synctex"], dirs)?.into_iter();
     Ok(TexTools {
         latexmk: it.next().unwrap(),
         pdftotext: it.next().unwrap(),
@@ -84,7 +58,7 @@ fn cached_tex_tools() -> Option<&'static TexTools> {
                         "SKIPPED: real TeX test requires TeX Live + Poppler tools (missing: {})",
                         missing.join(", ")
                     );
-                    if std::env::var("PENDULUM_REQUIRE_TEX").as_deref() == Ok("1") {
+                    if tex_required() {
                         panic!("{msg}");
                     }
                     eprintln!("{msg}");
@@ -134,7 +108,11 @@ fn run_single_project(name: &str) {
 #[test]
 fn all_test_projects_are_listed_in_real_tex_suite() {
     let projects = load_all_projects().expect("load test projects");
-    let names: Vec<&str> = projects.iter().map(|p| p.expected.name.as_str()).collect();
+    let names: Vec<&str> = projects
+        .iter()
+        .filter(|p| p.expected.category != Category::Security)
+        .map(|p| p.expected.name.as_str())
+        .collect();
     assert_eq!(
         names,
         vec![
@@ -229,6 +207,7 @@ fn verify_project(project: &TestProject, tools: &TexTools) {
         let pdf_path = build_dir.join(format!("{stem}.pdf"));
 
         match exp.outcome {
+            Outcome::Blocked => panic!("{}: security projects run in tests/security.rs", exp.name),
             Outcome::Timeout => {
                 let RunOutcome::TimedOut { pgid, elapsed, .. } = outcome else {
                     panic!("{}/{main}: expected TimedOut, got {outcome:?}", exp.name);
