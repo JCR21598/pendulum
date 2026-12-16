@@ -77,7 +77,7 @@ describe("Workspace", () => {
     expect(document.activeElement).toBe(editor);
   });
 
-  it("cycles focus between the panes with F6", async () => {
+  it("starts the F6 pane cycle at the editor, then moves on to the preview and the files", async () => {
     renderWorkspace();
     const editor = await screen.findByRole("textbox", { name: /source: main\.tex/i });
     const preview = await screen.findByRole("region", { name: /pdf preview/i });
@@ -87,7 +87,7 @@ describe("Workspace", () => {
     await userEvent.keyboard("{F6}");
     expect(document.activeElement).toBe(preview);
     await userEvent.keyboard("{F6}");
-    expect(document.activeElement).toBe(editor);
+    expect(document.activeElement?.getAttribute("role")).toBe("treeitem");
   });
 
   it("zooms the PDF from the keyboard when the preview has focus", async () => {

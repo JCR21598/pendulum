@@ -62,7 +62,7 @@ Run everything from the repository root.
 | Command | What it does |
 |---|---|
 | `npm ci` | Install the exact dependency versions from `package-lock.json`. Run this first. |
-| `npm run dev` | Start the app in development mode (Vite dev server with hot reload, debug Rust build). Uses port 1420, or the next free port when another checkout's dev app holds it, so several can run at once. |
+| `npm run dev` | Start the app in development mode (Vite dev server with hot reload, debug Rust build). Uses port 1420, or the next free port when another dev app holds it, so several can run at once. |
 | `npm run check` | **Run before opening a PR.** Runs `npm run lint` and `npm test` in order. Prints one line per passing step and stops at the first failure with its name, output and a non-zero exit code. |
 | `npm test` | Run all tests: Vitest for the UI (`npm run test:web`), script tests (`npm run test:scripts`), then `cargo test` for the Rust crates (`npm run test:core`). |
 | `npm run lint` | ESLint, TypeScript type checking, `cargo fmt --check` and Clippy (warnings are errors). |

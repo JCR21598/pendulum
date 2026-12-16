@@ -1,4 +1,4 @@
-import { type RefObject, useCallback, useEffect, useRef, useState } from "react";
+import { type RefObject, useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { Group, Panel, Separator, useDefaultLayout } from "react-resizable-panels";
 import {
   type EntryKind,
@@ -11,9 +11,10 @@ import {
 } from "../platform";
 import type { QaTarget } from "../qa/bridge";
 import { CompileSettingsDialog, ToolchainBadge, type ToolchainState } from "./CompileSettings";
-import { ConfirmDialog, PathDialog } from "./dialogs";
+import { ConfirmDialog, PathDialog, SaveChangesDialog } from "./dialogs";
 import { Documents } from "./documents";
 import { createEditorState, EditorPane, type EditorHandle, isMac, modLabel, relabelEditorState } from "./EditorPane";
+import { EditorTabs, tabId, type TabsHandle } from "./EditorTabs";
 import { PdfPane, type PdfHandle, type PdfTimings } from "./PdfPane";
 import { ProjectMenu } from "./ProjectMenu";
 import { workspaceQaTarget } from "./qaTarget";
@@ -55,7 +56,8 @@ type Dialog =
   | { kind: "move"; path: string; entry: EntryKind }
   | { kind: "trash"; path: string; entry: EntryKind; unsaved: string[] }
   | { kind: "discard"; unsaved: string[]; run: () => void }
-  | { kind: "compile" };
+  | { kind: "compile" }
+  | { kind: "close"; path: string };
 
 async function timed<T>(work: Promise<T>): Promise<[T, number]> {
   const started = performance.now();
@@ -108,36 +110,65 @@ function useLayoutStorage(): Storage | undefined {
   }
 }
 
+interface FocusStop {
+  focus(): void;
+  hasFocus(): boolean;
+}
+
+/** What the workspace's keyboard shortcuts do with files. */
+interface FileCommands {
+  save(): void;
+  saveAll(): void;
+  closeTab(): void;
+  /** Show the next (1) or previous (-1) tab. */
+  cycleTab(step: 1 | -1): void;
+}
+
+/** The letter a shortcut names, also when Option/Alt changes the character typed (Mac). */
+const letterOf = (event: KeyboardEvent) =>
+  event.code.startsWith("Key") ? event.code.slice(3).toLowerCase() : event.key.toLowerCase();
+
 /**
- * Pane focus shortcuts: Mod+0 files, Mod+1 editor, Mod+2 preview, F6 cycles editor and preview.
- * Captured at the window so they work wherever focus is, including inside CodeMirror.
+ * Workspace shortcuts, captured at the window so they work wherever focus is, including inside
+ * CodeMirror:
+ * - Mod+0 files, Mod+1 editor, Mod+2 preview; F6 and Shift+F6 cycle files, tabs, editor and preview.
+ * - Mod+S save, Mod+Alt+S save all, Mod+W close the tab, Ctrl+Tab and Ctrl+Shift+Tab switch tabs.
  */
-function usePaneShortcuts(
-  tree: RefObject<TreeHandle | null>,
-  editor: RefObject<EditorHandle | null>,
-  pdf: RefObject<PdfHandle | null>,
+function useWorkspaceKeys(
+  tree: RefObject<FocusStop | null>,
+  tabs: RefObject<FocusStop | null>,
+  editor: RefObject<FocusStop | null>,
+  pdf: RefObject<FocusStop | null>,
+  commands: RefObject<FileCommands>,
 ) {
   useEffect(() => {
+    const cycleFocus = (step: 1 | -1) => {
+      const stops = [tree, tabs, editor, pdf].map((ref) => ref.current).filter((stop) => stop !== null);
+      const at = stops.findIndex((stop) => stop.hasFocus());
+      // From outside the panes, start at the editor, where there is one.
+      const next = at === -1 ? (editor.current ?? stops[0]) : stops[(at + step + stops.length) % stops.length];
+      next?.focus();
+    };
     const onKeyDown = (event: KeyboardEvent) => {
       const mod = isMac ? event.metaKey : event.ctrlKey;
       const plainMod = mod && !event.shiftKey && !event.altKey;
-      if (plainMod && event.key === "0") {
-        event.preventDefault();
-        tree.current?.focus();
-      } else if (plainMod && event.key === "1") {
-        event.preventDefault();
-        editor.current?.focus();
-      } else if (plainMod && event.key === "2") {
-        event.preventDefault();
-        pdf.current?.focus();
-      } else if (event.key === "F6" && !mod && !event.altKey) {
-        event.preventDefault();
-        (editor.current?.hasFocus() ? pdf.current : editor.current)?.focus();
-      }
+      const letter = letterOf(event);
+      let handled = true;
+      if (plainMod && event.key === "0") tree.current?.focus();
+      else if (plainMod && event.key === "1") editor.current?.focus();
+      else if (plainMod && event.key === "2") pdf.current?.focus();
+      else if (event.key === "F6" && !mod && !event.altKey) cycleFocus(event.shiftKey ? -1 : 1);
+      else if (plainMod && letter === "s") commands.current.save();
+      else if (mod && event.altKey && !event.shiftKey && letter === "s") commands.current.saveAll();
+      else if (plainMod && letter === "w") commands.current.closeTab();
+      else if (event.ctrlKey && !event.metaKey && !event.altKey && event.key === "Tab") {
+        commands.current.cycleTab(event.shiftKey ? -1 : 1);
+      } else handled = false;
+      if (handled) event.preventDefault();
     };
     window.addEventListener("keydown", onKeyDown, true);
     return () => window.removeEventListener("keydown", onKeyDown, true);
-  }, [tree, editor, pdf]);
+  }, [tree, tabs, editor, pdf, commands]);
 }
 
 /** In QA builds, hand the QA bridge a way to drive this workspace (see `src/qa/`). */
@@ -236,7 +267,10 @@ export function Workspace() {
   /** Counts file opens, so only the latest one shows its file. */
   const opening = useRef(0);
   const editorRef = useRef<EditorHandle>(null);
+  const tabsRef = useRef<TabsHandle>(null);
   const pdfRef = useRef<PdfHandle>(null);
+  /** Mirrors `switching` for saves that wait their turn: none may start once a switch begins. */
+  const switchingRef = useRef(false);
   // The latest load, PDF progress and active file, for code outside React's render (QA).
   const live = useRef<{ load: LoadState; pdf: PdfProgress; activePath: string | null }>({
     load: state,
@@ -247,7 +281,11 @@ export function Workspace() {
   const layout = useDefaultLayout({ id: "pendulum.workspace.v2", panelIds: ["files", "editor", "preview"], storage });
   const tree = useProjectTree(platform, generation);
 
-  usePaneShortcuts(treeRef, editorRef, pdfRef);
+  const commands = useRef<FileCommands>({ save() {}, saveAll() {}, closeTab() {}, cycleTab() {} });
+  useWorkspaceKeys(treeRef, tabsRef, editorRef, pdfRef, commands);
+  useEffect(() => {
+    switchingRef.current = switching;
+  }, [switching]);
 
   // WebKit pauses animation frames, and with them pdf.js rendering, while the window is hidden or
   // fully covered. Measurement runs log visibility so a stalled run can be told apart from a hang.
@@ -576,7 +614,71 @@ export function Workspace() {
   }, []);
   const onProjectError = useCallback((text: string) => setNotice({ tone: "error", text }), []);
 
+  /**
+   * Save `paths` and say how it went in the status bar. A file whose write fails keeps its text and
+   * its unsaved mark. Resolves whether every file was written.
+   */
+  const saveFiles = async (paths: string[]): Promise<boolean> => {
+    if (!documents || paths.length === 0 || switchingRef.current) return paths.length === 0;
+    const at = project.current;
+    // Saves wait their turn per file; one whose turn comes after a project switch began must not
+    // write, since the same relative path may now name a file in the other project.
+    const write = (path: string, text: string) =>
+      project.current !== at || switchingRef.current
+        ? Promise.reject(new Error("another project was opened first"))
+        : platform.writeText(path, text);
+    const results = await Promise.allSettled(paths.map((path) => documents.save(path, write)));
+    if (project.current !== at) return false;
+    onDocChange();
+    const failed = results.flatMap((result, i) => (result.status === "rejected" ? [[paths[i]!, message(result.reason)]] : []));
+    if (failed.length === 0) {
+      setNotice({ tone: "info", text: paths.length === 1 ? `Saved ${nameOf(paths[0]!)}.` : `Saved ${paths.length} files.` });
+      return true;
+    }
+    const which = failed.map(([path, why]) => `${paths.length === 1 ? nameOf(path!) : path} wasn't saved: ${why}.`);
+    setNotice({ tone: "error", text: `${which.join(" ")} Your changes are still in the editor.` });
+    return false;
+  };
+
+  /** Stop showing `path`; the tab after it (or else before it) is shown if it was the current one. */
+  const dropTab = (path: string) => {
+    if (!documents?.has(path)) return;
+    const order = documents.paths();
+    const i = order.indexOf(path);
+    documents.close(path);
+    if (live.current.activePath === path) activate(order[i + 1] ?? order[i - 1] ?? null);
+    onDocChange();
+  };
+
+  /** Close a tab, asking first when its file has unsaved changes. */
+  const closeTab = (path: string) => {
+    if (!documents?.has(path) || switchingRef.current) return;
+    if (documents.isDirty(path)) setDialog({ kind: "close", path });
+    else dropTab(path);
+  };
+
+  const saveAndClose = async (path: string) => {
+    setBusy(true);
+    const saved = await saveFiles([path]);
+    closeDialog();
+    if (saved) dropTab(path);
+  };
+
   const shownPath = loaded && activePath && loaded.documents.has(activePath) ? activePath : null;
+  const openPaths = documents?.paths() ?? [];
+  // The shortcuts act on what is shown now.
+  useLayoutEffect(() => {
+    commands.current = {
+      save: () => void (shownPath && dirty.has(shownPath) && saveFiles([shownPath])),
+      saveAll: () => void saveFiles(unsaved()),
+      closeTab: () => shownPath && !dialog && closeTab(shownPath),
+      cycleTab: (step) => {
+        if (shownPath === null || openPaths.length < 2) return;
+        const i = openPaths.indexOf(shownPath);
+        activate(openPaths[(i + step + openPaths.length) % openPaths.length]!);
+      },
+    };
+  });
   return (
     <div className="app">
       <header className="app-header">
@@ -636,9 +738,42 @@ export function Workspace() {
                   ref={editorRef}
                   documents={loaded.documents}
                   path={shownPath}
-                  dirty={loaded.documents.isDirty(shownPath)}
+                  dirty={dirty.has(shownPath)}
                   readOnly={switching}
                   onDocChange={onDocChange}
+                  tabId={tabId(openPaths.indexOf(shownPath))}
+                  tabs={
+                    <EditorTabs
+                      ref={tabsRef}
+                      paths={openPaths}
+                      active={shownPath}
+                      dirty={dirty}
+                      onSelect={activate}
+                      onClose={closeTab}
+                    />
+                  }
+                  actions={
+                    <>
+                      <button
+                        type="button"
+                        className="icon-button"
+                        title={`Save (${modLabel}S)`}
+                        disabled={!dirty.has(shownPath) || switching}
+                        onClick={() => void saveFiles([shownPath])}
+                      >
+                        Save
+                      </button>
+                      <button
+                        type="button"
+                        className="icon-button"
+                        title={`Save All (${modLabel}${isMac ? "⌥" : "Alt+"}S)`}
+                        disabled={dirty.size === 0 || switching}
+                        onClick={() => void saveFiles(unsaved())}
+                      >
+                        Save All
+                      </button>
+                    </>
+                  }
                 />
               ) : (
                 <NoFileOpen />
@@ -729,6 +864,18 @@ export function Workspace() {
           error={dialogError}
           onSave={saveCompileSettings}
           onRecheck={recheckToolchain}
+          onCancel={closeDialog}
+        />
+      )}
+      {dialog?.kind === "close" && (
+        <SaveChangesDialog
+          name={nameOf(dialog.path)}
+          busy={busy}
+          onSave={() => void saveAndClose(dialog.path)}
+          onDiscard={() => {
+            closeDialog();
+            dropTab(dialog.path);
+          }}
           onCancel={closeDialog}
         />
       )}

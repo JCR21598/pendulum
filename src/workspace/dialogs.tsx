@@ -184,3 +184,40 @@ export function ConfirmDialog({
     </Modal>
   );
 }
+
+/**
+ * Ask what to do with unsaved changes before a file closes: save them, discard them, or keep the
+ * file open. Cancel has focus, so Enter or Escape never loses work.
+ */
+export function SaveChangesDialog({
+  name,
+  busy,
+  onSave,
+  onDiscard,
+  onCancel,
+}: {
+  name: string;
+  busy: boolean;
+  onSave(): void;
+  onDiscard(): void;
+  onCancel(): void;
+}) {
+  return (
+    <Modal title={`Save changes to ${name}?`} onCancel={onCancel}>
+      <div className="dialog-body">
+        <p>Your changes will be lost if you close {name} without saving.</p>
+      </div>
+      <div className="dialog-actions">
+        <button type="button" className="dialog-action-start" disabled={busy} onClick={onDiscard}>
+          Don't Save
+        </button>
+        <button type="button" data-autofocus onClick={onCancel}>
+          Cancel
+        </button>
+        <button type="button" className="primary" disabled={busy} onClick={onSave}>
+          {busy ? "Saving…" : "Save"}
+        </button>
+      </div>
+    </Modal>
+  );
+}

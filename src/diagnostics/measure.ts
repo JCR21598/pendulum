@@ -1,8 +1,10 @@
 // The measurement workload (PENDULUM_DIAGNOSTICS=measure), run once the workspace is on screen.
 // Editor timings follow the spike's probe: dispatch an edit, then wait for the next animation frame.
 // That is not keypress-to-photon latency, but it is comparable across runs and platforms.
+import type { EditorState } from "@codemirror/state";
 import type { EditorView } from "@codemirror/view";
 import type { Platform } from "../platform";
+import { createEditorState } from "../workspace/EditorPane";
 import { closePdf, openPdf } from "../workspace/pdf/viewer";
 import type { DiagnosticsContext } from "./run";
 
@@ -18,7 +20,10 @@ const SAMPLE_SOURCES = [
   ]),
 ];
 const LARGE_DOC_MIN_LINES = 10_000;
+/** About the size of the large-file fixture (scripts/fixtures/large-file.mjs), under the 8 MiB limit. */
+const HUGE_DOC_MIN_BYTES = 6_500_000;
 const TYPING_EDITS = 200;
+const SWITCH_RUNS = 20;
 const RELOAD_RUNS = 10;
 
 let rafFired = 0;
@@ -77,15 +82,65 @@ async function typing(view: EditorView, at: number, prefix: string): Promise<Met
   return stats(prefix, latencies);
 }
 
+/** `text` repeated until it has at least `lines` lines or `bytes` UTF-16 code units. */
+function repeated(text: string, { lines = 0, bytes = 0 }: { lines?: number; bytes?: number }): string {
+  const copies = Math.max(Math.ceil(lines / text.split("\n").length), Math.ceil(bytes / text.length), 1);
+  return Array.from({ length: copies }, () => text).join("\n");
+}
+
+/**
+ * Switching tabs: the editor view takes another file's kept state (text, selection, undo), as the
+ * workspace does when a tab is chosen. Times each switch to the next frame, then restores the view.
+ */
+async function switching(view: EditorView, small: EditorState, large: EditorState): Promise<Metrics> {
+  const home = view.state;
+  const toLarge: number[] = [];
+  const toSmall: number[] = [];
+  for (let i = 0; i < SWITCH_RUNS; i++) {
+    toLarge.push(await toFrame(() => view.setState(large)));
+    toSmall.push(await toFrame(() => view.setState(small)));
+  }
+  view.setState(home);
+  return { ...stats("editor.switch.toLarge", toLarge), ...stats("editor.switch.toSmall", toSmall) };
+}
+
+/**
+ * A file the size of the large-file fixture: opening it in its own state and showing it, as a new
+ * tab would, then typing in it. Typing goes through the shown file, as for the large document, so
+ * the workspace's record of that file stays in step; its text is restored afterwards.
+ */
+async function measureHuge(view: EditorView, project: string): Promise<Metrics> {
+  const home = view.state;
+  const text = repeated(project, { bytes: HUGE_DOC_MIN_BYTES });
+  const metrics: Metrics = { "editor.huge.lines": text.split("\n").length, "editor.huge.chars": text.length };
+  const started = performance.now();
+  const state = createEditorState("huge.tex", text);
+  metrics["editor.huge.openMs"] = Math.round((performance.now() - started) * 100) / 100;
+  metrics["editor.huge.showMs"] = await toFrame(() => view.setState(state));
+  view.setState(home);
+
+  const original = view.state.doc.toString();
+  view.dispatch({ changes: { from: 0, to: view.state.doc.length, insert: text } });
+  metrics["editor.huge.jumpEndMs"] = await toFrame(() =>
+    view.dispatch({ selection: { anchor: view.state.doc.length }, scrollIntoView: true }),
+  );
+  Object.assign(metrics, await typing(view, Math.floor(text.length / 2), "editor.huge.typing"));
+  view.dispatch({ changes: { from: 0, to: view.state.doc.length, insert: original }, selection: { anchor: 0 } });
+  return metrics;
+}
+
 async function measureEditor(platform: Platform, view: EditorView): Promise<Metrics> {
   const original = view.state.doc.toString();
   const metrics: Metrics = { ...(await typing(view, Math.floor(original.length / 2), "editor.typing")) };
 
   const sources = await Promise.all(SAMPLE_SOURCES.map((path) => platform.readText(path)));
   const project = sources.map((s) => `% ${s.path}\n${s.text}`).join("\n");
-  const projectLines = project.split("\n").length;
-  const large = Array.from({ length: Math.ceil(LARGE_DOC_MIN_LINES / projectLines) }, () => project).join("\n");
+  const large = repeated(project, { lines: LARGE_DOC_MIN_LINES });
   metrics["editor.large.lines"] = large.split("\n").length;
+  Object.assign(
+    metrics,
+    await switching(view, createEditorState("small.tex", sources[0]!.text), createEditorState("large.tex", large)),
+  );
   metrics["editor.large.loadMs"] = await toFrame(() =>
     view.dispatch({ changes: { from: 0, to: view.state.doc.length, insert: large } }),
   );
@@ -94,6 +149,7 @@ async function measureEditor(platform: Platform, view: EditorView): Promise<Metr
   );
   Object.assign(metrics, await typing(view, Math.floor(large.length / 2), "editor.large.typing"));
   view.dispatch({ changes: { from: 0, to: view.state.doc.length, insert: original }, selection: { anchor: 0 } });
+  Object.assign(metrics, await measureHuge(view, project));
   return metrics;
 }
 
