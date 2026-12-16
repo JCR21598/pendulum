@@ -21,11 +21,13 @@ pub const MIN_MIKTEX: u32 = 20;
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct ToolchainStatus {
-    /// The installation the engines come from, when their banners say.
+    /// The installation the project's engine comes from (or, without it, the first tool whose
+    /// banner names one).
     pub distribution: Option<Distribution>,
     /// Every program Pendulum uses, in a fixed order: latexmk, the engines, BibTeX, Biber, SyncTeX.
     pub tools: Vec<ToolStatus>,
-    /// latexmk and at least one engine run, so some project can be built.
+    /// latexmk and at least one engine run, and that engine isn't from a release older than
+    /// Pendulum supports, so some project can be built.
     pub compatible: bool,
     /// What stops or limits building this project, most serious first.
     pub issues: Vec<ToolchainIssue>,
@@ -191,30 +193,63 @@ impl Toolchain {
         self.path(program).is_some()
     }
 
-    /// The installation, from the first engine (or BibTeX) banner that names one.
-    pub fn distribution(&self) -> Option<Distribution> {
-        [Program::Pdflatex, Program::Xelatex, Program::Lualatex, Program::Bibtex].into_iter().find_map(|program| {
-            let tool = self.tool(program)?;
-            classify(tool.probe.as_deref().ok()?, tool.path.as_deref()?)
-        })
+    /// The installation `program` itself comes from, when its banner names one.
+    fn release(&self, program: Program) -> Option<Distribution> {
+        let tool = self.tool(program)?;
+        classify(tool.probe.as_deref().ok()?, tool.path.as_deref()?)
     }
 
-    /// latexmk and at least one engine run.
+    /// The installation that builds with `engine` use, with the program it was told from: the
+    /// engine itself, or the first other engine (or BibTeX) whose banner names one.
+    fn installation(&self, engine: Program) -> Option<(Program, Distribution)> {
+        [engine, Program::Pdflatex, Program::Xelatex, Program::Lualatex, Program::Bibtex]
+            .into_iter()
+            .find_map(|program| Some((program, self.release(program)?)))
+    }
+
+    /// `program` runs and isn't from a release known to be too old.
+    fn usable(&self, program: Program) -> bool {
+        self.ready(program) && self.release(program).is_none_or(|d| d.supported)
+    }
+
+    /// latexmk and at least one engine of a supported release run.
     pub fn compatible(&self) -> bool {
-        self.ready(Program::Latexmk) && ENGINES.iter().any(|(_, p)| self.ready(*p))
+        self.ready(Program::Latexmk) && ENGINES.iter().any(|(_, p)| self.usable(*p))
+    }
+
+    /// Where `program` comes from, when that is another installation than `engine`'s: its banner
+    /// names another release, or (Biber's names none) it sits beside the engines of another folder.
+    fn other_installation(&self, program: Program, engine: Program) -> Option<String> {
+        let (at, engine_at) = (self.path(program)?, self.path(engine)?);
+        if let (Some(d), Some(e)) = (self.release(program), self.release(engine)) {
+            return (d.release_name() != e.release_name()).then(|| d.release_name());
+        }
+        // Links in one folder may point into another, so compare where the files really are.
+        let real = |p: &Path| p.canonicalize().ok().and_then(|p| p.parent().map(Path::to_path_buf));
+        let folder = at.parent()?;
+        let same = Some(folder) == engine_at.parent() || real(at) == real(engine_at);
+        let has_engine = ENGINES.iter().any(|(_, p)| find_program(*p, &[folder.to_path_buf()]).is_some());
+        (!same && has_engine).then(|| format!("the TeX installation in {}", folder.display()))
     }
 
     /// The status to show, with what stands in the way of building a project with `settings`.
     pub fn status(&self, settings: &ProjectSettings) -> ToolchainStatus {
-        let distribution = self.distribution();
+        let engine = engine_program(settings.engine);
+        let installation = self.installation(engine);
         let tools = Program::ALL.into_iter().map(|p| self.tool_status(p)).collect();
-        let mut issues = self.issues(settings, distribution.as_ref());
+        let mut issues = self.issues(settings, engine, installation.as_ref());
         issues.sort_by_key(|i| i.severity != Severity::Error);
+        let distribution = installation.map(|(_, d)| d);
         ToolchainStatus { distribution, tools, compatible: self.compatible(), issues }
     }
 
-    fn issues(&self, settings: &ProjectSettings, distribution: Option<&Distribution>) -> Vec<ToolchainIssue> {
-        let kind = distribution.map(|d| d.kind);
+    fn issues(
+        &self,
+        settings: &ProjectSettings,
+        engine: Program,
+        installation: Option<&(Program, Distribution)>,
+    ) -> Vec<ToolchainIssue> {
+        let kind = installation.map(|(_, d)| d.kind);
         let mut issues = Vec::new();
         let mut add = |severity, setting: Option<&str>, program: Option<Program>, message: String| {
             issues.push(ToolchainIssue { severity, setting: setting.map(str::to_string), program, message });
@@ -226,18 +261,29 @@ impl Toolchain {
             return issues;
         }
 
-        if let Some(d) = distribution.filter(|d| !d.supported) {
-            let (name, min) = match d.kind {
-                DistributionKind::Miktex => ("MiKTeX", format!("MiKTeX {MIN_MIKTEX}")),
-                _ => ("TeX Live", format!("TeX Live {MIN_TEX_LIVE}")),
+        let others: Vec<&str> =
+            ENGINES.iter().filter(|(_, p)| *p != engine && self.usable(*p)).map(|(_, p)| p.name()).collect();
+        let instead = match others.as_slice() {
+            [] => String::new(),
+            names => format!(" or switch the project to {}", names.join(" or ")),
+        };
+
+        if let Some((program, d)) = installation.filter(|(_, d)| !d.supported) {
+            let min = match d.kind {
+                DistributionKind::Miktex => format!("MiKTeX {MIN_MIKTEX}"),
+                _ => format!("TeX Live {MIN_TEX_LIVE}"),
             };
-            let version = d.version.as_deref().unwrap_or("of unknown version");
+            // Another engine is a way out only when it is the project's own that is too old.
+            let own = *program == engine;
             add(
                 Severity::Warning,
-                None,
-                None,
+                (own && !others.is_empty()).then_some("engine"),
+                Some(*program),
                 format!(
-                    "{name} {version} is older than Pendulum supports ({min} or later). Builds may fail; update it, then choose Check again."
+                    "{} comes from {}, which is older than Pendulum supports ({min} or later). Builds may fail; update it{}, then choose Check again.",
+                    program.name(),
+                    d.release_name(),
+                    if own { instead.as_str() } else { "" },
                 ),
             );
         }
@@ -263,14 +309,6 @@ impl Toolchain {
             ),
         }
 
-        let engine =
-            ENGINES.iter().find(|(e, _)| *e == settings.engine).map(|(_, p)| *p).expect("every engine is listed");
-        let others: Vec<&str> =
-            ENGINES.iter().filter(|(_, p)| *p != engine && self.ready(*p)).map(|(_, p)| p.name()).collect();
-        let instead = match others.as_slice() {
-            [] => String::new(),
-            names => format!(" or switch the project to {}", names.join(" or ")),
-        };
         match self.tool(engine).map(DetectedTool::state) {
             Some(ToolState::Ready) => {}
             Some(ToolState::Failed) => add(
@@ -343,6 +381,31 @@ impl Toolchain {
             }
         }
 
+        let bibliography_tools: &[Program] = match settings.bibliography {
+            Bibliography::Bibtex => &[Program::Bibtex],
+            Bibliography::Biber => &[Program::Biber],
+            Bibliography::Auto => &[Program::Bibtex, Program::Biber],
+            Bibliography::None => &[],
+        };
+        for &program in bibliography_tools {
+            let Some(other) = self.other_installation(program, engine) else { continue };
+            let engine_from = match self.release(engine) {
+                Some(d) => d.release_name(),
+                None => "another installation".into(),
+            };
+            add(
+                Severity::Warning,
+                None,
+                Some(program),
+                format!(
+                    "{} comes from {other}, but {} comes from {engine_from}. Mixing installations can break bibliographies. {}",
+                    program.name(),
+                    engine.name(),
+                    package_hint(kind, program)
+                ),
+            );
+        }
+
         if !self.ready(Program::Synctex) {
             add(
                 Severity::Warning,
@@ -361,6 +424,18 @@ impl Toolchain {
 /// The engines in the order they are offered, with the program each one runs.
 const ENGINES: [(Engine, Program); 3] =
     [(Engine::Pdflatex, Program::Pdflatex), (Engine::Xelatex, Program::Xelatex), (Engine::Lualatex, Program::Lualatex)];
+
+fn engine_program(engine: Engine) -> Program {
+    ENGINES.iter().find(|(e, _)| *e == engine).map(|(_, p)| *p).expect("every engine is listed")
+}
+
+impl Distribution {
+    /// The release as people name it. MacTeX is TeX Live, so both read the same.
+    fn release_name(&self) -> String {
+        let name = if self.kind == DistributionKind::Miktex { "MiKTeX" } else { "TeX Live" };
+        format!("{name} {}", self.version.as_deref().unwrap_or("of unknown version"))
+    }
+}
 
 fn failed(toolchain: &Toolchain, program: Program) -> String {
     let tool = toolchain.tool(program);

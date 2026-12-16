@@ -1341,7 +1341,7 @@
       "description": "What the UI is told about the TeX installation, checked against the open project.",
       "properties": {
         "compatible": {
-          "description": "latexmk and at least one engine run, so some project can be built.",
+          "description": "latexmk and at least one engine run, and that engine isn't from a release older than\nPendulum supports, so some project can be built.",
           "type": "boolean"
         },
         "distribution": {
@@ -1353,7 +1353,7 @@
               "type": "null"
             }
           ],
-          "description": "The installation the engines come from, when their banners say."
+          "description": "The installation the project's engine comes from (or, without it, the first tool whose\nbanner names one)."
         },
         "issues": {
           "description": "What stops or limits building this project, most serious first.",

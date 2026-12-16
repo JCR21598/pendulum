@@ -122,7 +122,8 @@ export type TextFile = { path: string, text: string, };
 
 export type ToolchainStatus = { 
 /**
- * The installation the engines come from, when their banners say.
+ * The installation the project's engine comes from (or, without it, the first tool whose
+ * banner names one).
  */
 distribution: Distribution | null, 
 /**
@@ -130,7 +131,8 @@ distribution: Distribution | null,
  */
 tools: Array<ToolStatus>, 
 /**
- * latexmk and at least one engine run, so some project can be built.
+ * latexmk and at least one engine run, and that engine isn't from a release older than
+ * Pendulum supports, so some project can be built.
  */
 compatible: boolean, 
 /**

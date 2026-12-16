@@ -212,6 +212,77 @@ mod installs {
     }
 
     #[test]
+    fn an_old_engine_from_another_install_is_not_hidden_by_a_current_one() {
+        let root = tempfile::tempdir().unwrap();
+        let (current, old) = (root.path().join("2026"), root.path().join("2019"));
+        install(&current, "TeX Live 2026", &[Program::Xelatex]);
+        install(&old, "TeX Live 2019", &[]);
+        let dirs = [current, old];
+
+        let xelatex = status(&dirs, &settings(Engine::Xelatex, Bibliography::None));
+        let distribution = xelatex.distribution.unwrap();
+        assert_eq!((distribution.version.as_deref(), distribution.supported), (Some("2019"), false));
+        assert_eq!(xelatex.issues.len(), 1, "{:?}", xelatex.issues);
+        let issue = &xelatex.issues[0];
+        assert_eq!((issue.setting.as_deref(), issue.program), (Some("engine"), Some(Program::Xelatex)));
+        assert!(issue.message.contains("xelatex comes from TeX Live 2019, which is older"), "{}", issue.message);
+        assert!(issue.message.contains("switch the project to pdflatex or lualatex"), "{}", issue.message);
+
+        // A project on an engine of the current install has nothing to fix.
+        let pdflatex = status(&dirs, &defaults());
+        assert_eq!(pdflatex.distribution.unwrap().version.as_deref(), Some("2026"));
+        assert!(pdflatex.issues.is_empty(), "{:?}", pdflatex.issues);
+    }
+
+    #[test]
+    fn an_install_that_is_too_old_is_not_compatible_or_offered_instead() {
+        let root = tempfile::tempdir().unwrap();
+        install(root.path(), "TeX Live 2019", &[Program::Xelatex]);
+        let status = status(&[root.path().to_path_buf()], &settings(Engine::Xelatex, Bibliography::None));
+        assert!(!status.compatible);
+        assert!(status.issues.iter().all(|i| !i.message.contains("switch the project")), "{:?}", status.issues);
+    }
+
+    #[test]
+    fn bibliography_tools_from_another_install_are_reported() {
+        let root = tempfile::tempdir().unwrap();
+        let (current, other) = (root.path().join("2026"), root.path().join("2024"));
+        install(&current, "TeX Live 2026", &[Program::Bibtex, Program::Biber]);
+        install(&other, "TeX Live 2024", &[]);
+
+        let dirs = [current.clone(), other.clone()];
+        let mixed = status(&dirs, &defaults());
+        assert_eq!(
+            mixed.issues.iter().map(|i| i.program).collect::<Vec<_>>(),
+            [Some(Program::Bibtex), Some(Program::Biber)]
+        );
+        assert!(mixed.issues[0].message.contains("bibtex comes from TeX Live 2024"), "{:?}", mixed.issues);
+        // Biber's banner names no release, so its folder says which install it is.
+        assert!(mixed.issues[1].message.contains(other.to_str().unwrap()), "{:?}", mixed.issues);
+        assert!(status(&dirs, &settings(Engine::Pdflatex, Bibliography::None)).issues.is_empty());
+
+        // Biber on its own in another folder (a package manager's) belongs to no other install.
+        let alone = root.path().join("alone");
+        fs::create_dir(&alone).unwrap();
+        program(&alone, Program::Biber, Some("biber version: 2.22"));
+        let separate = status(&[current, alone], &settings(Engine::Pdflatex, Bibliography::Biber));
+        assert!(separate.issues.is_empty(), "{:?}", separate.issues);
+    }
+
+    #[test]
+    fn a_folder_of_links_into_an_install_is_the_same_install() {
+        let root = tempfile::tempdir().unwrap();
+        let (links, texlive) = (root.path().join("links"), root.path().join("texlive"));
+        install(&texlive, "TeX Live 2026", &[]);
+        fs::create_dir(&links).unwrap();
+        for p in [Program::Latexmk, Program::Pdflatex] {
+            std::os::unix::fs::symlink(texlive.join(p.name()), links.join(p.name())).unwrap();
+        }
+        let status = status(&[links, texlive], &settings(Engine::Pdflatex, Bibliography::Biber));
+        assert!(status.issues.is_empty(), "{:?}", status.issues);
+    }
+
+    #[test]
     fn nothing_installed_is_one_clear_error() {
         let empty = tempfile::tempdir().unwrap();
         let status = status(&[empty.path().to_path_buf()], &defaults());
