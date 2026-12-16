@@ -25,7 +25,8 @@ export function Modal({
   useEffect(() => {
     const before = document.activeElement as HTMLElement | null;
     const box = ref.current;
-    const first = box?.querySelector<HTMLElement>("[data-autofocus]") ?? box?.querySelector<HTMLElement>(FOCUSABLE);
+    const first =
+      box?.querySelector<HTMLElement>("[data-autofocus]:not([disabled])") ?? box?.querySelector<HTMLElement>(FOCUSABLE);
     first?.focus();
     return () => {
       if (before?.isConnected) before.focus();
