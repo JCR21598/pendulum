@@ -93,7 +93,11 @@ impl Scope {
         check_new_name(&at.name)?;
         let mut options = OpenOptions::new();
         options.write(true).create_new(true).follow(FollowSymlinks::No);
-        at.dir.open_with(&at.name, &options).map(drop).map_err(changed(rel, "created"))
+        at.dir.open_with(&at.name, &options).map(drop).map_err(|e| {
+            // Windows refuses access, rather than saying it exists, when a folder has the name.
+            let taken = e.kind() == ErrorKind::PermissionDenied && at.dir.symlink_metadata(&at.name).is_ok();
+            changed(rel, "created")(if taken { ErrorKind::AlreadyExists.into() } else { e })
+        })
     }
 
     /// Create a file holding `contents`. It is written to a temporary file first and renamed into
