@@ -72,6 +72,23 @@ export class Documents {
     return turn;
   }
 
+  /**
+   * Take in the text now on disk for a file something other than the editor wrote. It becomes the
+   * saved text, as one undoable change that keeps the cursor near its place. Only for a file
+   * without unsaved changes, which this would otherwise drop.
+   */
+  reload(path: string, text: string) {
+    const doc = this.#get(path);
+    const insert = doc.state.toText(text);
+    if (insert.eq(doc.saved)) return;
+    const anchor = Math.min(doc.state.selection.main.head, insert.length);
+    doc.state = doc.state.update({
+      changes: { from: 0, to: doc.state.doc.length, insert },
+      selection: { anchor },
+    }).state;
+    doc.saved = doc.state.doc;
+  }
+
   /** Open paths that are `path` itself or inside it, when `path` is a folder. */
   pathsWithin(path: string): string[] {
     return this.paths().filter((p) => isWithin(p, path));

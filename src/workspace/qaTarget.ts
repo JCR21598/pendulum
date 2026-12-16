@@ -19,6 +19,8 @@ export interface WorkspaceParts {
   activate(path: string): void;
   /** A document changed outside the editor view. */
   changed(path: string): void;
+  /** These files were written to disk. */
+  saved(paths: string[]): void;
   /** Load the workspace again from the core. */
   reload(): void;
 }
@@ -120,6 +122,7 @@ export function workspaceQaTarget(parts: WorkspaceParts): QaTarget {
         await documents.save(p, (at, text) => parts.platform.writeText(at, text));
         parts.changed(p);
       }
+      parts.saved(paths);
     },
 
     async reload() {

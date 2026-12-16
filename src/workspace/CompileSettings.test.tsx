@@ -1,10 +1,12 @@
-import { cleanup, render, screen, waitFor, within } from "@testing-library/react";
+import { act, cleanup, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { SettingsUpdate, ToolchainIssue, WorkspaceInfo } from "../platform/bindings";
 import { PlatformProvider } from "../platform/context";
 import type { Platform } from "../platform/platform";
 import { fakePlatform, sampleToolchain, sampleWorkspace } from "../test/fakePlatform";
+import { fakeProject } from "../test/fakeProject";
+import { contextMenu, editor, editorView, item, openWorkspace, typeInEditor } from "../test/workspace";
 import { Workspace } from "./Workspace";
 
 vi.mock("./pdf/viewer", () => ({
@@ -165,7 +167,7 @@ describe("Compile settings", () => {
       "paper.tex",
       "talk.tex",
     ]);
-    expect(within(dialog).getByText(/Several files start a document/)).toBeTruthy();
+    expect(within(dialog).getByText(/Choose the file Pendulum builds/)).toBeTruthy();
     expect((within(dialog).getByRole("button", { name: "Save" }) as HTMLButtonElement).disabled).toBe(true);
 
     await userEvent.selectOptions(main, "talk.tex");
@@ -192,6 +194,8 @@ describe("Compile settings", () => {
     for (const name of ["Main file", "Engine", "Bibliography"]) {
       expect((within(dialog).getByRole("combobox", { name }) as HTMLSelectElement).disabled).toBe(true);
     }
+    // Focus still moves into the dialog, to a control that works.
+    expect(dialog.contains(document.activeElement)).toBe(true);
   });
 
   it("keeps the dialog open and says why when saving fails", async () => {
@@ -204,5 +208,127 @@ describe("Compile settings", () => {
     await userEvent.click(within(dialog).getByRole("button", { name: "Save" }));
     expect((await within(dialog).findByRole("alert")).textContent).toMatch(/could not be saved/);
     expect(screen.getByRole("dialog", { name: "Compile Settings" })).toBeTruthy();
+  });
+});
+
+/**
+ * A project whose `pendulum.json` is read and written like the core does, so edits to the file and
+ * changes through the dialog meet on disk.
+ */
+async function settingsProject(json: string) {
+  const p = fakeProject({ "main.tex": "\\documentclass{article}\n", "other.tex": "", "pendulum.json": json });
+  const info = (): WorkspaceInfo => {
+    const base = sampleWorkspace();
+    try {
+      const fields = JSON.parse(p.entries.get("pendulum.json")!) as Partial<WorkspaceInfo["settings"]>;
+      const mainFile = fields.mainFile ?? "main.tex";
+      return { ...base, mainFile, settings: { ...base.settings, hasFile: true, ...fields, mainFile } };
+    } catch {
+      const issues = [{ field: null, message: "pendulum.json isn't valid JSON." }];
+      return { ...base, settings: { ...base.settings, hasFile: true, writable: false, issues } };
+    }
+  };
+  p.platform.openWorkspace = async () => info();
+  const updateSettings = vi.fn(async (update: SettingsUpdate) => {
+    const fields = JSON.parse(p.entries.get("pendulum.json")!) as Record<string, unknown>;
+    for (const [key, value] of Object.entries(update)) if (value !== null) fields[key] = value;
+    p.entries.set("pendulum.json", JSON.stringify(fields));
+    return info();
+  });
+  p.platform.updateSettings = updateSettings;
+  const detectToolchain = vi.fn(async () => sampleToolchain());
+  p.platform.detectToolchain = detectToolchain;
+  await openWorkspace(p);
+  const disk = () => JSON.parse(p.entries.get("pendulum.json")!) as Record<string, unknown>;
+  return { ...p, updateSettings, detectToolchain, disk };
+}
+
+async function openSettingsFile() {
+  await userEvent.click(await item("pendulum.json"));
+  await editor("pendulum.json");
+}
+
+const replaceText = async (text: string) => {
+  const view = await editorView("pendulum.json");
+  act(() => view.dispatch({ changes: { from: 0, to: view.state.doc.length, insert: text } }));
+};
+const saveTab = () => userEvent.click(screen.getByRole("button", { name: "Save" }));
+const engineOf = (dialog: HTMLElement) => within(dialog).getByRole("combobox", { name: "Engine" }) as HTMLSelectElement;
+
+describe("Compile settings and the settings file in the editor", () => {
+  it("takes in a settings file repaired in the editor", async () => {
+    const p = await settingsProject("{ broken");
+    await openSettingsFile();
+    expect(await screen.findByText("pendulum.json isn't valid JSON.")).toBeTruthy();
+
+    await replaceText('{"engine":"xelatex"}');
+    await saveTab();
+    await waitFor(() => expect(screen.queryByText("pendulum.json isn't valid JSON.")).toBeNull());
+    // The engine changed, so what the project needs is checked again.
+    await waitFor(() => expect(p.detectToolchain).toHaveBeenCalledTimes(2));
+
+    const dialog = await openSettings();
+    expect(engineOf(dialog).disabled).toBe(false);
+    expect(engineOf(dialog).value).toBe("xelatex");
+  });
+
+  it("Check Again takes in a file fixed outside, keeping choices made in the dialog", async () => {
+    const p = await settingsProject('{"engine":"pdflatex"}');
+    const dialog = await openSettings();
+    await userEvent.selectOptions(within(dialog).getByRole("combobox", { name: "Bibliography" }), "biber");
+    p.entries.set("pendulum.json", '{"engine":"lualatex"}');
+    await userEvent.click(within(dialog).getByRole("button", { name: "Check Again" }));
+    await waitFor(() => expect(engineOf(dialog).value).toBe("lualatex"));
+    await userEvent.click(within(dialog).getByRole("button", { name: "Save" }));
+    // Only the choice made here is written, not the engine shown before.
+    expect(p.updateSettings).toHaveBeenCalledWith({ mainFile: null, engine: null, bibliography: "biber" });
+    await waitFor(() => expect(p.disk()).toEqual({ engine: "lualatex", bibliography: "biber" }));
+  });
+
+  it("updates an open tab of the file, so saving it later keeps the new settings", async () => {
+    const p = await settingsProject('{"engine":"pdflatex"}');
+    await openSettingsFile();
+    const dialog = await openSettings();
+    await userEvent.selectOptions(engineOf(dialog), "xelatex");
+    await userEvent.click(within(dialog).getByRole("button", { name: "Save" }));
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+
+    expect((await editorView("pendulum.json")).state.doc.toString()).toBe('{"engine":"xelatex"}');
+    await typeInEditor("pendulum.json", " ");
+    await saveTab();
+    await waitFor(() => expect(p.entries.get("pendulum.json")).toBe(' {"engine":"xelatex"}'));
+  });
+
+  it("refuses to change settings while the file has unsaved changes", async () => {
+    const p = await settingsProject('{"engine":"pdflatex"}');
+    await openSettingsFile();
+    await typeInEditor("pendulum.json", " ");
+
+    const dialog = await openSettings();
+    await userEvent.selectOptions(engineOf(dialog), "xelatex");
+    await userEvent.click(within(dialog).getByRole("button", { name: "Save" }));
+    expect((await within(dialog).findByRole("alert")).textContent).toMatch(/unsaved changes.*Save or close it first/);
+    await userEvent.click(within(dialog).getByRole("button", { name: "Cancel" }));
+
+    await contextMenu("other.tex", /main/i);
+    expect((await screen.findByText(/could not be set.*unsaved changes/)).textContent).toBeTruthy();
+    expect(p.updateSettings).not.toHaveBeenCalled();
+    expect((await editorView("pendulum.json")).state.doc.toString()).toBe(' {"engine":"pdflatex"}');
+  });
+
+  it("closes the tab when the changed file can't be read again", async () => {
+    const p = await settingsProject('{"engine":"pdflatex"}');
+    await openSettingsFile();
+    await contextMenu("other.tex", /main/i);
+    await waitFor(async () => expect((await editorView("pendulum.json")).state.doc.toString()).toContain("other.tex"));
+
+    p.platform.readText = async () => {
+      throw new Error("permission denied");
+    };
+    const dialog = await openSettings();
+    await userEvent.selectOptions(engineOf(dialog), "xelatex");
+    await userEvent.click(within(dialog).getByRole("button", { name: "Save" }));
+    await waitFor(() => expect(screen.queryByRole("tab", { name: /pendulum\.json/ })).toBeNull());
+    expect((await screen.findByText(/pendulum\.json was closed/)).textContent).toMatch(/permission denied/);
   });
 });

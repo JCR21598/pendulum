@@ -102,13 +102,16 @@ export function CompileSettingsDialog({
   onCancel(): void;
 }) {
   const { settings } = info;
-  const [mainFile, setMainFile] = useState(settings.mainFile ?? "");
-  const [engine, setEngine] = useState(settings.engine);
-  const [bibliography, setBibliography] = useState(settings.bibliography);
+  // Only what was changed here is kept, so the rest follows the file when it is read again.
+  const [edits, setEdits] = useState<Partial<SettingsUpdate>>({});
+  const mainFile = edits.mainFile ?? settings.mainFile ?? "";
+  const engine = edits.engine ?? settings.engine;
+  const bibliography = edits.bibliography ?? settings.bibliography;
+  const edit = (change: Partial<SettingsUpdate>) => setEdits((prev) => ({ ...prev, ...change }));
   const ids = { main: useId(), engine: useId(), bib: useId(), hint: useId(), tools: useId() };
 
   // The files offered as main: the current one and, when a choice is needed, every candidate.
-  const mains = [...new Set([settings.mainFile, ...settings.mainCandidates].filter((m): m is string => m !== null))];
+  const mains = [...new Set([settings.mainFile, ...settings.mainCandidates, mainFile].filter((m): m is string => !!m))];
   const update: SettingsUpdate = {
     mainFile: mainFile !== "" && mainFile !== settings.mainFile ? mainFile : null,
     engine: engine !== settings.engine ? engine : null,
@@ -127,7 +130,7 @@ export function CompileSettingsDialog({
         <p className="dialog-hint">Saved in pendulum.json, so everyone who opens this project builds it the same way.</p>
         {!settings.writable && (
           <p className="dialog-warning" role="alert">
-            pendulum.json can&apos;t be changed until it is fixed.
+            pendulum.json can&apos;t be changed until it is fixed. Fix it, then choose Check Again.
           </p>
         )}
         <div className="settings-grid">
@@ -140,7 +143,7 @@ export function CompileSettingsDialog({
             value={mainFile}
             aria-describedby={ids.hint}
             disabled={!settings.writable}
-            onChange={(e) => setMainFile(e.target.value)}
+            onChange={(e) => edit({ mainFile: e.target.value })}
           >
             {mainFile === "" && (
               <option value="" disabled>
@@ -160,7 +163,7 @@ export function CompileSettingsDialog({
             id={ids.engine}
             value={engine}
             disabled={!settings.writable}
-            onChange={(e) => setEngine(e.target.value as Engine)}
+            onChange={(e) => edit({ engine: e.target.value as Engine })}
           >
             {ENGINES.map(({ value, label }) => (
               <option key={value} value={value}>
@@ -175,7 +178,7 @@ export function CompileSettingsDialog({
             id={ids.bib}
             value={bibliography}
             disabled={!settings.writable}
-            onChange={(e) => setBibliography(e.target.value as Bibliography)}
+            onChange={(e) => edit({ bibliography: e.target.value as Bibliography })}
           >
             {BIBLIOGRAPHIES.map(({ value, label, program }) => (
               <option key={value} value={value}>
@@ -185,8 +188,8 @@ export function CompileSettingsDialog({
           </select>
         </div>
         <p id={ids.hint} className="dialog-hint">
-          {settings.mainCandidates.length > 1 && settings.mainFile === null
-            ? "Several files start a document. Choose the one Pendulum builds."
+          {settings.mainCandidates.length > 0 && settings.mainFile === null
+            ? "Choose the file Pendulum builds. Any other .tex file can be chosen from Files (right-click it)."
             : "Any .tex file can be made the main file from Files (right-click it)."}
         </p>
         {settings.issues.length > 0 && (

@@ -50,6 +50,10 @@ export type PdfProgress = { status: "loading" | "ready" } | { status: "missing" 
 /** A message for the status bar: what an operation did, or why it failed. */
 type Notice = { tone: "info" | "error"; text: string };
 
+/** The project's shared settings. Both the editor and the core (for Compile Settings) write it. */
+const SETTINGS_FILE = "pendulum.json";
+const SETTINGS_UNSAVED = `${SETTINGS_FILE} has unsaved changes in the editor. Save or close it first.`;
+
 /** The dialog on screen, if any. */
 type Dialog =
   | { kind: "create"; type: "file" | "folder"; folder: string }
@@ -225,7 +229,7 @@ function NoFileOpen() {
 
 function SettingsIssues({ info, onOpen }: { info: WorkspaceInfo; onOpen(): void }) {
   if (info.settings.issues.length === 0) return null;
-  const choose = info.settings.mainFile === null && info.settings.mainCandidates.length > 1;
+  const choose = info.settings.mainFile === null && info.settings.mainCandidates.length > 0;
   return (
     <section className="settings-issues" aria-label="Project settings problems">
       <ul>
@@ -264,6 +268,10 @@ export function Workspace() {
   const moves = useRef(0);
   /** Counts project switches, so replies about the previous project can be dropped. */
   const project = useRef(0);
+  /** Counts workspace infos taken in, so an older reply never replaces a newer one. */
+  const infos = useRef(0);
+  /** Changes to the settings file under way outside the editor, which takes no edits to it then. */
+  const [settingsWrites, setSettingsWrites] = useState(0);
   /** Counts file opens, so only the latest one shows its file. */
   const opening = useRef(0);
   const editorRef = useRef<EditorHandle>(null);
@@ -357,11 +365,25 @@ export function Workspace() {
     });
   }, []);
 
-  /** Take in what the core says the workspace is now; reload the PDF if the main file changed. */
+  /** Detect the toolchain again, showing it as being checked until the result is in. */
+  const recheckToolchain = useCallback(() => {
+    setToolchain(null);
+    setToolchainCheck((n) => n + 1);
+  }, []);
+
+  /**
+   * Take in what the core says the workspace is now. Reload the PDF if the main file changed, and
+   * check the toolchain again if what the project needs from it did.
+   */
   const applyInfo = useCallback(
     (info: WorkspaceInfo) => {
+      infos.current++;
       const current = live.current.load.status === "ready" ? live.current.load.loaded : null;
       patchLoaded((l) => ({ ...l, info }));
+      const before = current?.info.settings;
+      if (before && (before.engine !== info.settings.engine || before.bibliography !== info.settings.bibliography)) {
+        recheckToolchain();
+      }
       if (current && current.info.pdfFile !== info.pdfFile) {
         const at = project.current;
         live.current.pdf = { status: "loading" };
@@ -372,7 +394,34 @@ export function Workspace() {
         });
       }
     },
-    [platform, patchLoaded],
+    [platform, patchLoaded, recheckToolchain],
+  );
+
+  /** Read the workspace's description again, e.g. after its settings file was edited. */
+  const refreshInfo = useCallback(async () => {
+    const at = project.current;
+    try {
+      for (;;) {
+        const seen = infos.current;
+        const info = await platform.openWorkspace();
+        if (project.current !== at) return;
+        // Another reply came in meanwhile, and which is newer can't be told: ask again.
+        if (infos.current !== seen) continue;
+        applyInfo(info);
+        return;
+      }
+    } catch (error) {
+      if (project.current !== at) return;
+      setNotice({ tone: "error", text: `The project settings could not be read again: ${message(error)}` });
+    }
+  }, [platform, applyInfo]);
+
+  /** Files were saved from the editor: if the settings file is one, put its settings into effect. */
+  const onSaved = useCallback(
+    (paths: string[]) => {
+      if (paths.includes(SETTINGS_FILE)) void refreshInfo();
+    },
+    [refreshInfo],
   );
 
   const onPdfReady = useCallback(
@@ -400,13 +449,14 @@ export function Workspace() {
         pdf: pdfRef,
         activate,
         changed: onDocChange,
+        saved: onSaved,
         reload: () => {
           project.current++;
           live.current = { load: { status: "loading" }, pdf: { status: "loading" }, activePath: null };
           setGeneration((g) => g + 1);
         },
       }),
-    [platform, onDocChange, activate],
+    [platform, onDocChange, onSaved, activate],
   );
   useQaBridge(platform, qaTarget);
 
@@ -415,6 +465,51 @@ export function Workspace() {
   const unsaved = (within?: string) =>
     documents ? documents.paths().filter((p) => documents.isDirty(p) && (within === undefined || isWithin(p, within))) : [];
   const dirty = new Set(unsaved());
+
+  const settingsUnsaved = () => !!documents?.has(SETTINGS_FILE) && documents.isDirty(SETTINGS_FILE);
+
+  /**
+   * Bring an open settings file in step after the core wrote it, so saving its tab later can't put
+   * old settings back. If it can't be read, its tab closes rather than keep text that is out of date.
+   */
+  const syncSettingsTab = async () => {
+    if (!documents?.has(SETTINGS_FILE) || settingsUnsaved()) return;
+    const at = project.current;
+    setSettingsWrites((n) => n + 1);
+    try {
+      const { text } = await platform.readText(SETTINGS_FILE);
+      if (project.current !== at || !documents.has(SETTINGS_FILE) || settingsUnsaved()) return;
+      documents.reload(SETTINGS_FILE, text);
+      onDocChange();
+    } catch (error) {
+      if (project.current !== at || !documents.has(SETTINGS_FILE) || settingsUnsaved()) return;
+      dropTab(SETTINGS_FILE);
+      setNotice({ tone: "error", text: `${SETTINGS_FILE} was closed: it changed and could not be read again: ${message(error)}` });
+    } finally {
+      setSettingsWrites((n) => n - 1);
+    }
+  };
+
+  /**
+   * Change the shared settings through the core, keeping an open tab of the file in step. Refused
+   * while that tab has unsaved changes, since saving either one would undo the other. Says `saved`
+   * once written. Resolves `false` if another project was opened meanwhile.
+   */
+  const writeSettings = async (update: SettingsUpdate, saved: string): Promise<boolean> => {
+    if (settingsUnsaved()) throw new Error(SETTINGS_UNSAVED);
+    const at = project.current;
+    setSettingsWrites((n) => n + 1);
+    try {
+      const info = await platform.updateSettings(update);
+      if (project.current !== at) return false;
+      applyInfo(info);
+      setNotice({ tone: "info", text: saved });
+      await syncSettingsTab();
+      return project.current === at;
+    } finally {
+      setSettingsWrites((n) => n - 1);
+    }
+  };
 
   const closeDialog = () => {
     setDialog(null);
@@ -498,6 +593,9 @@ export function Workspace() {
 
   const move = (from: string, to: string) => {
     if (to === from) return closeDialog();
+    // Moving the main file updates its name in the settings file.
+    const main = loaded?.info.settings.mainFile;
+    if (main && isWithin(main, from) && settingsUnsaved()) return setDialogError(SETTINGS_UNSAVED);
     void change(
       () => platform.moveEntry(from, to),
       () => {
@@ -506,6 +604,7 @@ export function Workspace() {
         // The active file now, not when the move started: a file may have opened meanwhile.
         const active = live.current.activePath;
         if (active !== null && isWithin(active, from)) activate(rebase(active, from, to));
+        void syncSettingsTab();
         tree.moved(from, to);
         tree.reveal(to);
         setSelected(to);
@@ -532,42 +631,32 @@ export function Workspace() {
 
   const setMain = (path: string) => {
     const at = project.current;
-    platform.updateSettings({ mainFile: path, engine: null, bibliography: null }).then(
-      (info) => {
-        if (project.current !== at) return;
-        applyInfo(info);
-        setNotice({ tone: "info", text: `${path} is now the main file.` });
-      },
+    writeSettings({ mainFile: path, engine: null, bibliography: null }, `${path} is now the main file.`).catch(
       (error: unknown) =>
         project.current === at &&
         setNotice({ tone: "error", text: `The main file could not be set: ${message(error)}` }),
     );
   };
 
-  /** Detect the toolchain again, showing it as being checked until the result is in. */
-  const recheckToolchain = () => {
-    setToolchain(null);
-    setToolchainCheck((n) => n + 1);
-  };
-
   const saveCompileSettings = (update: SettingsUpdate) => {
     const at = project.current;
     setBusy(true);
-    platform.updateSettings(update).then(
-      (info) => {
-        if (project.current !== at) return;
-        setBusy(false);
-        applyInfo(info);
-        closeDialog();
-        recheckToolchain();
-        setNotice({ tone: "info", text: "Compile settings saved." });
-      },
+    setDialogError(null);
+    writeSettings(update, "Compile settings saved.").then(
+      (done) => done && closeDialog(),
       (error: unknown) => {
         if (project.current !== at) return;
         setBusy(false);
         setDialogError(`The settings could not be saved: ${message(error)}`);
       },
     );
+  };
+
+  /** Check Again: both the settings file and the installation may have been fixed since. */
+  const checkAgain = () => {
+    setDialogError(null);
+    void refreshInfo();
+    recheckToolchain();
   };
 
   const openCompileSettings = () => {
@@ -630,6 +719,7 @@ export function Workspace() {
     const results = await Promise.allSettled(paths.map((path) => documents.save(path, write)));
     if (project.current !== at) return false;
     onDocChange();
+    onSaved(paths.filter((_, i) => results[i]!.status === "fulfilled"));
     const failed = results.flatMap((result, i) => (result.status === "rejected" ? [[paths[i]!, message(result.reason)]] : []));
     if (failed.length === 0) {
       setNotice({ tone: "info", text: paths.length === 1 ? `Saved ${nameOf(paths[0]!)}.` : `Saved ${paths.length} files.` });
@@ -739,7 +829,7 @@ export function Workspace() {
                   documents={loaded.documents}
                   path={shownPath}
                   dirty={dirty.has(shownPath)}
-                  readOnly={switching}
+                  readOnly={switching || (settingsWrites > 0 && shownPath === SETTINGS_FILE)}
                   onDocChange={onDocChange}
                   tabId={tabId(openPaths.indexOf(shownPath))}
                   tabs={
@@ -863,7 +953,7 @@ export function Workspace() {
           busy={busy}
           error={dialogError}
           onSave={saveCompileSettings}
-          onRecheck={recheckToolchain}
+          onRecheck={checkAgain}
           onCancel={closeDialog}
         />
       )}

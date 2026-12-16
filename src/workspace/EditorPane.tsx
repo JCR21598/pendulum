@@ -103,13 +103,14 @@ export function EditorPane({
     };
   }, [documents]);
 
-  // A layout effect, so a file shown with flushSync (QA edits) is in the view when it returns.
+  // A layout effect, so a file shown with flushSync (QA edits) is in the view when it returns. It
+  // runs on every render: a file reloaded from disk gets a new state without the path changing.
   useLayoutEffect(() => {
     pathRef.current = path;
     const view = viewRef.current;
     const state = documents.state(path);
     if (view && view.state !== state) view.setState(state);
-  }, [documents, path]);
+  });
 
   useImperativeHandle(
     ref,
