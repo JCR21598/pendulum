@@ -9,6 +9,7 @@ export type TreeCommand = "open" | "newFile" | "newFolder" | "rename" | "trash" 
 
 export interface TreeHandle {
   focus(): void;
+  hasFocus(): boolean;
 }
 
 type EntryRow = Extract<TreeRow, { type: "entry" }>;
@@ -81,6 +82,7 @@ export function FileTree({
 
   useImperativeHandle(ref, () => ({
     focus: () => (focusTarget !== null ? items.current.get(focusTarget)?.focus() : listRef.current?.focus()),
+    hasFocus: () => !!listRef.current?.contains(document.activeElement),
   }));
 
   // Keyboard moves change the selection; focus follows once the row is rendered.

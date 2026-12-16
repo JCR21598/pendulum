@@ -117,9 +117,7 @@ export function workspaceQaTarget(parts: WorkspaceParts): QaTarget {
       }
       const paths = path === null ? documents.paths().filter((p) => documents.isDirty(p)) : [path];
       for (const p of paths) {
-        const text = documents.state(p).doc;
-        await parts.platform.writeText(p, text.toString());
-        documents.markSaved(p, text);
+        await documents.save(p, (at, text) => parts.platform.writeText(at, text));
         parts.changed(p);
       }
     },

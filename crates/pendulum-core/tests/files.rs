@@ -119,3 +119,23 @@ fn writes_do_not_follow_symlinks_out_of_the_scope() {
     assert_eq!(write_text(&scope, "link.tex", "x", 1024).unwrap_err().code, ErrorCode::PathRejected);
     assert_eq!(fs::read_to_string(outside.path().join("secret.tex")).unwrap(), "secret");
 }
+
+#[cfg(unix)]
+#[test]
+fn a_write_refused_by_the_os_says_why() {
+    use std::os::unix::fs::PermissionsExt;
+    let (dir, scope) = scope_with(&[]);
+    fs::create_dir(dir.path().join("locked")).unwrap();
+    fs::write(dir.path().join("locked/main.tex"), "old").unwrap();
+    fs::set_permissions(dir.path().join("locked"), fs::Permissions::from_mode(0o555)).unwrap();
+    let result = write_text(&scope, "locked/main.tex", "new", 1024);
+    fs::set_permissions(dir.path().join("locked"), fs::Permissions::from_mode(0o755)).unwrap();
+    // SAFETY: geteuid has no preconditions.
+    if unsafe { libc::geteuid() } == 0 {
+        return; // root ignores folder permissions
+    }
+    let error = result.unwrap_err();
+    assert_eq!(error.code, ErrorCode::PermissionDenied);
+    assert_eq!(error.message, "locked/main.tex could not be written: permission denied");
+    assert_eq!(fs::read_to_string(dir.path().join("locked/main.tex")).unwrap(), "old");
+}

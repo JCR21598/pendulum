@@ -116,7 +116,15 @@ impl Scope {
     fn replace_beneath(&self, rel: &str, inner: &Path, contents: &[u8]) -> Result<(), CoreError> {
         let (parent, file_name) = self.parent_beneath(rel, inner)?;
         let dir = parent.as_ref().unwrap_or(&self.dir);
-        let io = |_| CoreError::new(ErrorCode::Io, format!("{rel} could not be written"));
+        let io = |e: io::Error| match e.kind() {
+            ErrorKind::PermissionDenied | ErrorKind::ReadOnlyFilesystem => {
+                CoreError::new(ErrorCode::PermissionDenied, format!("{rel} could not be written: permission denied"))
+            }
+            ErrorKind::StorageFull | ErrorKind::QuotaExceeded => {
+                CoreError::new(ErrorCode::Io, format!("{rel} could not be written: the disk is full"))
+            }
+            _ => CoreError::new(ErrorCode::Io, format!("{rel} could not be written")),
+        };
         let target = dir.symlink_metadata(&file_name).map_err(opened(rel))?;
         if !target.is_file() {
             return Err(CoreError::path(format!("{rel} is not a regular file inside the allowed folder")));
