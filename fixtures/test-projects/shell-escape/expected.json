@@ -1,0 +1,11 @@
+{
+  "name": "shell-escape",
+  "category": "security",
+  "description": "Runs `touch` through \\write18. Shell escape must stay off, so the marker is never created.",
+  "engine": "pdflatex",
+  "mains": ["main.tex"],
+  "outcome": "blocked",
+  "security": {
+    "markers": ["pendulum-shell-escape-marker"]
+  }
+}

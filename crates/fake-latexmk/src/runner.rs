@@ -24,13 +24,24 @@ pub fn run_compiler(
     timeout: Duration,
     cancel: Option<Arc<AtomicBool>>,
 ) -> std::io::Result<RunOutcome> {
+    run_compiler_with_env(exe, args, cwd, timeout, cancel, &[])
+}
+
+/// Like [`run_compiler`], then sets each `env` pair on the child (overriding `shell_escape=f`).
+pub fn run_compiler_with_env(
+    exe: &Path,
+    args: &[String],
+    cwd: &Path,
+    timeout: Duration,
+    cancel: Option<Arc<AtomicBool>>,
+    env: &[(&str, &str)],
+) -> std::io::Result<RunOutcome> {
     let mut cmd = Command::new(exe);
-    cmd.args(args)
-        .current_dir(cwd)
-        .env("shell_escape", "f")
-        .stdin(Stdio::null())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped());
+    cmd.args(args).current_dir(cwd).env("shell_escape", "f");
+    for (key, value) in env {
+        cmd.env(key, value);
+    }
+    cmd.stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped());
 
     #[cfg(unix)]
     {

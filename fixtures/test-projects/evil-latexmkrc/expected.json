@@ -1,0 +1,11 @@
+{
+  "name": "evil-latexmkrc",
+  "category": "security",
+  "description": "`.latexmkrc` runs Perl that writes a marker file. latexmk runs with -norc, so the marker is never created.",
+  "engine": "pdflatex",
+  "mains": ["main.tex"],
+  "outcome": "blocked",
+  "security": {
+    "markers": ["pendulum-latexmkrc-marker"]
+  }
+}

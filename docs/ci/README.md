@@ -10,7 +10,8 @@ Runs on every pull request and every push to `main` on `ubuntu-latest`:
 
 - **`web`**: `npm ci`, `eslint .`, `tsc --noEmit`, `npm run test:web`, `npm run test:scripts`, `npm run build:web`.
 - **`rust`**: installs Tauri's Linux GTK/WebKit dev packages, `npm ci`, `cargo fmt --all --check`, `cargo clippy --workspace --all-targets --locked -- -D warnings`, `cargo test --workspace --locked`, `npx tauri build --bundles deb -- --locked`, and uploads `pendulum-linux-deb` (7-day retention).
-- **`check`**: final aggregator (`needs: [web, rust]`, `if: always()`) that succeeds only when both dependencies report `success`.
+- **`tex-security`**: installs `latexmk`, `texlive-latex-base` and `poppler-utils`, then runs the LaTeX build security tests (`cargo test -p fake-latexmk --test security --locked`) with `PENDULUM_REQUIRE_TEX=1`, so a missing TeX install fails the job instead of skipping. Escapes not blocked yet show as `XFAIL` warning annotations without failing the job (see [`fixtures/test-projects/README.md`](../../fixtures/test-projects/README.md#security-projects)).
+- **`check`**: final aggregator (`needs: [web, rust, tex-security]`, `if: always()`) that succeeds only when all dependencies report `success`.
 
 ### 2. Platform Build Smoke ([`.github/workflows/platform-smoke.yml`](../../.github/workflows/platform-smoke.yml))
 
@@ -43,14 +44,15 @@ gh workflow run platform-smoke.yml -f platform=windows
 
 GitHub Free for private repositories includes **2,000 Linux-equivalent minutes/month** and **500 MB** of artifact storage. Standard runner minute multipliers are **1×** (Linux), **2×** (Windows), and **10×** (macOS), with each job rounded up to whole minutes.
 
-### Measured run durations (PR #8, 2026-12-11)
+### Measured run durations (PR #8, 2026-12-11; `tex-security` from PR #13, 2026-12-13)
 
 | Workflow / Job | Runner | Cold duration | Warm duration | Billed min (cold / warm) | Artifact size |
 |---|---|---:|---:|---:|---:|
 | `CI` / `web` | `ubuntu-latest` (1×) | 23s | 34s | 1 / 1 | — |
 | `CI` / `rust` | `ubuntu-latest` (1×) | 10m 25s | 2m 38s | 11 / 3 | `pendulum-linux-deb` (8.26 MB) |
+| `CI` / `tex-security` | `ubuntu-latest` (1×) | 1m 06s | ~1m est. | 2 / ~1 | — |
 | `CI` / `check` | `ubuntu-latest` (1×) | 3s | 4s | 1 / 1 | — |
-| **CI total per run** | | | | **13 / 5** | **8.26 MB** |
+| **CI total per run** | | | | **15 / 6** | **8.26 MB** |
 | `Platform Build Smoke` / `linux` | `ubuntu-latest` (1×) | 8m 01s | ~4m est. | 9 / ~4 | `pendulum-smoke-linux-deb` (8.26 MB) |
 | `Platform Build Smoke` / `windows` | `windows-latest` (2×) | 15m 06s | ~6m est. | 32 / ~12 | `pendulum-smoke-windows-nsis` (4.97 MB) |
 | `Platform Build Smoke` / `macos` | `macos-latest` (10×) | 2m 46s | ~2m est. | 30 / ~20 | `pendulum-smoke-macos-app` (8.16 MB) |
@@ -58,9 +60,9 @@ GitHub Free for private repositories includes **2,000 Linux-equivalent minutes/m
 
 ### Monthly projection
 
-- **Regular CI**: assuming 60 PR/main runs/month (55 warm × 5 min + 5 cold × 13 min) = **340 billed min/month**.
+- **Regular CI**: assuming 60 PR/main runs/month (55 warm × 6 min + 5 cold × 15 min) = **405 billed min/month**.
 - **Platform Build Smoke**: 4.3 weekly runs + 2 manual dispatches/month (conservatively counting all 6 runs as cold: 6 × 71 min) = **426 billed min/month** (or ~297 min/month with typical warm caches).
-- **Combined estimate**: **~640–766 billed min/month** (**32–38%** of the 2,000-minute Free allowance), leaving >1,200 minutes/month of headroom.
+- **Combined estimate**: **~702–831 billed min/month** (**35–42%** of the 2,000-minute Free allowance), leaving >1,100 minutes/month of headroom.
 - **Artifact storage**: with 7-day retention, ~15 CI runs/week (~124 MB) plus 1–2 platform smoke runs/week (~21–43 MB) uses **~145–170 MB**, well within the **500 MB** Free storage limit.
 
 ## Verification record (2026-12-11)
