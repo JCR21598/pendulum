@@ -75,7 +75,9 @@ fn main() -> ExitCode {
         if let Some(pid_file) = &scenario.pid_file {
             // Spawn a child in the same process group so callers can verify process-group kills.
             if let Ok(child) = Command::new(&exe).arg(SLEEP_CHILD_FLAG).spawn() {
-                let _ = fs::write(pid_file, child.id().to_string());
+                // Callers may kill this process as soon as the file appears, so it must appear complete.
+                let partial = format!("{pid_file}.partial");
+                let _ = fs::write(&partial, child.id().to_string()).and_then(|()| fs::rename(&partial, pid_file));
             }
         }
         loop {
