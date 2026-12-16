@@ -1,7 +1,7 @@
 //! Test-only stand-in for `latexmk`.
 //!
-//! Reads `fake-latexmk.json` next to its own executable (so it works even when the caller runs
-//! with a cleared environment, as `pendulum-core::process` does), optionally sleeps or hangs
+//! Reads `fake-latexmk.json` next to the path it was launched by (so it works even when the caller
+//! runs with a cleared environment, as `pendulum-core::process` does), optionally sleeps or hangs
 //! with a child process, writes saved log/artifact files into `-outdir`, prints saved stdout and
 //! stderr, and exits with the configured exit code.
 
@@ -24,7 +24,7 @@ fn main() -> ExitCode {
         }
     }
 
-    let exe = match std::env::current_exe() {
+    let exe = match launch_path() {
         Ok(p) => p,
         Err(e) => {
             eprintln!("fake-latexmk: could not locate own executable: {e}");
@@ -110,6 +110,15 @@ fn main() -> ExitCode {
 
     let code = u8::try_from(scenario.exit_code).unwrap_or(1);
     ExitCode::from(code)
+}
+
+/// The path this program was launched by. Tests launch it through a symlink in the folder that holds
+/// the scenario file, and `current_exe` would follow that link on Linux.
+fn launch_path() -> std::io::Result<PathBuf> {
+    match std::env::args_os().next().map(PathBuf::from) {
+        Some(path) if path.is_absolute() => Ok(path),
+        _ => std::env::current_exe(),
+    }
 }
 
 fn parse_outdir(args: &[String]) -> Option<PathBuf> {
