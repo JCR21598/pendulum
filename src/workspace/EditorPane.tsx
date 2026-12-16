@@ -3,7 +3,7 @@ import { stex } from "@codemirror/legacy-modes/mode/stex";
 import { Compartment, EditorState } from "@codemirror/state";
 import { EditorView } from "@codemirror/view";
 import { basicSetup } from "codemirror";
-import { type Ref, useEffect, useImperativeHandle, useLayoutEffect, useRef } from "react";
+import { type ReactNode, type Ref, useEffect, useImperativeHandle, useLayoutEffect, useRef } from "react";
 import type { Documents } from "./documents";
 
 export interface EditorHandle {
@@ -21,6 +21,9 @@ const theme = EditorView.theme({
   "&.cm-focused": { outline: "none" },
   ".cm-cursor": { borderLeftColor: "var(--text)" },
 });
+
+/** The tab panel holding the editor; the selected tab controls it. */
+export const EDITOR_PANEL_ID = "editor-panel";
 
 /** The editor's accessible name, which names the file and changes when the file is renamed. */
 const label = new Compartment();
@@ -42,11 +45,15 @@ export function relabelEditorState(state: EditorState, path: string): EditorStat
 /**
  * CodeMirror 6 with LaTeX highlighting, showing the open file `path` from `documents`. Tab is left
  * to the browser (no indentWithTab), so keyboard users can always move focus out of the editor.
+ * `basicSetup` brings undo/redo, find/replace (Mod+F) and go to line (Mod+Alt+G).
  */
 export function EditorPane({
   documents,
   path,
   dirty,
+  tabs,
+  tabId,
+  actions,
   readOnly = false,
   onDocChange,
   ref,
@@ -54,6 +61,12 @@ export function EditorPane({
   documents: Documents;
   path: string;
   dirty: boolean;
+  /** The open files' tabs, shown above the editor. */
+  tabs?: ReactNode;
+  /** The id of the tab that shows `path`, which labels the editor's tab panel. */
+  tabId?: string;
+  /** Buttons for the file, such as Save, shown in the header. */
+  actions?: ReactNode;
   /** Drop edits, e.g. while another project is opening and these files are about to close. */
   readOnly?: boolean;
   /** Called after an edit changes the text of `path`. */
@@ -110,6 +123,7 @@ export function EditorPane({
 
   return (
     <section className="pane" aria-labelledby="editor-title">
+      {tabs}
       <header className="pane-header">
         <h2 id="editor-title" className="pane-title">
           {path}
@@ -120,12 +134,19 @@ export function EditorPane({
             </span>
           )}
         </h2>
+        {actions && <div className="pane-actions">{actions}</div>}
         <span className="pane-hint" aria-hidden="true">
           <kbd>{modLabel}</kbd>
           <kbd>1</kbd>
         </span>
       </header>
-      <div className="editor-host" ref={hostRef} />
+      <div
+        className="editor-host"
+        ref={hostRef}
+        id={tabId ? EDITOR_PANEL_ID : undefined}
+        role={tabId ? "tabpanel" : undefined}
+        aria-labelledby={tabId}
+      />
     </section>
   );
 }

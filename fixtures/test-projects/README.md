@@ -13,6 +13,12 @@ outcome (PDF text, page count, citations, raster figures, SyncTeX probe, and dia
 | `thesis` | ~177-page thesis (8 chapters, 49 figures, 300 bib entries, BibTeX and Biber variants) generated from `docs/spikes/desktop-stack/latex-bench/gen_fixtures.py`. |
 | `special-names` | Spaces and accented filenames (`chapters/capítulo 1.tex`), Unicode text, and XeLaTeX configured in `pendulum.json`. |
 
+## Generated projects
+
+| Project | Description |
+|---|---|
+| large file | One `main.tex` of about 40,000 lines (6.6 MB, under the editor's 8 MiB limit), made by repeating the thesis chapters. It checks that the editor stays usable with a far larger source than real projects have. Generate it with `node scripts/fixtures/large-file.mjs <out-dir> [--lines N]`; it isn't committed. |
+
 ## Broken projects
 
 | Project | Expected failure / warning |
