@@ -1,12 +1,13 @@
 import react from "@vitejs/plugin-react";
 import { defineConfig } from "vitest/config";
 
-// Tauri loads the dev server at a fixed port (see src-tauri/tauri.conf.json).
+// `npm run dev` picks a free port and passes it in PENDULUM_DEV_PORT (see scripts/dev.mjs), so
+// several checkouts can run their dev apps at once. Plain `vite` uses 1420, as in tauri.conf.json.
 export default defineConfig({
   plugins: [react()],
   clearScreen: false,
   server: {
-    port: 1420,
+    port: Number(process.env.PENDULUM_DEV_PORT) || 1420,
     strictPort: true,
     watch: { ignored: ["**/src-tauri/**", "**/target/**", "**/crates/**"] },
   },

@@ -14,6 +14,10 @@ Stories are tracked on the Pendulum Trello board.
 - Board: Pendulum Project (`6b0493d13faa1923651fae5e`, https://trello.com/b/0rKID5Tp/pendulum-project)
 - Post-merge column: `✅ Done` (`6b0493d13faa1923651fae56`)
 
-When a story's PR is merged, check each Acceptance Criterion against the merged PR and its tests,
-tick the ones that are met, comment the PR link and any AC that couldn't be confirmed, and move the
-card to the top of the post-merge column.
+Only Juan's explicit `cleanup` command for a story's PR starts the Trello update. A merge report alone
+does nothing. After the command, the Builder first verifies that the PR is merged, then delegates the
+update to the Trello cleanup role. The Builder never writes to Trello.
+
+The Trello cleanup role checks each Acceptance Criterion against the merged PR and its tests, ticks the
+ones that are met, comments the PR link and any AC that couldn't be confirmed, and moves the card to
+the top of the post-merge column.
