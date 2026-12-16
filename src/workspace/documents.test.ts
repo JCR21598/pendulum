@@ -49,6 +49,9 @@ describe("Documents", () => {
     expect(documents.isDirty("a.tex")).toBe(false);
     edit(documents, "a.tex", "one two");
     expect(documents.isDirty("a.tex")).toBe(true);
+    // Unsaved changes are never dropped.
+    expect(documents.reload("a.tex", "four")).toBe(false);
+    expect(documents.state("a.tex").doc.toString()).toBe("one two");
   });
 
   it("keeps the buffer and its unsaved state when a write fails", async () => {

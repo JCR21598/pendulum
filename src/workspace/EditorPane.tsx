@@ -90,7 +90,8 @@ export function EditorPane({
       parent: hostRef.current!,
       state: documents.state(pathRef.current),
       dispatchTransactions(transactions, view) {
-        if (readOnlyRef.current && transactions.some((tr) => tr.docChanged)) return;
+        const locked = readOnlyRef.current || documents.isLocked(pathRef.current);
+        if (locked && transactions.some((tr) => tr.docChanged)) return;
         view.update(transactions);
         documents.update(pathRef.current, view.state);
         if (transactions.some((tr) => tr.docChanged)) onDocChangeRef.current?.(pathRef.current);

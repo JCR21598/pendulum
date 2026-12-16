@@ -253,6 +253,9 @@ const replaceText = async (text: string) => {
   act(() => view.dispatch({ changes: { from: 0, to: view.state.doc.length, insert: text } }));
 };
 const saveTab = () => userEvent.click(screen.getByRole("button", { name: "Save" }));
+const tabText = async () => (await editorView("pendulum.json")).state.doc.toString();
+/** Let everything that can finish do so. */
+const settle = () => act(() => new Promise((resolve) => setTimeout(resolve, 30)));
 const engineOf = (dialog: HTMLElement) => within(dialog).getByRole("combobox", { name: "Engine" }) as HTMLSelectElement;
 
 describe("Compile settings and the settings file in the editor", () => {
@@ -330,5 +333,111 @@ describe("Compile settings and the settings file in the editor", () => {
     await userEvent.click(within(dialog).getByRole("button", { name: "Save" }));
     await waitFor(() => expect(screen.queryByRole("tab", { name: /pendulum\.json/ })).toBeNull());
     expect((await screen.findByText(/pendulum\.json was closed/)).textContent).toMatch(/permission denied/);
+  });
+
+  it("Check Again reloads an open tab of a file fixed outside", async () => {
+    const p = await settingsProject('{"engine":"pdflatex"}');
+    await openSettingsFile();
+    p.entries.set("pendulum.json", '{"engine":"xelatex"}');
+    const dialog = await openSettings();
+    await userEvent.click(within(dialog).getByRole("button", { name: "Check Again" }));
+    await waitFor(() => expect(engineOf(dialog).value).toBe("xelatex"));
+    await waitFor(async () => expect(await tabText()).toBe('{"engine":"xelatex"}'));
+    await userEvent.click(within(dialog).getByRole("button", { name: "Close" }));
+
+    await typeInEditor("pendulum.json", " ");
+    await saveTab();
+    await waitFor(() => expect(p.entries.get("pendulum.json")).toBe(' {"engine":"xelatex"}'));
+  });
+
+  it("Check Again keeps unsaved changes and warns that the file changed under them", async () => {
+    const p = await settingsProject('{"engine":"pdflatex"}');
+    await openSettingsFile();
+    await typeInEditor("pendulum.json", " ");
+    p.entries.set("pendulum.json", '{"engine":"xelatex"}');
+    const dialog = await openSettings();
+    await userEvent.click(within(dialog).getByRole("button", { name: "Check Again" }));
+    expect(await screen.findByText(/changed on disk while its tab has unsaved changes/)).toBeTruthy();
+    expect(await tabText()).toBe(' {"engine":"pdflatex"}');
+  });
+
+  it("keeps the latest of two overlapping changes when the first reload is slow", async () => {
+    const p = await settingsProject('{"mainFile":"main.tex"}');
+    await openSettingsFile();
+    const readText = p.platform.readText;
+    const held: Array<() => void> = [];
+    p.platform.readText = async (path) => {
+      const file = await readText(path); // what is on disk now, delivered late
+      if (held.length === 0) await new Promise<void>((resolve) => held.push(resolve));
+      return file;
+    };
+    await contextMenu("other.tex", /main/i);
+    await waitFor(() => expect(held).toHaveLength(1));
+    await contextMenu("main.tex", /main/i);
+    await settle();
+    held[0]!();
+
+    await waitFor(() => expect(p.updateSettings).toHaveBeenCalledTimes(2));
+    await waitFor(async () => expect(await tabText()).toBe('{"mainFile":"main.tex"}'));
+    await settle();
+    expect(await tabText()).toBe(p.entries.get("pendulum.json"));
+    await typeInEditor("pendulum.json", " ");
+    await saveTab();
+    await waitFor(() => expect(p.entries.get("pendulum.json")).toBe(' {"mainFile":"main.tex"}'));
+  });
+
+  it("doesn't let an editor save under way overwrite settings changed after it", async () => {
+    const p = await settingsProject('{"engine":"pdflatex"}');
+    await openSettingsFile();
+    const writeText = p.platform.writeText;
+    let finish = () => {};
+    p.platform.writeText = async (path, text) => {
+      await new Promise<void>((resolve) => (finish = resolve));
+      await writeText(path, text);
+    };
+    await replaceText('{"engine":"xelatex"}');
+    await saveTab();
+    await replaceText('{"engine":"pdflatex"}'); // back to the text last known as saved
+
+    const dialog = await openSettings();
+    await userEvent.selectOptions(engineOf(dialog), "lualatex");
+    await userEvent.click(within(dialog).getByRole("button", { name: "Save" }));
+    await settle();
+    expect(p.updateSettings).not.toHaveBeenCalled(); // waits for the save
+    finish();
+
+    // The save wrote xelatex, so the tab's text is now an unsaved change: nothing is overwritten.
+    expect((await within(dialog).findByRole("alert")).textContent).toMatch(/unsaved changes/);
+    expect(p.updateSettings).not.toHaveBeenCalled();
+    expect(p.disk()).toEqual({ engine: "xelatex" });
+    expect(await tabText()).toBe('{"engine":"pdflatex"}');
+  });
+
+  it("opens the file as it is after a change under way", async () => {
+    const p = await settingsProject('{"mainFile":"main.tex"}');
+    const { updateSettings } = p;
+    let finish = () => {};
+    p.platform.updateSettings = async (update) => {
+      await new Promise<void>((resolve) => (finish = resolve));
+      return updateSettings(update);
+    };
+    await contextMenu("other.tex", /main/i);
+    await userEvent.click(await item("pendulum.json"));
+    finish();
+    await editor("pendulum.json");
+    expect(await tabText()).toBe('{"mainFile":"other.tex"}');
+  });
+
+  it("refuses to move the main file while the settings file has unsaved changes", async () => {
+    const p = await settingsProject('{"mainFile":"main.tex"}');
+    await openSettingsFile();
+    await typeInEditor("pendulum.json", " ");
+    await contextMenu("main.tex", /rename/i);
+    const dialog = screen.getByRole("dialog");
+    const name = within(dialog).getByRole("textbox");
+    await userEvent.clear(name);
+    await userEvent.type(name, "thesis.tex{Enter}");
+    expect((await within(dialog).findByRole("alert")).textContent).toMatch(/unsaved changes/);
+    expect(p.entries.has("main.tex")).toBe(true);
   });
 });
