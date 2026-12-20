@@ -10,6 +10,7 @@ import type {
   WorkspaceInfo,
 } from "../platform";
 import { Modal } from "./dialogs";
+import { Select } from "./Select";
 
 /** The toolchain as the workspace knows it: not checked yet, the check failed, or its result. */
 export type ToolchainState = ToolchainStatus | "error" | null;
@@ -36,6 +37,26 @@ const PROGRAM_LABELS: Record<Program, string> = {
   biber: "Biber",
   synctex: "SyncTeX",
 };
+
+const PROGRAM_USES: Record<Program, string> = {
+  latexmk: "Runs the other programs in the right order",
+  pdflatex: "Engine: turns .tex into PDF",
+  xelatex: "Engine: can use this computer's fonts",
+  lualatex: "Engine: can use this computer's fonts and Lua",
+  bibtex: "Formats the bibliography (classic)",
+  biber: "Formats the bibliography (biblatex)",
+  synctex: "Links places in the PDF to the source",
+};
+
+/** A program's own version: TeX engines put the TeX and e-TeX versions they extend before it. */
+function shortVersion(version: string): string {
+  return version.replace(/^3\.14\d*-2\.\d+-(?=\d)/, "");
+}
+
+/** The folder a program is in, from its path on any platform. */
+function folderOf(path: string): string {
+  return path.replace(/[\\/][^\\/]*$/, "");
+}
 
 export function distributionLabel(distribution: Distribution): string {
   const name = { texLive: "TeX Live", macTex: "MacTeX", miktex: "MiKTeX" }[distribution.kind];
@@ -66,17 +87,50 @@ export function ToolchainBadge({ status, onOpen }: { status: ToolchainState; onO
   );
 }
 
-function ToolRow({ tool }: { tool: ToolStatus }) {
-  const state =
-    tool.state === "ready" ? (tool.version ?? "found") : tool.state === "failed" ? "doesn't run" : "not found";
+/** Every program Pendulum can use: what it is for, what was found, and where. */
+function ToolDetails({ tools }: { tools: ToolStatus[] }) {
+  const found = tools.filter((t) => t.path !== null);
+  const home = found[0] && folderOf(found[0].path!);
   return (
-    <tr>
-      <th scope="row">{PROGRAM_LABELS[tool.program]}</th>
-      <td className={tool.state === "ready" ? "tool-ok" : "tool-warn"}>{state}</td>
-      <td className="tool-path" title={tool.problem ?? undefined}>
-        {tool.path ?? "—"}
-      </td>
-    </tr>
+    <details className="tool-details">
+      <summary>Details</summary>
+      <table className="tool-table">
+        <thead>
+          <tr>
+            <th scope="col">Program</th>
+            <th scope="col">What it does</th>
+            <th scope="col">Version</th>
+          </tr>
+        </thead>
+        <tbody>
+          {tools.map(({ program, state, version, problem }) => (
+            <tr key={program}>
+              <th scope="row">{PROGRAM_LABELS[program]}</th>
+              <td>{PROGRAM_USES[program]}</td>
+              {state === "ready" ? (
+                <td title={version ?? undefined}>{version ? shortVersion(version) : "found"}</td>
+              ) : (
+                <td className="tool-warn" title={problem ?? undefined}>
+                  {state === "failed" ? "doesn't run" : "not found"}
+                </td>
+              )}
+            </tr>
+          ))}
+        </tbody>
+      </table>
+      {home && (
+        <p className="dialog-hint tool-location">
+          Installed in <code>{home}</code>
+        </p>
+      )}
+      {found
+        .filter((t) => folderOf(t.path!) !== home)
+        .map((t) => (
+          <p key={t.program} className="dialog-hint tool-location">
+            {PROGRAM_LABELS[t.program]} is in <code>{folderOf(t.path!)}</code>
+          </p>
+        ))}
+    </details>
   );
 }
 
@@ -87,6 +141,7 @@ function ToolRow({ tool }: { tool: ToolStatus }) {
 export function CompileSettingsDialog({
   info,
   toolchain,
+  checking,
   busy,
   error,
   onSave,
@@ -95,6 +150,8 @@ export function CompileSettingsDialog({
 }: {
   info: WorkspaceInfo;
   toolchain: ToolchainState;
+  /** The installation is being checked again; `toolchain` is the result before that. */
+  checking: boolean;
   busy: boolean;
   error: string | null;
   onSave(update: SettingsUpdate): void;
@@ -119,6 +176,8 @@ export function CompileSettingsDialog({
   };
   const changed = update.mainFile !== null || update.engine !== null || update.bibliography !== null;
 
+  const waiting = checking || toolchain === null;
+
   const submit = (event: FormEvent) => {
     event.preventDefault();
     if (changed && !busy && settings.writable) onSave(update);
@@ -134,58 +193,45 @@ export function CompileSettingsDialog({
           </p>
         )}
         <div className="settings-grid">
-          <label htmlFor={ids.main} className="field-label">
+          <span id={ids.main} className="field-label">
             Main file
-          </label>
-          <select
-            id={ids.main}
-            data-autofocus
+          </span>
+          <Select
+            labelledBy={ids.main}
+            describedBy={ids.hint}
+            autoFocus
             value={mainFile}
-            aria-describedby={ids.hint}
+            options={mains.map((m) => ({ value: m, label: m }))}
+            placeholder="Choose the main file…"
             disabled={!settings.writable}
-            onChange={(e) => edit({ mainFile: e.target.value })}
-          >
-            {mainFile === "" && (
-              <option value="" disabled>
-                Choose the main file…
-              </option>
-            )}
-            {mains.map((m) => (
-              <option key={m} value={m}>
-                {m}
-              </option>
-            ))}
-          </select>
-          <label htmlFor={ids.engine} className="field-label">
+            onChange={(value) => edit({ mainFile: value })}
+          />
+          <span id={ids.engine} className="field-label">
             Engine
-          </label>
-          <select
-            id={ids.engine}
+          </span>
+          <Select
+            labelledBy={ids.engine}
             value={engine}
+            options={ENGINES.map(({ value, label }) => ({
+              value,
+              label: missing(toolchain, value) ? `${label} (not installed)` : label,
+            }))}
             disabled={!settings.writable}
-            onChange={(e) => edit({ engine: e.target.value as Engine })}
-          >
-            {ENGINES.map(({ value, label }) => (
-              <option key={value} value={value}>
-                {missing(toolchain, value) ? `${label} (not installed)` : label}
-              </option>
-            ))}
-          </select>
-          <label htmlFor={ids.bib} className="field-label">
+            onChange={(value) => edit({ engine: value })}
+          />
+          <span id={ids.bib} className="field-label">
             Bibliography
-          </label>
-          <select
-            id={ids.bib}
+          </span>
+          <Select
+            labelledBy={ids.bib}
             value={bibliography}
+            options={BIBLIOGRAPHIES.map(({ value, label, program }) => ({
+              value,
+              label: missing(toolchain, program) ? `${label} (not installed)` : label,
+            }))}
             disabled={!settings.writable}
-            onChange={(e) => edit({ bibliography: e.target.value as Bibliography })}
-          >
-            {BIBLIOGRAPHIES.map(({ value, label, program }) => (
-              <option key={value} value={value}>
-                {missing(toolchain, program) ? `${label} (not installed)` : label}
-              </option>
-            ))}
-          </select>
+            onChange={(value) => edit({ bibliography: value })}
+          />
         </div>
         <p id={ids.hint} className="dialog-hint">
           {settings.mainCandidates.length > 0 && settings.mainFile === null
@@ -212,10 +258,20 @@ export function CompileSettingsDialog({
                 </span>
               )}
             </h3>
-            <button type="button" disabled={toolchain === null} onClick={onRecheck}>
-              {toolchain === null ? "Checking…" : "Check Again"}
+            {/* Stays enabled for focus, and keeps its size: the spinner takes the label's place. */}
+            <button
+              type="button"
+              className={waiting ? "check-again check-again-busy" : "check-again"}
+              aria-disabled={waiting}
+              onClick={() => !waiting && onRecheck()}
+            >
+              <span>Check Again</span>
             </button>
           </div>
+          <p className="visually-hidden" role="status">
+            {waiting ? "Checking the TeX installation…" : ""}
+          </p>
+          {toolchain === null && <p className="dialog-hint">Looking for LaTeX on this computer…</p>}
           {toolchain === "error" && (
             <p className="dialog-warning" role="alert">
               The TeX installation couldn&apos;t be checked.
@@ -223,20 +279,6 @@ export function CompileSettingsDialog({
           )}
           {toolchain !== null && toolchain !== "error" && (
             <>
-              <table className="tool-table">
-                <thead>
-                  <tr>
-                    <th scope="col">Program</th>
-                    <th scope="col">Version</th>
-                    <th scope="col">Location</th>
-                  </tr>
-                </thead>
-                <tbody>
-                  {toolchain.tools.map((tool) => (
-                    <ToolRow key={tool.program} tool={tool} />
-                  ))}
-                </tbody>
-              </table>
               {toolchain.issues.length > 0 ? (
                 <ul className="issue-list" aria-label="Build problems">
                   {toolchain.issues.map((issue) => (
@@ -246,8 +288,14 @@ export function CompileSettingsDialog({
                   ))}
                 </ul>
               ) : (
-                <p className="dialog-hint">Everything this project needs is installed.</p>
+                <p className="dialog-hint">
+                  <span className="tool-ok" aria-hidden="true">
+                    ✓
+                  </span>{" "}
+                  Everything this project needs is installed.
+                </p>
               )}
+              <ToolDetails tools={toolchain.tools} />
             </>
           )}
         </section>

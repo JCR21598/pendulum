@@ -732,15 +732,76 @@ button.danger {
   margin-top: 12px;
 }
 
-.settings-grid select {
-  font: inherit;
-  font-size: 13px;
-  padding: 4px 6px;
-  color: var(--text);
-  background: var(--surface-2);
-  border: 1px solid var(--border);
-  border-radius: 6px;
+.select {
   min-width: 0;
+}
+
+.select-field {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  width: 100%;
+  padding: 5px 8px 5px 10px;
+  font-size: 13px;
+  text-align: left;
+  background: var(--surface-2);
+}
+
+.select-field[aria-expanded="true"] {
+  border-color: var(--accent);
+}
+
+.select-value {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.select-placeholder {
+  color: var(--text-muted);
+}
+
+.select-arrow {
+  flex: none;
+  width: 12px;
+  height: 12px;
+  fill: none;
+  stroke: var(--text-muted);
+  stroke-width: 1.5;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+
+/* Placed under (or over) its field by Select.tsx. */
+.select-list {
+  min-width: 0;
+  overflow-y: auto;
+}
+
+.select-option {
+  position: relative;
+  padding: 5px 26px 5px 6px;
+  font-size: 13px;
+  border-radius: 4px;
+  overflow-wrap: anywhere;
+  cursor: pointer;
+}
+
+.select-active {
+  background: var(--selected);
+}
+
+.select-option[aria-selected="true"] {
+  font-weight: 500;
+}
+
+.select-option[aria-selected="true"]::after {
+  content: "✓";
+  position: absolute;
+  right: 8px;
+  color: var(--accent);
 }
 
 .issue-list {
@@ -782,17 +843,63 @@ button.danger {
   color: var(--text-muted);
 }
 
+.check-again {
+  position: relative;
+}
+
+.check-again-busy {
+  cursor: default;
+}
+
+.check-again-busy span {
+  opacity: 0;
+}
+
+.check-again-busy::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  width: 12px;
+  height: 12px;
+  margin: auto;
+  border: 2px solid var(--border);
+  border-top-color: var(--accent);
+  border-radius: 50%;
+  animation: spin 0.7s linear infinite;
+}
+
+@keyframes spin {
+  to {
+    transform: rotate(1turn);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .check-again-busy::after {
+    animation-duration: 3s;
+  }
+}
+
+.tool-details {
+  margin-top: 8px;
+  font-size: 12px;
+}
+
+.tool-details summary {
+  width: max-content;
+  color: var(--text-muted);
+  cursor: pointer;
+}
+
 .tool-table {
   width: 100%;
   margin-top: 8px;
   border-collapse: collapse;
-  font-size: 12px;
-  table-layout: fixed;
 }
 
 .tool-table th,
 .tool-table td {
-  padding: 3px 8px 3px 0;
+  padding: 3px 12px 3px 0;
   text-align: left;
   vertical-align: top;
 }
@@ -803,29 +910,22 @@ button.danger {
   border-bottom: 1px solid var(--border);
 }
 
-.tool-table th:first-child {
-  width: 22%;
-}
-
-.tool-table th:nth-child(2) {
-  width: 28%;
-}
-
 .tool-table tbody th {
   font-weight: 500;
 }
 
 .tool-ok {
-  font-family: var(--font-mono);
-  overflow-wrap: anywhere;
+  color: var(--ok);
 }
 
 .tool-warn {
   color: var(--warn);
 }
 
-.tool-path {
-  font-family: var(--font-mono);
-  color: var(--text-muted);
+.tool-location {
   overflow-wrap: anywhere;
+}
+
+.tool-location code {
+  font-family: var(--font-mono);
 }

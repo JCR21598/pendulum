@@ -1,7 +1,7 @@
 import { act, cleanup, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import type { SettingsUpdate, ToolchainIssue, WorkspaceInfo } from "../platform/bindings";
+import type { SettingsUpdate, ToolchainIssue, ToolchainStatus, WorkspaceInfo } from "../platform/bindings";
 import { PlatformProvider } from "../platform/context";
 import type { Platform } from "../platform/platform";
 import { fakePlatform, sampleToolchain, sampleWorkspace } from "../test/fakePlatform";
@@ -46,6 +46,16 @@ async function openSettings(badge = "TeX Live 2026") {
   return screen.getByRole("dialog", { name: "Compile Settings" });
 }
 
+const field = (dialog: HTMLElement, name: string) =>
+  within(dialog).getByRole("combobox", { name }) as HTMLButtonElement;
+const labels = () => screen.getAllByRole("option").map((o) => o.textContent);
+
+/** Picks `option` in the dropdown called `name`. */
+async function choose(dialog: HTMLElement, name: string, option: string) {
+  await userEvent.click(field(dialog, name));
+  await userEvent.click(screen.getByRole("option", { name: option }));
+}
+
 /** A platform whose settings updates are applied to the workspace it reports, like the core. */
 function savingPlatform(start: WorkspaceInfo, overrides: Partial<Platform> = {}) {
   let info = start;
@@ -72,7 +82,7 @@ function savingPlatform(start: WorkspaceInfo, overrides: Partial<Platform> = {})
 }
 
 describe("Compile settings", () => {
-  it("lists every program with its version and location", async () => {
+  it("lists every program with its use and version, and where they are", async () => {
     renderWorkspace(fakePlatform({ detectToolchain: async () => sampleToolchain(["biber"]) }));
     const dialog = await openSettings();
 
@@ -87,9 +97,21 @@ describe("Compile settings", () => {
       "Biber",
       "SyncTeX",
     ]);
-    expect(cells[0]).toEqual(["4.87", "/usr/local/texlive/2026/bin/latexmk"]);
-    expect(cells[5]).toEqual(["not found", "—"]);
+    expect(cells[0]).toEqual(["Runs the other programs in the right order", "4.87"]);
+    // Without the TeX and e-TeX versions the engine's banner puts before its own.
+    expect(cells[1]![1]).toBe("1.40.29");
+    expect(cells[5]![1]).toBe("not found");
+    expect(within(dialog).getByText("/usr/local/texlive/2026/bin")).toBeTruthy();
+    expect(within(dialog).getByText("Everything this project needs is installed.")).toBeTruthy();
     expect(within(dialog).getByRole("heading", { level: 3 }).textContent).toBe("TeX installation · TeX Live 2026");
+  });
+
+  it("says which programs are in another folder", async () => {
+    const status = sampleToolchain();
+    status.tools.find((t) => t.program === "biber")!.path = "/opt/biber/bin/biber";
+    renderWorkspace(fakePlatform({ detectToolchain: async () => status }));
+    const dialog = await openSettings();
+    expect(within(dialog).getByText("/opt/biber/bin").parentElement!.textContent).toBe("Biber is in /opt/biber/bin");
   });
 
   it("shows what needs fixing and marks programs that aren't installed", async () => {
@@ -117,9 +139,8 @@ describe("Compile settings", () => {
       "This project uses xelatex, which isn't installed.",
       "SyncTeX isn't available.",
     ]);
-    const engine = within(dialog).getByRole("combobox", { name: "Engine" });
-    expect(within(engine).getByRole("option", { name: "XeLaTeX (not installed)" })).toBeTruthy();
-    expect(within(engine).getByRole("option", { name: "pdfLaTeX" })).toBeTruthy();
+    await userEvent.click(field(dialog, "Engine"));
+    expect(labels()).toEqual(["pdfLaTeX", "XeLaTeX (not installed)", "LuaLaTeX"]);
   });
 
   it("saves only the settings that changed, then checks the installation again", async () => {
@@ -130,8 +151,8 @@ describe("Compile settings", () => {
     const save = within(dialog).getByRole("button", { name: "Save" });
     expect((save as HTMLButtonElement).disabled).toBe(true);
 
-    await userEvent.selectOptions(within(dialog).getByRole("combobox", { name: "Engine" }), "lualatex");
-    await userEvent.selectOptions(within(dialog).getByRole("combobox", { name: "Bibliography" }), "biber");
+    await choose(dialog, "Engine", "LuaLaTeX");
+    await choose(dialog, "Bibliography", "Biber");
     await userEvent.click(save);
 
     expect(updateSettings).toHaveBeenCalledWith({ mainFile: null, engine: "lualatex", bibliography: "biber" });
@@ -141,8 +162,8 @@ describe("Compile settings", () => {
 
     // The dialog opens with what was saved.
     const again = await openSettings();
-    expect((within(again).getByRole("combobox", { name: "Engine" }) as HTMLSelectElement).value).toBe("lualatex");
-    expect((within(again).getByRole("combobox", { name: "Bibliography" }) as HTMLSelectElement).value).toBe("biber");
+    expect(field(again, "Engine").textContent).toBe("LuaLaTeX");
+    expect(field(again, "Bibliography").textContent).toBe("Biber");
   });
 
   it("asks for a choice when several files could be the main file", async () => {
@@ -160,29 +181,50 @@ describe("Compile settings", () => {
     expect(await screen.findByText(message)).toBeTruthy();
     await userEvent.click(screen.getByRole("button", { name: "Choose Main File…" }));
     const dialog = screen.getByRole("dialog", { name: "Compile Settings" });
-    const main = within(dialog).getByRole("combobox", { name: "Main file" }) as HTMLSelectElement;
-    expect(main.value).toBe("");
-    expect(within(main).getAllByRole("option").map((o) => o.textContent)).toEqual([
-      "Choose the main file…",
-      "paper.tex",
-      "talk.tex",
-    ]);
+    const main = field(dialog, "Main file");
+    expect(document.activeElement).toBe(main);
+    expect(main.textContent).toBe("Choose the main file…");
+    await userEvent.click(main);
+    expect(labels()).toEqual(["paper.tex", "talk.tex"]);
     expect(within(dialog).getByText(/Choose the file Pendulum builds/)).toBeTruthy();
     expect((within(dialog).getByRole("button", { name: "Save" }) as HTMLButtonElement).disabled).toBe(true);
 
-    await userEvent.selectOptions(main, "talk.tex");
+    await userEvent.click(screen.getByRole("option", { name: "talk.tex" }));
     await userEvent.click(within(dialog).getByRole("button", { name: "Save" }));
     expect(updateSettings).toHaveBeenCalledWith({ mainFile: "talk.tex", engine: null, bibliography: null });
     await waitFor(() => expect(screen.queryByText(message)).toBeNull());
   });
 
-  it("checks the installation again on request", async () => {
+  it("keeps the last result in place while checking again", async () => {
+    let finish: (status: ToolchainStatus) => void = () => {};
     const detectToolchain = vi.fn(async () => sampleToolchain());
     renderWorkspace(fakePlatform({ detectToolchain }));
     const dialog = await openSettings();
+    detectToolchain.mockImplementationOnce(() => new Promise((resolve) => (finish = resolve)));
+    const button = within(dialog).getByRole("button", { name: "Check Again" });
+    await userEvent.click(button);
+
+    expect(within(dialog).getByRole("status").textContent).toBe("Checking the TeX installation…");
+    expect(within(dialog).getAllByRole("row")).toHaveLength(8);
+    expect(within(dialog).getByText("Everything this project needs is installed.")).toBeTruthy();
+    // It keeps focus, and doesn't start a second check.
+    expect(document.activeElement).toBe(button);
+    await userEvent.click(button);
+    expect(detectToolchain).toHaveBeenCalledTimes(2);
+
+    await act(async () => finish(sampleToolchain(["biber"])));
+    expect(within(dialog).getByRole("status").textContent).toBe("");
+    expect(within(dialog).getByText("not found")).toBeTruthy();
+  });
+
+  it("can check again after a check failed", async () => {
+    const detectToolchain = vi.fn(async () => sampleToolchain());
+    detectToolchain.mockRejectedValueOnce(new Error("crashed"));
+    renderWorkspace(fakePlatform({ detectToolchain }));
+    const dialog = await openSettings("LaTeX check failed");
+    expect(within(dialog).getByRole("alert").textContent).toMatch(/couldn't be checked/);
     await userEvent.click(within(dialog).getByRole("button", { name: "Check Again" }));
-    await waitFor(() => expect(detectToolchain).toHaveBeenCalledTimes(2));
-    expect(await within(dialog).findByRole("button", { name: "Check Again" })).toBeTruthy();
+    expect(await within(dialog).findByText("Everything this project needs is installed.")).toBeTruthy();
   });
 
   it("can't change a settings file it can't read", async () => {
@@ -192,7 +234,7 @@ describe("Compile settings", () => {
     const dialog = await openSettings();
     expect(within(dialog).getByRole("alert").textContent).toMatch(/can't be changed until it is fixed/);
     for (const name of ["Main file", "Engine", "Bibliography"]) {
-      expect((within(dialog).getByRole("combobox", { name }) as HTMLSelectElement).disabled).toBe(true);
+      expect(field(dialog, name).disabled).toBe(true);
     }
     // Focus still moves into the dialog, to a control that works.
     expect(dialog.contains(document.activeElement)).toBe(true);
@@ -204,7 +246,7 @@ describe("Compile settings", () => {
     });
     renderWorkspace(fakePlatform({ updateSettings }));
     const dialog = await openSettings();
-    await userEvent.selectOptions(within(dialog).getByRole("combobox", { name: "Engine" }), "xelatex");
+    await choose(dialog, "Engine", "XeLaTeX");
     await userEvent.click(within(dialog).getByRole("button", { name: "Save" }));
     expect((await within(dialog).findByRole("alert")).textContent).toMatch(/could not be saved/);
     expect(screen.getByRole("dialog", { name: "Compile Settings" })).toBeTruthy();
@@ -256,7 +298,7 @@ const saveTab = () => userEvent.click(screen.getByRole("button", { name: "Save" 
 const tabText = async () => (await editorView("pendulum.json")).state.doc.toString();
 /** Let everything that can finish do so. */
 const settle = () => act(() => new Promise((resolve) => setTimeout(resolve, 30)));
-const engineOf = (dialog: HTMLElement) => within(dialog).getByRole("combobox", { name: "Engine" }) as HTMLSelectElement;
+const engineOf = (dialog: HTMLElement) => field(dialog, "Engine");
 
 describe("Compile settings and the settings file in the editor", () => {
   it("takes in a settings file repaired in the editor", async () => {
@@ -272,16 +314,16 @@ describe("Compile settings and the settings file in the editor", () => {
 
     const dialog = await openSettings();
     expect(engineOf(dialog).disabled).toBe(false);
-    expect(engineOf(dialog).value).toBe("xelatex");
+    expect(engineOf(dialog).textContent).toBe("XeLaTeX");
   });
 
   it("Check Again takes in a file fixed outside, keeping choices made in the dialog", async () => {
     const p = await settingsProject('{"engine":"pdflatex"}');
     const dialog = await openSettings();
-    await userEvent.selectOptions(within(dialog).getByRole("combobox", { name: "Bibliography" }), "biber");
+    await choose(dialog, "Bibliography", "Biber");
     p.entries.set("pendulum.json", '{"engine":"lualatex"}');
     await userEvent.click(within(dialog).getByRole("button", { name: "Check Again" }));
-    await waitFor(() => expect(engineOf(dialog).value).toBe("lualatex"));
+    await waitFor(() => expect(engineOf(dialog).textContent).toBe("LuaLaTeX"));
     await userEvent.click(within(dialog).getByRole("button", { name: "Save" }));
     // Only the choice made here is written, not the engine shown before.
     expect(p.updateSettings).toHaveBeenCalledWith({ mainFile: null, engine: null, bibliography: "biber" });
@@ -292,7 +334,7 @@ describe("Compile settings and the settings file in the editor", () => {
     const p = await settingsProject('{"engine":"pdflatex"}');
     await openSettingsFile();
     const dialog = await openSettings();
-    await userEvent.selectOptions(engineOf(dialog), "xelatex");
+    await choose(dialog, "Engine", "XeLaTeX");
     await userEvent.click(within(dialog).getByRole("button", { name: "Save" }));
     await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
 
@@ -308,7 +350,7 @@ describe("Compile settings and the settings file in the editor", () => {
     await typeInEditor("pendulum.json", " ");
 
     const dialog = await openSettings();
-    await userEvent.selectOptions(engineOf(dialog), "xelatex");
+    await choose(dialog, "Engine", "XeLaTeX");
     await userEvent.click(within(dialog).getByRole("button", { name: "Save" }));
     expect((await within(dialog).findByRole("alert")).textContent).toMatch(/unsaved changes.*Save or close it first/);
     await userEvent.click(within(dialog).getByRole("button", { name: "Cancel" }));
@@ -329,7 +371,7 @@ describe("Compile settings and the settings file in the editor", () => {
       throw new Error("permission denied");
     };
     const dialog = await openSettings();
-    await userEvent.selectOptions(engineOf(dialog), "xelatex");
+    await choose(dialog, "Engine", "XeLaTeX");
     await userEvent.click(within(dialog).getByRole("button", { name: "Save" }));
     await waitFor(() => expect(screen.queryByRole("tab", { name: /pendulum\.json/ })).toBeNull());
     expect((await screen.findByText(/pendulum\.json was closed/)).textContent).toMatch(/permission denied/);
@@ -341,7 +383,7 @@ describe("Compile settings and the settings file in the editor", () => {
     p.entries.set("pendulum.json", '{"engine":"xelatex"}');
     const dialog = await openSettings();
     await userEvent.click(within(dialog).getByRole("button", { name: "Check Again" }));
-    await waitFor(() => expect(engineOf(dialog).value).toBe("xelatex"));
+    await waitFor(() => expect(engineOf(dialog).textContent).toBe("XeLaTeX"));
     await waitFor(async () => expect(await tabText()).toBe('{"engine":"xelatex"}'));
     await userEvent.click(within(dialog).getByRole("button", { name: "Close" }));
 
@@ -400,7 +442,7 @@ describe("Compile settings and the settings file in the editor", () => {
     await replaceText('{"engine":"pdflatex"}'); // back to the text last known as saved
 
     const dialog = await openSettings();
-    await userEvent.selectOptions(engineOf(dialog), "lualatex");
+    await choose(dialog, "Engine", "LuaLaTeX");
     await userEvent.click(within(dialog).getByRole("button", { name: "Save" }));
     await settle();
     expect(p.updateSettings).not.toHaveBeenCalled(); // waits for the save

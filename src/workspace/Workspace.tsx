@@ -256,6 +256,8 @@ export function Workspace() {
   const [selected, setSelected] = useState<string | null>(null);
   const [, setEdits] = useState(0);
   const [toolchain, setToolchain] = useState<ToolchainState>(null);
+  /** The toolchain is being detected again; `toolchain` is the last result until then. */
+  const [checkingToolchain, setCheckingToolchain] = useState(false);
   /** Bumped to detect the toolchain again: its problems depend on the project's settings. */
   const [toolchainCheck, setToolchainCheck] = useState(0);
   const [dialog, setDialog] = useState<Dialog | null>(null);
@@ -340,10 +342,12 @@ export function Workspace() {
 
   useEffect(() => {
     let cancelled = false;
-    platform.detectToolchain().then(
-      (status) => !cancelled && setToolchain(status),
-      () => !cancelled && setToolchain("error"),
-    );
+    const settle = (result: ToolchainState) => {
+      if (cancelled) return;
+      setToolchain(result);
+      setCheckingToolchain(false);
+    };
+    platform.detectToolchain().then(settle, () => settle("error"));
     return () => {
       cancelled = true;
     };
@@ -366,9 +370,9 @@ export function Workspace() {
     });
   }, []);
 
-  /** Detect the toolchain again, showing it as being checked until the result is in. */
+  /** Detect the toolchain again. The last result stays until the new one is in. */
   const recheckToolchain = useCallback(() => {
-    setToolchain(null);
+    setCheckingToolchain(true);
     setToolchainCheck((n) => n + 1);
   }, []);
 
@@ -867,7 +871,7 @@ export function Workspace() {
             onOpened={onProjectOpened}
             onError={onProjectError}
           />
-          <ToolchainBadge status={toolchain} onOpen={openCompileSettings} />
+          <ToolchainBadge status={checkingToolchain ? null : toolchain} onOpen={openCompileSettings} />
         </div>
       </header>
       {loaded && <SettingsIssues info={loaded.info} onOpen={openCompileSettings} />}
@@ -1032,6 +1036,7 @@ export function Workspace() {
         <CompileSettingsDialog
           info={loaded.info}
           toolchain={toolchain}
+          checking={checkingToolchain}
           busy={busy}
           error={dialogError}
           onSave={saveCompileSettings}

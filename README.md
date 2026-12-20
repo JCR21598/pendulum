@@ -52,9 +52,9 @@ A project is an ordinary folder of LaTeX sources; Pendulum never moves its files
     `sudo apt install libwebkit2gtk-4.1-dev build-essential curl wget file libxdo-dev libssl-dev libayatana-appindicator3-dev librsvg2-dev`
   - **Windows:** Microsoft C++ Build Tools and WebView2 (preinstalled on Windows 10 and 11).
 - Optional: TeX Live 2020+ (or MacTeX, or MiKTeX 20+ with Perl for `latexmk`). The app finds it on `PATH` and in the
-  usual install folders, and Compile Settings lists each program it found (latexmk, pdfLaTeX, XeLaTeX, LuaLaTeX,
-  BibTeX, Biber, SyncTeX) with its version and location, plus what to install for the project's settings. Detection
-  only asks each program for its version. Nothing needs TeX to build or test.
+  usual install folders, and Compile Settings says whether the project has what it needs, or what to install.
+  **Details** there lists each program (latexmk, pdfLaTeX, XeLaTeX, LuaLaTeX, BibTeX, Biber, SyncTeX) with its version
+  and location. Detection only asks each program for its version. Nothing needs TeX to build or test.
 
 ## Commands
 
