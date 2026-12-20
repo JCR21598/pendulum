@@ -267,6 +267,33 @@ fn bad_reference_has_two_warnings_not_errors() {
     assert!(diags.iter().all(|d| d.severity == Severity::Warning));
 }
 
+/// Guards against macOS killing a launch because another test deleted its own folder: see
+/// `stage_executable`.
+#[cfg(unix)]
+#[test]
+fn staged_compilers_run_the_built_binary_without_adding_names_to_it() {
+    use std::os::unix::fs::MetadataExt;
+    let names_before = fs::metadata(FAKE_BIN).unwrap().nlink();
+    let first = stage(&FakeScenario::version_only("1.0-first"));
+    let second = stage(&FakeScenario::version_only("2.0-second"));
+
+    for fake in [&first, &second] {
+        assert_eq!(fs::canonicalize(fake.exe_path()).unwrap(), fs::canonicalize(FAKE_BIN).unwrap());
+    }
+    assert_eq!(fs::metadata(FAKE_BIN).unwrap().nlink(), names_before, "staging added a hard link");
+
+    // Sharing one binary, each still reads the scenario in its own folder.
+    drop(first);
+    let work = tempfile::tempdir().unwrap();
+    let outcome =
+        run_compiler(second.exe_path(), &["-v".to_string()], work.path(), Duration::from_secs(5), None).unwrap();
+    let RunOutcome::Exited { code, stdout, .. } = outcome else {
+        panic!("expected Exited, got {outcome:?}");
+    };
+    assert_eq!(code, Some(0));
+    assert!(stdout.contains("2.0-second"), "{stdout}");
+}
+
 fn assert_child_dead(pid_file: &Path) {
     let text = fs::read_to_string(pid_file)
         .unwrap_or_else(|e| panic!("expected descendant PID file at {}: {e}", pid_file.display()));
