@@ -31,12 +31,7 @@ impl FakeLatexmk {
         let dir = tempfile::tempdir()?;
         let bin_name = if cfg!(windows) { "latexmk.exe" } else { "latexmk" };
         let exe_path = dir.path().join(bin_name);
-        // Prefer hard-linking the already-executable binary so parallel tests share one inode
-        // without triggering per-copy OS binary verification or mutating shared permissions.
-        if fs::hard_link(source_bin, &exe_path).is_err() {
-            fs::copy(source_bin, &exe_path)?;
-            ensure_executable(&exe_path)?;
-        }
+        stage_executable(source_bin, &exe_path)?;
         let staged = Self { dir, exe_path };
         staged.update_scenario(scenario)?;
         Ok(staged)
@@ -85,15 +80,20 @@ fn find_fake_binary() -> io::Result<PathBuf> {
     Err(io::Error::new(io::ErrorKind::NotFound, format!("could not locate {bin_name} near {}", current.display())))
 }
 
-fn ensure_executable(path: &Path) -> io::Result<()> {
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        let mut perms = fs::metadata(path)?.permissions();
-        perms.set_mode(0o755);
-        fs::set_permissions(path, perms)?;
-    }
-    #[cfg(not(unix))]
-    let _ = path;
-    Ok(())
+/// Every staged `latexmk` is a symlink to the one built binary, so a test deleting its folder never
+/// removes a name of the file other tests are launching.
+///
+/// Don't hard-link here. macOS checks an executable by path before letting it run. Hard links share
+/// one file, so it can check a launch under another test's path, and it kills or freezes the launch
+/// if that path was just deleted. Copies avoid that, but each new copy waits in line for its own
+/// check, which makes launches several times slower.
+#[cfg(unix)]
+fn stage_executable(source_bin: &Path, exe_path: &Path) -> io::Result<()> {
+    std::os::unix::fs::symlink(std::path::absolute(source_bin)?, exe_path)
+}
+
+/// Windows only lets privileged users create symlinks, so hard-link there, or copy across drives.
+#[cfg(not(unix))]
+fn stage_executable(source_bin: &Path, exe_path: &Path) -> io::Result<()> {
+    fs::hard_link(source_bin, exe_path).or_else(|_| fs::copy(source_bin, exe_path).map(drop))
 }
