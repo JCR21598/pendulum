@@ -59,6 +59,11 @@ export type ProjectSettings = {
  */
 mainFile: string | null, engine: Engine, bibliography: Bibliography, 
 /**
+ * When the user has to choose the main file, the files found that could be it: several start a
+ * document, or the project is too large to search in full. Empty otherwise.
+ */
+mainCandidates: Array<string>, 
+/**
  * Whether `pendulum.json` exists.
  */
 hasFile: boolean, 
@@ -115,13 +120,71 @@ available: boolean, };
 
 export type TextFile = { path: string, text: string, };
 
-export type ToolchainStatus = { latexmk: ToolStatus, };
+export type ToolchainStatus = { 
+/**
+ * The installation the project's engine comes from (or, without it, the first tool whose
+ * banner names one).
+ */
+distribution: Distribution | null, 
+/**
+ * Every program Pendulum uses, in a fixed order: latexmk, the engines, BibTeX, Biber, SyncTeX.
+ */
+tools: Array<ToolStatus>, 
+/**
+ * latexmk and at least one engine run, and that engine isn't from a release older than
+ * Pendulum supports, so some project can be built.
+ */
+compatible: boolean, 
+/**
+ * What stops or limits building this project, most serious first.
+ */
+issues: Array<ToolchainIssue>, };
 
-export type ToolStatus = { found: boolean, 
+export type ToolStatus = { program: Program, state: ToolState, 
+/**
+ * Where it was found, for display.
+ */
+path: string | null, 
 /**
  * The version it reported, if it ran and printed one.
  */
-version: string | null, };
+version: string | null, 
+/**
+ * Why it couldn't be used, when `state` is `failed`.
+ */
+problem: string | null, };
+
+export type ToolState = "ready" | "failed" | "missing";
+
+export type Program = "latexmk" | "pdflatex" | "xelatex" | "lualatex" | "bibtex" | "biber" | "synctex";
+
+export type Distribution = { kind: DistributionKind, 
+/**
+ * The release as its banner gives it: `2026` for TeX Live, `24.1` for MiKTeX.
+ */
+version: string | null, 
+/**
+ * At least [`MIN_TEX_LIVE`] or [`MIN_MIKTEX`].
+ */
+supported: boolean, };
+
+export type DistributionKind = "texLive" | "macTex" | "miktex";
+
+export type ToolchainIssue = { severity: Severity, 
+/**
+ * The project setting it concerns (`engine`, `bibliography`), if changing it is one way out.
+ */
+setting: string | null, 
+/**
+ * The program it concerns, if any.
+ */
+program: Program | null, 
+/**
+ * What is wrong and what to do about it.
+ */
+message: string, };
+
+export type Severity = "error" | "warning";
 
 export type CoreError = { code: ErrorCode, 
 /**

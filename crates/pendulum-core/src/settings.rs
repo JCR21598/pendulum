@@ -9,6 +9,11 @@
 //! unreadable file or a bad value becomes a [`SettingsIssue`] the UI shows, with the default used in
 //! its place. A file Pendulum can't fully understand (invalid JSON, a newer version) is never
 //! rewritten; updates keep any keys they don't know.
+//!
+//! Without a usable `mainFile`, the main file is the one `.tex` file that starts a document
+//! (`\documentclass`). When several do, none is picked: the UI asks the user, and the choice is
+//! saved here so it holds when the project is opened again. The same goes for a project too large
+//! to search in full, where a file that wasn't looked at might start a document too.
 
 use crate::error::{CoreError, ErrorCode};
 use crate::files::read_text;
@@ -16,6 +21,8 @@ use crate::scope::{EntryKind, Scope};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
+use std::collections::VecDeque;
+use std::io::Read;
 use ts_rs::TS;
 
 pub const SETTINGS_FILE: &str = "pendulum.json";
@@ -23,8 +30,13 @@ pub const SETTINGS_FILE: &str = "pendulum.json";
 pub const SETTINGS_VERSION: u64 = 1;
 /// Largest settings file read; real ones are a few lines.
 const MAX_SETTINGS_BYTES: u64 = 64 * 1024;
-/// The main file used when the settings don't name one and it exists.
+/// The main file used when the settings don't name one, no file starts a document, and it exists.
 const DEFAULT_MAIN: &str = "main.tex";
+/// Limits on the search for files that start a document: how many folders it lists, how many
+/// `.tex` files it opens, and how much of each it reads.
+const SCAN_MAX_FOLDERS: usize = 1_000;
+const SCAN_MAX_FILES: usize = 200;
+const SCAN_MAX_BYTES: u64 = 8 * 1024;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize, TS, JsonSchema)]
 #[serde(rename_all = "lowercase")]
@@ -55,6 +67,9 @@ pub struct ProjectSettings {
     pub main_file: Option<String>,
     pub engine: Engine,
     pub bibliography: Bibliography,
+    /// When the user has to choose the main file, the files found that could be it: several start a
+    /// document, or the project is too large to search in full. Empty otherwise.
+    pub main_candidates: Vec<String>,
     /// Whether `pendulum.json` exists.
     pub has_file: bool,
     /// Whether updates may write `pendulum.json`: false while it can't be read in full.
@@ -90,6 +105,7 @@ pub fn load(scope: &Scope, main_override: Option<&str>) -> ProjectSettings {
         main_file: None,
         engine: Engine::default(),
         bibliography: Bibliography::default(),
+        main_candidates: Vec::new(),
         has_file: false,
         writable: true,
         issues: Vec::new(),
@@ -140,39 +156,62 @@ pub fn load(scope: &Scope, main_override: Option<&str>) -> ProjectSettings {
         }
     }
 
-    let fallback = default_main(scope);
-    let using = |fallback: &Option<String>| match fallback {
-        Some(main) => format!("Using {main}."),
-        None => "Choose a main file in the file tree.".to_string(),
-    };
     let named = match main_override {
         Some(main) => Some(Value::String(main.to_string())),
         None => fields.get("mainFile").cloned(),
     };
-    settings.main_file = match named {
-        None => {
-            if fallback.is_none() {
-                issue("mainFile", "There is no main.tex and no single .tex file at the top level. Choose a main file in the file tree.".into());
-            }
-            fallback
-        }
+    // Why the named main file can't be used; `None` when nothing is named.
+    let problem = match named {
+        None => None,
         Some(Value::String(main)) => match check_main(scope, &main) {
             // Reported at its real location, so a name through a linked folder opens the file at
             // the one path the file tree shows and moves keep up to date.
-            Ok(()) => Some(scope.physical_path(&main).unwrap_or(main)),
-            Err(e) => {
-                issue("mainFile", format!("The main file can't be used: {}. {}", e.message, using(&fallback)));
-                fallback
+            Ok(()) => {
+                settings.main_file = Some(scope.physical_path(&main).unwrap_or(main));
+                settings.issues.extend(issues);
+                return settings;
             }
+            Err(e) => Some(format!("The main file can't be used: {}.", e.message)),
         },
-        Some(other) => {
-            issue(
-                "mainFile",
-                format!("mainFile should be a path like \"thesis.tex\", not {other}. {}", using(&fallback)),
-            );
-            fallback
-        }
+        Some(other) => Some(format!("mainFile should be a path like \"thesis.tex\", not {other}.")),
     };
+
+    // No usable main file is named, so look for one.
+    let DocumentFiles { files, complete } = document_files(scope);
+    let (main, candidates) = match files.as_slice() {
+        // A file that wasn't looked at might start a document too, so nothing is picked.
+        [] if !complete => (None, default_main(scope).into_iter().collect()),
+        _ if !complete => (None, files),
+        [] => (default_main(scope), Vec::new()),
+        [only] => (Some(only.clone()), Vec::new()),
+        _ => (None, files),
+    };
+    let next = match (&main, problem.is_some()) {
+        (Some(main), true) => format!("Using {main}."),
+        (Some(_), false) => String::new(),
+        (None, _) if !complete => {
+            let found = match candidates.as_slice() {
+                [] => String::new(),
+                files => format!(" Found so far: {}.", files.join(", ")),
+            };
+            format!(
+                "This project is too large to search in full for its main file.{found} Choose which file Pendulum builds; any .tex file can be chosen in the file tree."
+            )
+        }
+        (None, _) if !candidates.is_empty() => format!(
+            "{} files could be the main file: {}. Choose which one Pendulum builds.",
+            candidates.len(),
+            candidates.join(", ")
+        ),
+        (None, true) => "Choose a main file in the file tree.".into(),
+        (None, false) => "No file starts a document with \\documentclass, and there is no main.tex or single .tex file at the top level. Choose a main file in the file tree.".into(),
+    };
+    let message = [problem.unwrap_or_default(), next].join(" ").trim().to_string();
+    if !message.is_empty() {
+        issue("mainFile", message);
+    }
+    settings.main_file = main;
+    settings.main_candidates = candidates;
     settings.issues.extend(issues);
     settings
 }
@@ -259,6 +298,80 @@ fn check_main(scope: &Scope, main: &str) -> Result<(), CoreError> {
         return Err(CoreError::invalid(format!("{main} is not a .tex file")));
     }
     scope.resolve(main).map(drop)
+}
+
+/// The files found by [`document_files`].
+struct DocumentFiles {
+    files: Vec<String>,
+    /// The whole project was searched. When false, files that weren't looked at may start a
+    /// document too.
+    complete: bool,
+}
+
+/// The `.tex` files that start a document, shallowest first. Classes for parts of a document
+/// (`standalone` figures, `subfiles` chapters) don't count. The search is bounded (see
+/// [`SCAN_MAX_FOLDERS`] and [`SCAN_MAX_FILES`]) and says when it stopped short. Folders that can't
+/// be read are passed over: a file in one couldn't be the main file anyway.
+fn document_files(scope: &Scope) -> DocumentFiles {
+    let mut files = Vec::new();
+    let mut complete = true;
+    let mut opened = 0;
+    let mut listed = 0;
+    let mut folders = VecDeque::from([String::new()]);
+    while let Some(folder) = folders.pop_front() {
+        if listed == SCAN_MAX_FOLDERS {
+            return DocumentFiles { files, complete: false };
+        }
+        listed += 1;
+        let Ok(listing) = scope.list(&folder) else { continue };
+        complete &= !listing.truncated;
+        for (name, kind) in listing.entries {
+            let path = if folder.is_empty() { name.clone() } else { format!("{folder}/{name}") };
+            match kind {
+                EntryKind::Folder => folders.push_back(path),
+                EntryKind::File if name.to_ascii_lowercase().ends_with(".tex") => {
+                    if opened == SCAN_MAX_FILES {
+                        return DocumentFiles { files, complete: false };
+                    }
+                    opened += 1;
+                    if starts_document(scope, &path) {
+                        files.push(path);
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
+    DocumentFiles { files, complete }
+}
+
+/// Whether the start of a file has an uncommented `\documentclass` for a whole document.
+fn starts_document(scope: &Scope, path: &str) -> bool {
+    let Ok(file) = scope.open(path) else { return false };
+    let mut head = Vec::new();
+    if file.take(SCAN_MAX_BYTES).read_to_end(&mut head).is_err() {
+        return false;
+    }
+    let text = String::from_utf8_lossy(&head);
+    text.lines()
+        .map(uncommented)
+        .find_map(document_class)
+        .is_some_and(|class| !matches!(class, "standalone" | "subfiles"))
+}
+
+/// A line without its `%` comment (an escaped `\%` is kept).
+fn uncommented(line: &str) -> &str {
+    let bytes = line.as_bytes();
+    let end = (0..bytes.len()).find(|&i| bytes[i] == b'%' && (i == 0 || bytes[i - 1] != b'\\')).unwrap_or(bytes.len());
+    &line[..end]
+}
+
+/// The class named by a `\documentclass[...]{class}` on this line.
+fn document_class(line: &str) -> Option<&str> {
+    let rest = &line[line.find("\\documentclass")? + "\\documentclass".len()..];
+    let open = rest.find('{')?;
+    let close = rest[open..].find('}')? + open;
+    Some(rest[open + 1..close].trim())
 }
 
 /// `main.tex`, or else the only `.tex` file at the top level.

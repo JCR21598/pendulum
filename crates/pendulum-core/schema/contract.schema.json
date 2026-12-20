@@ -60,6 +60,45 @@
       ],
       "type": "object"
     },
+    "Distribution": {
+      "properties": {
+        "kind": {
+          "$ref": "#/$defs/DistributionKind"
+        },
+        "supported": {
+          "description": "At least [`MIN_TEX_LIVE`] or [`MIN_MIKTEX`].",
+          "type": "boolean"
+        },
+        "version": {
+          "description": "The release as its banner gives it: `2026` for TeX Live, `24.1` for MiKTeX.",
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "kind",
+        "supported"
+      ],
+      "type": "object"
+    },
+    "DistributionKind": {
+      "oneOf": [
+        {
+          "enum": [
+            "texLive",
+            "miktex"
+          ],
+          "type": "string"
+        },
+        {
+          "const": "macTex",
+          "description": "TeX Live as the MacTeX installer sets it up, under `/Library/TeX`.",
+          "type": "string"
+        }
+      ]
+    },
     "Engine": {
       "enum": [
         "pdflatex",
@@ -236,6 +275,19 @@
       ],
       "type": "object"
     },
+    "Program": {
+      "description": "The TeX programs the core knows how to find and run.",
+      "enum": [
+        "latexmk",
+        "pdflatex",
+        "xelatex",
+        "lualatex",
+        "bibtex",
+        "biber",
+        "synctex"
+      ],
+      "type": "string"
+    },
     "ProjectArgs": {
       "additionalProperties": false,
       "properties": {
@@ -269,6 +321,13 @@
           },
           "type": "array"
         },
+        "mainCandidates": {
+          "description": "When the user has to choose the main file, the files found that could be it: several start a\ndocument, or the project is too large to search in full. Empty otherwise.",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
         "mainFile": {
           "description": "The document to compile, relative to the project folder. `null` when there is none to use.",
           "type": [
@@ -284,6 +343,7 @@
       "required": [
         "engine",
         "bibliography",
+        "mainCandidates",
         "hasFile",
         "writable",
         "issues"
@@ -941,7 +1001,7 @@
         },
         {
           "additionalProperties": false,
-          "description": "Check whether the LaTeX toolchain (latexmk) is installed.",
+          "description": "Find the local TeX installation (latexmk, engines, BibTeX, Biber, SyncTeX), probe each\nprogram's version without building anything, and check it against the project's settings.",
           "properties": {
             "command": {
               "const": "toolchain.detect",
@@ -1158,6 +1218,20 @@
       },
       "type": "object"
     },
+    "Severity": {
+      "oneOf": [
+        {
+          "const": "error",
+          "description": "The project can't be built until it is fixed.",
+          "type": "string"
+        },
+        {
+          "const": "warning",
+          "description": "The project builds, but something won't work.",
+          "type": "string"
+        }
+      ]
+    },
     "TextFile": {
       "additionalProperties": false,
       "properties": {
@@ -1174,10 +1248,46 @@
       ],
       "type": "object"
     },
+    "ToolState": {
+      "oneOf": [
+        {
+          "const": "ready",
+          "description": "Found and answered its version probe.",
+          "type": "string"
+        },
+        {
+          "const": "failed",
+          "description": "Found, but it didn't run, failed or timed out.",
+          "type": "string"
+        },
+        {
+          "const": "missing",
+          "description": "Not in any of the folders searched.",
+          "type": "string"
+        }
+      ]
+    },
     "ToolStatus": {
       "properties": {
-        "found": {
-          "type": "boolean"
+        "path": {
+          "description": "Where it was found, for display.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "problem": {
+          "description": "Why it couldn't be used, when `state` is `failed`.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "program": {
+          "$ref": "#/$defs/Program"
+        },
+        "state": {
+          "$ref": "#/$defs/ToolState"
         },
         "version": {
           "description": "The version it reported, if it ran and printed one.",
@@ -1188,18 +1298,82 @@
         }
       },
       "required": [
-        "found"
+        "program",
+        "state"
+      ],
+      "type": "object"
+    },
+    "ToolchainIssue": {
+      "properties": {
+        "message": {
+          "description": "What is wrong and what to do about it.",
+          "type": "string"
+        },
+        "program": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Program"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "The program it concerns, if any."
+        },
+        "setting": {
+          "description": "The project setting it concerns (`engine`, `bibliography`), if changing it is one way out.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "severity": {
+          "$ref": "#/$defs/Severity"
+        }
+      },
+      "required": [
+        "severity",
+        "message"
       ],
       "type": "object"
     },
     "ToolchainStatus": {
+      "description": "What the UI is told about the TeX installation, checked against the open project.",
       "properties": {
-        "latexmk": {
-          "$ref": "#/$defs/ToolStatus"
+        "compatible": {
+          "description": "latexmk and at least one engine run, and that engine isn't from a release older than\nPendulum supports, so some project can be built.",
+          "type": "boolean"
+        },
+        "distribution": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Distribution"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "The installation the project's engine comes from (or, without it, the first tool whose\nbanner names one)."
+        },
+        "issues": {
+          "description": "What stops or limits building this project, most serious first.",
+          "items": {
+            "$ref": "#/$defs/ToolchainIssue"
+          },
+          "type": "array"
+        },
+        "tools": {
+          "description": "Every program Pendulum uses, in a fixed order: latexmk, the engines, BibTeX, Biber, SyncTeX.",
+          "items": {
+            "$ref": "#/$defs/ToolStatus"
+          },
+          "type": "array"
         }
       },
       "required": [
-        "latexmk"
+        "tools",
+        "compatible",
+        "issues"
       ],
       "type": "object"
     },

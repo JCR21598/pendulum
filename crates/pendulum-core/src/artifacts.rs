@@ -4,9 +4,10 @@
 
 use crate::contract::{
     DiagnosticsReport, FileArgs, FolderEntry, FolderListing, MoveArgs, ProjectArgs, Request, Response, TextFile,
-    ToolStatus, ToolchainStatus, WorkspaceInfo,
+    WorkspaceInfo,
 };
 use crate::error::{CoreError, ErrorCode};
+use crate::process::Program;
 use crate::qa::{
     QaCompile, QaCompileStatus, QaDiagnostic, QaEditArgs, QaOpenFile, QaPdf, QaPdfStatus, QaReply, QaSaveArgs,
     QaSeverity, QaState, QaStateArgs, QaUiCommand, QaWindow,
@@ -14,6 +15,9 @@ use crate::qa::{
 use crate::recent::RecentProject;
 use crate::scope::EntryKind;
 use crate::settings::{Bibliography, Engine, ProjectSettings, SettingsIssue, SettingsUpdate};
+use crate::toolchain::{
+    Distribution, DistributionKind, Severity, ToolState, ToolStatus, ToolchainIssue, ToolchainStatus,
+};
 use ts_rs::TS;
 
 /// Committed TypeScript bindings, relative to the repository root.
@@ -43,6 +47,12 @@ pub fn typescript_bindings() -> String {
         TextFile::decl(&cfg),
         ToolchainStatus::decl(&cfg),
         ToolStatus::decl(&cfg),
+        ToolState::decl(&cfg),
+        Program::decl(&cfg),
+        Distribution::decl(&cfg),
+        DistributionKind::decl(&cfg),
+        ToolchainIssue::decl(&cfg),
+        Severity::decl(&cfg),
         CoreError::decl(&cfg),
         ErrorCode::decl(&cfg),
         QaUiCommand::decl(&cfg),

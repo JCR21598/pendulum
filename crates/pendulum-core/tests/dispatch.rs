@@ -5,6 +5,7 @@ use pendulum_core::contract::{DiagnosticsReport, Reply, Response};
 use pendulum_core::dispatch::{Core, CoreConfig};
 use pendulum_core::error::ErrorCode;
 use pendulum_core::process::ToolchainSearch;
+use pendulum_core::toolchain::ToolState;
 use serde_json::json;
 use std::fs;
 use std::sync::{Arc, Mutex};
@@ -112,7 +113,10 @@ fn toolchain_detection_reports_missing_tools_without_failing() {
     else {
         panic!("wrong response kind")
     };
-    assert!(!status.latexmk.found);
+    assert!(!status.compatible);
+    assert!(status.tools.iter().all(|t| t.state == ToolState::Missing));
+    assert_eq!(status.issues.len(), 1);
+    assert!(status.issues[0].message.starts_with("No TeX installation was found."), "{:?}", status.issues);
 }
 
 #[test]
@@ -207,4 +211,36 @@ fn qa_replies_are_forbidden_unless_a_sink_is_installed() {
     let core = Core::new(f.config).unwrap().with_qa(Box::new(move |r| sink.lock().unwrap().push(r.id)));
     assert_eq!(json_reply(core.handle_value(reply).unwrap()), Response::Ack);
     assert_eq!(*seen.lock().unwrap(), [7]);
+}
+
+#[test]
+fn a_main_file_choice_survives_reopening_the_project() {
+    let dir = tempfile::tempdir().unwrap();
+    let project = dir.path().join("Mi tesis ü");
+    fs::create_dir_all(project.join("talks")).unwrap();
+    fs::write(project.join("thesis.tex"), "\\documentclass{book}").unwrap();
+    fs::write(project.join("talks/defense.tex"), "\\documentclass{beamer}").unwrap();
+    let open = || {
+        let core = Core::new(CoreConfig::for_folder(&project, ToolchainSearch::new(vec![]))).unwrap();
+        let Response::Workspace(info) = json_reply(core.handle_value(json!({ "command": "workspace.open" })).unwrap())
+        else {
+            panic!("wrong response kind")
+        };
+        (core, info)
+    };
+
+    let (core, info) = open();
+    assert_eq!(info.main_file, None);
+    assert_eq!(info.settings.main_candidates, ["thesis.tex", "talks/defense.tex"]);
+    let update = json!({ "command": "project.updateSettings",
+        "args": { "mainFile": "talks/defense.tex", "engine": "lualatex", "bibliography": null } });
+    core.handle_value(update).unwrap();
+    drop(core);
+
+    let (_core, info) = open();
+    assert_eq!(info.main_file.as_deref(), Some("talks/defense.tex"));
+    assert_eq!(info.pdf_file.as_deref(), Some("defense.pdf"));
+    assert_eq!(info.settings.engine, pendulum_core::settings::Engine::Lualatex);
+    assert!(info.settings.main_candidates.is_empty());
+    assert!(info.settings.issues.is_empty(), "{:?}", info.settings.issues);
 }

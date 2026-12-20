@@ -15,3 +15,4 @@ pub mod qa;
 pub mod recent;
 pub mod scope;
 pub mod settings;
+pub mod toolchain;

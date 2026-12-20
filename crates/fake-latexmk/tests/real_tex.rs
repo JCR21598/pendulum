@@ -69,6 +69,35 @@ fn cached_tex_tools() -> Option<&'static TexTools> {
         .as_ref()
 }
 
+#[test]
+fn detects_the_installed_toolchain() {
+    use pendulum_core::process::Program;
+    use pendulum_core::settings::{Bibliography, Engine, ProjectSettings};
+    use pendulum_core::toolchain::{ToolState, detect};
+    if cached_tex_tools().is_none() {
+        return;
+    }
+    let toolchain = detect(&ToolchainSearch::from_environment());
+    let settings = ProjectSettings {
+        main_file: Some("main.tex".into()),
+        engine: Engine::Pdflatex,
+        bibliography: Bibliography::Auto,
+        main_candidates: vec![],
+        has_file: false,
+        writable: true,
+        issues: vec![],
+    };
+    let status = toolchain.status(&settings);
+    eprintln!("{}", serde_json::to_string_pretty(&status).unwrap());
+    assert!(status.compatible, "{:?}", status.issues);
+    assert!(status.distribution.as_ref().is_some_and(|d| d.supported), "{:?}", status.distribution);
+    for program in [Program::Latexmk, Program::Pdflatex, Program::Synctex] {
+        let tool = toolchain.tool_status(program);
+        assert_eq!(tool.state, ToolState::Ready, "{tool:?}");
+        assert!(tool.version.is_some(), "{tool:?}");
+    }
+}
+
 fn run_single_project(name: &str) {
     let Some(tools) = cached_tex_tools() else { return };
     let projects = load_all_projects().expect("load test projects");

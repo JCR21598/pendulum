@@ -19,6 +19,8 @@ export interface WorkspaceParts {
   activate(path: string): void;
   /** A document changed outside the editor view. */
   changed(path: string): void;
+  /** Save an open file the way the Save command does. */
+  save(path: string): Promise<unknown>;
   /** Load the workspace again from the core. */
   reload(): void;
 }
@@ -117,7 +119,7 @@ export function workspaceQaTarget(parts: WorkspaceParts): QaTarget {
       }
       const paths = path === null ? documents.paths().filter((p) => documents.isDirty(p)) : [path];
       for (const p of paths) {
-        await documents.save(p, (at, text) => parts.platform.writeText(at, text));
+        await parts.save(p);
         parts.changed(p);
       }
     },

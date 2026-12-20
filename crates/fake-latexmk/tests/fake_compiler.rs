@@ -8,7 +8,8 @@ use fake_latexmk::diagnostics::{Severity, parse_diagnostics};
 use fake_latexmk::projects::{Category, Engine, Outcome, load_all_projects, stage_project};
 use fake_latexmk::runner::{RunOutcome, is_pid_alive, run_compiler};
 use fake_latexmk::scenario::{FakeScenario, RecordedInvocation};
-use pendulum_core::process::{ToolchainSearch, detect_toolchain};
+use pendulum_core::process::{Program, ToolchainSearch};
+use pendulum_core::toolchain::{ToolState, detect};
 use std::fs;
 use std::path::Path;
 use std::sync::Arc;
@@ -87,9 +88,9 @@ fn every_test_project_has_valid_expected_result_and_sources() {
 #[test]
 fn detects_fake_latexmk_through_core_process_policy() {
     let fake = stage(&FakeScenario::version_only("4.87-fake"));
-    let status = detect_toolchain(&ToolchainSearch::new(vec![fake.bin_dir()]));
-    assert!(status.latexmk.found);
-    assert_eq!(status.latexmk.version.as_deref(), Some("4.87-fake"));
+    let status = detect(&ToolchainSearch::new(vec![fake.bin_dir()])).tool_status(Program::Latexmk);
+    assert_eq!(status.state, ToolState::Ready);
+    assert_eq!(status.version.as_deref(), Some("4.87-fake"));
 }
 
 #[test]
@@ -101,11 +102,11 @@ fn core_process_policy_times_out_hanging_fake_latexmk() {
     let mut search = ToolchainSearch::new(vec![fake.bin_dir()]);
     search.timeout = Duration::from_millis(200);
     let started = Instant::now();
-    let status = detect_toolchain(&search);
+    let status = detect(&search).tool_status(Program::Latexmk);
 
     assert!(started.elapsed() < Duration::from_secs(3), "timeout took too long: {:?}", started.elapsed());
-    assert!(status.latexmk.found);
-    assert_eq!(status.latexmk.version, None);
+    assert_eq!(status.state, ToolState::Failed);
+    assert_eq!(status.version, None);
     #[cfg(unix)]
     if pid_file.is_file() {
         assert_child_dead(&pid_file);

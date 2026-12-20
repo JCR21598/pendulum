@@ -40,6 +40,20 @@ describe("Documents", () => {
     expect(documents.isDirty("a.tex")).toBe(false);
   });
 
+  it("takes in text written by something else as saved, keeping the cursor and undo history", () => {
+    const documents = docs({ "a.tex": "one two" });
+    documents.update("a.tex", documents.state("a.tex").update({ selection: { anchor: 5 } }).state);
+    documents.reload("a.tex", "one\r\nthree");
+    expect(documents.state("a.tex").doc.toString()).toBe("one\nthree");
+    expect(documents.state("a.tex").selection.main.head).toBe(5);
+    expect(documents.isDirty("a.tex")).toBe(false);
+    edit(documents, "a.tex", "one two");
+    expect(documents.isDirty("a.tex")).toBe(true);
+    // Unsaved changes are never dropped.
+    expect(documents.reload("a.tex", "four")).toBe(false);
+    expect(documents.state("a.tex").doc.toString()).toBe("one two");
+  });
+
   it("keeps the buffer and its unsaved state when a write fails", async () => {
     const documents = docs({ "a.tex": "one" });
     edit(documents, "a.tex", "two");
