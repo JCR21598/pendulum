@@ -131,6 +131,8 @@ function useOpenFiles(documents: Documents | null): OpenFiles {
 
 /** What the workspace's keyboard shortcuts do with files. */
 interface FileCommands {
+  /** A modal dialog is open: no shortcut may act behind it, or move focus out of it. */
+  modal: boolean;
   save(): void;
   saveAll(): void;
   closeTab(): void;
@@ -148,6 +150,8 @@ const letterOf = (event: KeyboardEvent) =>
  * - Mod+0 files, Mod+1 editor, Mod+2 preview, from every pane, so no pane may give them another use;
  *   F6 and Shift+F6 cycle files, tabs, editor and preview.
  * - Mod+S save, Mod+Alt+S save all, Mod+W close the tab, Ctrl+Tab and Ctrl+Shift+Tab switch tabs.
+ *
+ * While a modal dialog is open they do nothing.
  */
 function useWorkspaceKeys(
   tree: RefObject<FocusStop | null>,
@@ -168,18 +172,21 @@ function useWorkspaceKeys(
       const mod = hasMod(event);
       const plainMod = mod && !event.shiftKey && !event.altKey;
       const letter = letterOf(event);
-      let handled = true;
-      if (plainMod && event.key === "0") tree.current?.focus();
-      else if (plainMod && event.key === "1") editor.current?.focus();
-      else if (plainMod && event.key === "2") pdf.current?.focus();
-      else if (event.key === "F6" && !mod && !event.altKey) cycleFocus(event.shiftKey ? -1 : 1);
-      else if (plainMod && letter === "s") commands.current.save();
-      else if (mod && event.altKey && !event.shiftKey && letter === "s") commands.current.saveAll();
-      else if (plainMod && letter === "w") commands.current.closeTab();
+      let run: (() => void) | undefined;
+      if (plainMod && event.key === "0") run = () => tree.current?.focus();
+      else if (plainMod && event.key === "1") run = () => editor.current?.focus();
+      else if (plainMod && event.key === "2") run = () => pdf.current?.focus();
+      else if (event.key === "F6" && !mod && !event.altKey) run = () => cycleFocus(event.shiftKey ? -1 : 1);
+      else if (plainMod && letter === "s") run = () => commands.current.save();
+      else if (mod && event.altKey && !event.shiftKey && letter === "s") run = () => commands.current.saveAll();
+      else if (plainMod && letter === "w") run = () => commands.current.closeTab();
       else if (event.ctrlKey && !event.metaKey && !event.altKey && event.key === "Tab") {
-        commands.current.cycleTab(event.shiftKey ? -1 : 1);
-      } else handled = false;
-      if (handled) event.preventDefault();
+        run = () => commands.current.cycleTab(event.shiftKey ? -1 : 1);
+      }
+      if (!run) return;
+      // Also behind a dialog, so the webview doesn't give the key a meaning of its own.
+      event.preventDefault();
+      if (!commands.current.modal) run();
     };
     window.addEventListener("keydown", onKeyDown, true);
     return () => window.removeEventListener("keydown", onKeyDown, true);
@@ -305,7 +312,7 @@ export function Workspace() {
   const layout = useDefaultLayout({ id: "pendulum.workspace.v2", panelIds: ["files", "editor", "preview"], storage });
   const tree = useProjectTree(platform, generation);
 
-  const commands = useRef<FileCommands>({ save() {}, saveAll() {}, closeTab() {}, cycleTab() {} });
+  const commands = useRef<FileCommands>({ modal: false, save() {}, saveAll() {}, closeTab() {}, cycleTab() {} });
   useWorkspaceKeys(treeRef, tabsRef, editorRef, pdfRef, commands);
   useEffect(() => {
     switchingRef.current = switching;
@@ -910,9 +917,10 @@ export function Workspace() {
   // The shortcuts act on what is shown now.
   useLayoutEffect(() => {
     commands.current = {
+      modal: dialog !== null || quit.closing !== null,
       save: () => void (shownPath && documents?.isDirty(shownPath) && saveFiles([shownPath])),
       saveAll: () => void saveFiles(unsaved()),
-      closeTab: () => shownPath && !dialog && !quit.closing && closeTab(shownPath),
+      closeTab: () => shownPath && closeTab(shownPath),
       cycleTab: (step) => {
         if (shownPath === null || openPaths.length < 2) return;
         const i = openPaths.indexOf(shownPath);

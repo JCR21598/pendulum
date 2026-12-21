@@ -1,5 +1,5 @@
 // Quitting the app or closing its window while work isn't on disk yet.
-import { act, cleanup, screen, waitFor, within } from "@testing-library/react";
+import { act, cleanup, fireEvent, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { Platform } from "../platform";
@@ -101,6 +101,40 @@ describe("closing the app", () => {
     expect(project.entries.get("main.tex")).toBe("Main\n");
     await requestClose(); // and it asks again the next time
     await dialog("Save changes to 2 files before closing?");
+  });
+
+  it("keeps the workspace's shortcuts from acting behind the question", async () => {
+    const { project, requestClose } = await openApp();
+    await expandPath("chapters");
+    await userEvent.click(await item("intro.tex"));
+    await editor("chapters/intro.tex");
+    await userEvent.click(screen.getByRole("tab", { name: /main\.tex/ }));
+    await typeInEditor("main.tex", "% edit\n");
+    const shown = () => screen.getByRole("tab", { selected: true }).getAttribute("aria-label");
+    const keys = [
+      ...["0", "1", "2", "s", "w"].map((key) => ({ key, ctrlKey: true })),
+      { key: "s", ctrlKey: true, altKey: true },
+      { key: "Tab", ctrlKey: true },
+      { key: "Tab", ctrlKey: true, shiftKey: true },
+      { key: "F6" },
+      { key: "F6", shiftKey: true },
+    ];
+
+    await requestClose();
+    const cancel = button(await dialog("Save changes to main.tex before closing?"), "Cancel");
+    for (const key of keys) {
+      // The app takes the key, so the webview doesn't act on it either.
+      expect(fireEvent.keyDown(document.activeElement!, key), JSON.stringify(key)).toBe(false);
+      expect(document.activeElement, JSON.stringify(key)).toBe(cancel);
+      expect(shown(), JSON.stringify(key)).toBe("main.tex, unsaved changes");
+    }
+    expect(screen.getAllByRole("dialog")).toHaveLength(1);
+    expect(project.entries.get("main.tex")).toBe("Main\n");
+
+    await userEvent.click(cancel);
+    await noDialog();
+    fireEvent.keyDown(document.activeElement!, { key: "Tab", ctrlKey: true });
+    await waitFor(() => expect(shown()).toBe("intro.tex"));
   });
 
   it("Don't Save closes and leaves the disk as it was", async () => {
