@@ -153,7 +153,7 @@ describe("QA mode", () => {
     assert.deepEqual(snapshot(dataDirs), before, "the user's app data is unchanged");
   });
 
-  it("asks before a quit or a closed window drops unsaved changes, and closes once they are saved", async () => {
+  it("asks before a quit or a closed window drops unsaved changes, and closes when nothing is unsaved", async () => {
     for (const via of process.platform === "darwin" ? ["window", "quit"] : ["window"]) {
       await as(join(scratch, `close-${via}`), `qa-test/close-${via}`, async () => {
         const { pid } = await start({ build: false });
