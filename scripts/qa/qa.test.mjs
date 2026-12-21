@@ -180,6 +180,21 @@ describe("QA mode", () => {
     }
   });
 
+  it("fails to start, with the app's log, when the app exits during startup", async () => {
+    await as(join(scratch, "broken"), "qa-test/broken", async () => {
+      try {
+        // The app rejects this window mode before it opens anything.
+        await assert.rejects(start({ build: false, window: "no-such-mode" }), (error) => {
+          assert.equal(error.code, "exited");
+          assert.match(error.message, /unknown PENDULUM_QA_WINDOW/);
+          return true;
+        });
+      } finally {
+        await stop();
+      }
+    });
+  });
+
   it("closes itself when idle", async () => {
     const run = await as(join(scratch, "idle"), "qa-test/idle", () => start({ build: false, idleSecs: 3 }));
     for (let i = 0; i < 100 && alive(run.pid); i++) await new Promise((r) => setTimeout(r, 200));
