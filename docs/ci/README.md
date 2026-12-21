@@ -44,26 +44,51 @@ gh workflow run platform-smoke.yml -f platform=windows
 
 GitHub Free for private repositories includes **2,000 Linux-equivalent minutes/month** and **500 MB** of artifact storage. Standard runner minute multipliers are **1×** (Linux), **2×** (Windows), and **10×** (macOS), with each job rounded up to whole minutes.
 
-### Measured run durations (PR #8, 2026-12-11; `tex-security` from PR #13, 2026-12-13)
+### Measured run durations (PR #21, 2026-12-21)
+
+Cold means the branch's first run, without a cache for what changed. Warm figures marked "est." are not measured yet.
 
 | Workflow / Job | Runner | Cold duration | Warm duration | Billed min (cold / warm) | Artifact size |
 |---|---|---:|---:|---:|---:|
-| `CI` / `web` | `ubuntu-latest` (1×) | 23s | 34s | 1 / 1 | — |
-| `CI` / `rust` | `ubuntu-latest` (1×) | 10m 25s | 2m 38s | 11 / 3 | `pendulum-linux-deb` (8.26 MB) |
-| `CI` / `tex-security` | `ubuntu-latest` (1×) | 1m 06s | ~1m est. | 2 / ~1 | — |
-| `CI` / `check` | `ubuntu-latest` (1×) | 3s | 4s | 1 / 1 | — |
-| **CI total per run** | | | | **15 / 6** | **8.26 MB** |
-| `Platform Build Smoke` / `linux` | `ubuntu-latest` (1×) | 8m 01s | ~4m est. | 9 / ~4 | `pendulum-smoke-linux-deb` (8.26 MB) |
-| `Platform Build Smoke` / `windows` | `windows-latest` (2×) | 15m 06s | ~6m est. | 32 / ~12 | `pendulum-smoke-windows-nsis` (4.97 MB) |
-| `Platform Build Smoke` / `macos` | `macos-latest` (10×) | 2m 46s | ~2m est. | 30 / ~20 | `pendulum-smoke-macos-app` (8.16 MB) |
-| **Platform Smoke total per run** | | | | **71 / ~36** | **21.39 MB** |
+| `CI` / `web` | `ubuntu-latest` (1×) | 1m 02s | 46s | 2 / 1 | — |
+| `CI` / `rust` (desktop QA: 3m 10s cold) | `ubuntu-latest` (1×) | 6m 23s | ~4m est. | 7 / ~4 | `pendulum-linux-deb` (8.26 MB) |
+| `CI` / `tex-security` | `ubuntu-latest` (1×) | 1m 04s | 51s | 2 / 1 | — |
+| `CI` / `tex-correctness` (1m 42s is installing TeX) | `ubuntu-latest` (1×) | 3m 25s | ~3m est. | 4 / ~4 | — |
+| `CI` / `check` | `ubuntu-latest` (1×) | 3s | 3s | 1 / 1 | — |
+| **CI total per run** | | | | **16 / ~11** | **8.26 MB** |
+| `Platform Build Smoke` / `linux` | `ubuntu-latest` (1×) | 2m 27s | — | 3 | `pendulum-smoke-linux-deb` (8.26 MB) |
+| `Platform Build Smoke` / `windows` (desktop QA: 6m 10s) | `windows-latest` (2×) | 11m 18s | — | 24 | `pendulum-smoke-windows-nsis` (4.97 MB) |
+| `Platform Build Smoke` / `macos` (desktop QA: 52s) | `macos-latest` (10×) | 2m 14s | — | 30 | `pendulum-smoke-macos-app` (8.16 MB) |
+| **Platform Smoke total per run** | | | | **57** | **21.39 MB** |
 
 ### Monthly projection
 
-- **Regular CI**: assuming 60 PR/main runs/month (55 warm × 6 min + 5 cold × 15 min) = **405 billed min/month**.
-- **Platform Build Smoke**: 4.3 weekly runs + 2 manual dispatches/month (conservatively counting all 6 runs as cold: 6 × 71 min) = **426 billed min/month** (or ~297 min/month with typical warm caches).
-- **Combined estimate**: **~702–831 billed min/month** (**35–42%** of the 2,000-minute Free allowance), leaving >1,100 minutes/month of headroom.
-- **Artifact storage**: with 7-day retention, ~15 CI runs/week (~124 MB) plus 1–2 platform smoke runs/week (~21–43 MB) uses **~145–170 MB**, well within the **500 MB** Free storage limit.
+The projection depends mostly on how often CI runs. The first estimate assumed 60 runs a month, but there were 45 from 2026-12-11 to 2026-12-21, a pace of about 125 a month.
+
+| | 60 CI runs/month | 125 CI runs/month |
+|---|---:|---:|
+| Regular CI (warm, with about 1 in 12 cold) | 685 | 1,425 |
+| Platform Build Smoke (4.3 weekly runs + 2 manual × 57) | ~360 | ~360 |
+| **Total billed minutes** | **~1,045 (52%)** | **~1,785 (89%)** |
+
+Both fit the 2,000-minute allowance, but the busier pace leaves little room. If usage gets close, run the two TeX suites in one job (saves 1–2 minutes per run) or drop the CI run on pushes to `main` when the PR was already up to date. Standard runners are free for public repositories, so the limit goes away once the repository is public.
+
+- **Artifact storage**: with 7-day retention, ~29 CI runs/week at the busier pace (~240 MB) plus 1–2 platform smoke runs/week (~21–43 MB) uses up to **~285 MB**, within the **500 MB** Free storage limit.
+
+## Verification record (2026-12-21): desktop QA and real TeX
+
+- **Passing CI:** [run 50880272923](https://github.com/JCR21598/pendulum/actions/runs/50880272923) on `cce049e`. The desktop QA smoke passed under Xvfb (4 passed, 1 macOS-only check skipped), all 12 TeX documents were verified, and the security suite passed with its two known `XFAIL`s.
+- **Passing platform smoke:** [run 50880243688](https://github.com/JCR21598/pendulum/actions/runs/50880243688) on `cce049e`. The desktop QA checks passed on macOS (5 passed) and Windows (4 passed, 1 macOS-only check skipped).
+- **Deliberate failures:** [run 50883325088](https://github.com/JCR21598/pendulum/actions/runs/50883325088), from a throwaway branch that ran the real CI commands with one kind of fault per step. Every step below exited non-zero, `rust` and `tex-correctness` failed, `web` and `tex-security` still passed, and `Check` reported **failure**.
+
+| Injected fault | Result |
+|---|---|
+| App panics during startup | Desktop QA failed (exit 1) with the app's log |
+| QA bridge never answers | Desktop QA failed (exit 1) after its timeouts |
+| Save doesn't write the file | Desktop QA failed (exit 1) |
+| Wrong text, a missing citation key and no SyncTeX data | 4 TeX tests failed (exit 101) |
+| `thesis` test marked `#[ignore]` | `cargo test` passed, but the job failed (exit 1), naming both thesis documents |
+| Biber uninstalled | TeX suite failed (exit 101) with `missing: biber` |
 
 ## Verification record (2026-12-11)
 
