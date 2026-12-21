@@ -1,6 +1,6 @@
 // Generated from crates/pendulum-core by `npm run contract`. Do not edit by hand.
 
-export type Request = { "command": "workspace.open" } | { "command": "file.readText", "args": FileArgs } | { "command": "file.readPdf", "args": FileArgs } | { "command": "file.writeText", "args": TextFile } | { "command": "folder.list", "args": FileArgs } | { "command": "file.create", "args": FileArgs } | { "command": "folder.create", "args": FileArgs } | { "command": "entry.move", "args": MoveArgs } | { "command": "entry.trash", "args": FileArgs } | { "command": "project.choose" } | { "command": "project.recent" } | { "command": "project.openRecent", "args": ProjectArgs } | { "command": "project.forgetRecent", "args": ProjectArgs } | { "command": "project.updateSettings", "args": SettingsUpdate } | { "command": "toolchain.detect" } | { "command": "diagnostics.report", "args": DiagnosticsReport } | { "command": "qa.reply", "args": QaReply };
+export type Request = { "command": "workspace.open" } | { "command": "file.readText", "args": FileArgs } | { "command": "file.readPdf", "args": FileArgs } | { "command": "file.writeText", "args": TextFile } | { "command": "folder.list", "args": FileArgs } | { "command": "file.create", "args": FileArgs } | { "command": "folder.create", "args": FileArgs } | { "command": "entry.move", "args": MoveArgs } | { "command": "entry.trash", "args": FileArgs } | { "command": "project.choose" } | { "command": "project.recent" } | { "command": "project.openRecent", "args": ProjectArgs } | { "command": "project.forgetRecent", "args": ProjectArgs } | { "command": "project.updateSettings", "args": SettingsUpdate } | { "command": "toolchain.detect" } | { "command": "app.close", "args": CloseArgs } | { "command": "diagnostics.report", "args": DiagnosticsReport } | { "command": "qa.reply", "args": QaReply };
 
 export type FileArgs = { 
 /**
@@ -25,6 +25,10 @@ export type ProjectArgs = {
 path: string, };
 
 export type SettingsUpdate = { mainFile: string | null, engine: Engine | null, bibliography: Bibliography | null, };
+
+export type CloseArgs = { step: CloseStep, };
+
+export type CloseStep = "ready" | "received" | "confirm";
 
 export type DiagnosticsReport = { 
 /**
@@ -63,6 +67,11 @@ mainFile: string | null, engine: Engine, bibliography: Bibliography,
  * document, or the project is too large to search in full. Empty otherwise.
  */
 mainCandidates: Array<string>, 
+/**
+ * The canonical path of `pendulum.json`, as `file.readText` names it: elsewhere in the project
+ * when it is a link.
+ */
+file: string, 
 /**
  * Whether `pendulum.json` exists.
  */
@@ -118,7 +127,11 @@ path: string, name: string,
  */
 available: boolean, };
 
-export type TextFile = { path: string, text: string, };
+export type TextFile = { 
+/**
+ * Project-relative. In a reply, the file's canonical path, which may differ from the one asked for.
+ */
+path: string, text: string, };
 
 export type ToolchainStatus = { 
 /**

@@ -1,7 +1,7 @@
 //! The dispatcher end to end: raw JSON in, typed reply or typed error out. This is the single
 //! entry point every transport (Tauri IPC today) calls.
 
-use pendulum_core::contract::{DiagnosticsReport, Reply, Response};
+use pendulum_core::contract::{CloseStep, DiagnosticsReport, Reply, Response};
 use pendulum_core::dispatch::{Core, CoreConfig};
 use pendulum_core::error::ErrorCode;
 use pendulum_core::process::ToolchainSearch;
@@ -243,4 +243,46 @@ fn a_main_file_choice_survives_reopening_the_project() {
     assert_eq!(info.settings.engine, pendulum_core::settings::Engine::Lualatex);
     assert!(info.settings.main_candidates.is_empty());
     assert!(info.settings.issues.is_empty(), "{:?}", info.settings.issues);
+}
+
+#[cfg(unix)]
+#[test]
+fn reading_an_alias_names_the_file_it_leads_to() {
+    use std::os::unix::fs::symlink;
+    let f = fixture();
+    let root = &f.config.project_root;
+    fs::create_dir(root.join("config")).unwrap();
+    fs::write(root.join("config/settings.json"), "{}").unwrap();
+    symlink("main.tex", root.join("alias.tex")).unwrap();
+    symlink("config/settings.json", root.join("pendulum.json")).unwrap();
+    symlink("/etc/hosts", root.join("out.tex")).unwrap();
+    let core = Core::new(f.config.clone()).unwrap();
+    let read = |path: &str| core.handle_value(json!({ "command": "file.readText", "args": { "path": path } }));
+
+    let Response::Text(file) = json_reply(read("alias.tex").unwrap()) else { panic!("wrong response kind") };
+    assert_eq!((file.path.as_str(), file.text.as_str()), ("main.tex", "\\documentclass{article}"));
+    assert_eq!(read("out.tex").unwrap_err().code, ErrorCode::PathRejected);
+
+    let Response::Workspace(info) = json_reply(core.handle_value(json!({ "command": "workspace.open" })).unwrap())
+    else {
+        panic!("wrong response kind")
+    };
+    assert_eq!(info.settings.file, "config/settings.json");
+}
+
+#[test]
+fn close_answers_reach_the_host_and_are_forbidden_without_one() {
+    let f = fixture();
+    let request = |step: &str| json!({ "command": "app.close", "args": { "step": step } });
+    let core = Core::new(f.config.clone()).unwrap();
+    assert_eq!(core.handle_value(request("confirm")).unwrap_err().code, ErrorCode::Forbidden);
+
+    let steps = Arc::new(Mutex::new(Vec::new()));
+    let seen = Arc::clone(&steps);
+    let core = Core::new(f.config).unwrap().with_close(Box::new(move |step| seen.lock().unwrap().push(step)));
+    for step in ["ready", "received", "confirm"] {
+        assert_eq!(json_reply(core.handle_value(request(step)).unwrap()), Response::Ack);
+    }
+    assert_eq!(*steps.lock().unwrap(), [CloseStep::Ready, CloseStep::Received, CloseStep::Confirm]);
+    assert_eq!(core.handle_value(request("force")).unwrap_err().code, ErrorCode::InvalidRequest);
 }

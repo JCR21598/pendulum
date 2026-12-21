@@ -9,6 +9,7 @@ use std::path::Path;
 
 fn settings(engine: Engine, bibliography: Bibliography) -> ProjectSettings {
     ProjectSettings {
+        file: "pendulum.json".into(),
         main_file: Some("main.tex".into()),
         engine,
         bibliography,

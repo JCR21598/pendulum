@@ -15,6 +15,7 @@ export function sampleWorkspace(overrides: Partial<WorkspaceInfo> = {}): Workspa
       engine: "pdflatex",
       bibliography: "auto",
       mainCandidates: [],
+      file: "pendulum.json",
       hasFile: false,
       writable: true,
       issues: [],

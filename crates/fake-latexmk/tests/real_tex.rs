@@ -79,6 +79,7 @@ fn detects_the_installed_toolchain() {
     }
     let toolchain = detect(&ToolchainSearch::from_environment());
     let settings = ProjectSettings {
+        file: "pendulum.json".into(),
         main_file: Some("main.tex".into()),
         engine: Engine::Pdflatex,
         bibliography: Bibliography::Auto,
