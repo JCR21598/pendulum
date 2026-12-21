@@ -6,6 +6,7 @@
 //   npm run qa -- open <dir> [--main <file>]   open another project folder
 //   npm run qa -- edit <file> <line> <text>    replace a line in the editor (one past the end appends)
 //   npm run qa -- save [<file>]                save one file, or every file with unsaved changes
+//   npm run qa -- close [--via quit]           close the window (or quit, macOS) as the user would
 //   npm run qa -- screenshot [--out <f.png>]   save a PNG of the window (macOS)
 //   npm run qa -- ping                         pid, branch, window mode and folders of the running app
 //   npm run qa:stop                            stop this checkout's QA app and delete its run folder
@@ -246,6 +247,7 @@ async function main(argv) {
       text: { type: "boolean", default: false },
       main: { type: "string" },
       out: { type: "string" },
+      via: { type: "string", default: "window" },
       window: { type: "string" },
       project: { type: "string" },
       idle: { type: "string" },
@@ -281,6 +283,8 @@ async function main(argv) {
     }
     case "save":
       return command("save", { path: rest[0] ?? null });
+    case "close":
+      return command("close", { via: values.via });
     case "screenshot": {
       const stamp = new Date().toISOString().replace(/[:.]/g, "-");
       const out = values.out ? userPath(values.out) : join(stateDir(), "screenshots", `${stamp}.png`);

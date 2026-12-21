@@ -70,6 +70,9 @@ pub struct ProjectSettings {
     /// When the user has to choose the main file, the files found that could be it: several start a
     /// document, or the project is too large to search in full. Empty otherwise.
     pub main_candidates: Vec<String>,
+    /// The canonical path of `pendulum.json`, as `file.readText` names it: elsewhere in the project
+    /// when it is a link.
+    pub file: String,
     /// Whether `pendulum.json` exists.
     pub has_file: bool,
     /// Whether updates may write `pendulum.json`: false while it can't be read in full.
@@ -106,6 +109,7 @@ pub fn load(scope: &Scope, main_override: Option<&str>) -> ProjectSettings {
         engine: Engine::default(),
         bibliography: Bibliography::default(),
         main_candidates: Vec::new(),
+        file: scope.canonical_path(SETTINGS_FILE).unwrap_or_else(|_| SETTINGS_FILE.into()),
         has_file: false,
         writable: true,
         issues: Vec::new(),

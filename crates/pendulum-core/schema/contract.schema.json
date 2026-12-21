@@ -21,6 +21,38 @@
         }
       ]
     },
+    "CloseArgs": {
+      "additionalProperties": false,
+      "properties": {
+        "step": {
+          "$ref": "#/$defs/CloseStep"
+        }
+      },
+      "required": [
+        "step"
+      ],
+      "type": "object"
+    },
+    "CloseStep": {
+      "description": "The UI's side of closing the app. The host sends the page a `pendulum:close-requested` event\nwhen the user quits or closes the window. Cancelling needs no answer: the app just stays open.",
+      "oneOf": [
+        {
+          "const": "ready",
+          "description": "The UI is listening: from now on, ask it before closing.",
+          "type": "string"
+        },
+        {
+          "const": "received",
+          "description": "The UI got the request and is dealing with it, however long the user takes to decide.",
+          "type": "string"
+        },
+        {
+          "const": "confirm",
+          "description": "Nothing is left to save, or the user chose to lose it: close now.",
+          "type": "string"
+        }
+      ]
+    },
     "CoreError": {
       "additionalProperties": false,
       "properties": {
@@ -310,6 +342,10 @@
         "engine": {
           "$ref": "#/$defs/Engine"
         },
+        "file": {
+          "description": "The canonical path of `pendulum.json`, as `file.readText` names it: elsewhere in the project\nwhen it is a link.",
+          "type": "string"
+        },
         "hasFile": {
           "description": "Whether `pendulum.json` exists.",
           "type": "boolean"
@@ -344,6 +380,7 @@
         "engine",
         "bibliography",
         "mainCandidates",
+        "file",
         "hasFile",
         "writable",
         "issues"
@@ -775,7 +812,7 @@
         },
         {
           "additionalProperties": false,
-          "description": "Read a UTF-8 source file from the project folder.",
+          "description": "Read a UTF-8 source file from the project folder. The reply names the file by its canonical\npath, which is the same for every alias of it (a link, or other letter case on some disks).",
           "properties": {
             "args": {
               "$ref": "#/$defs/FileArgs"
@@ -1015,6 +1052,24 @@
         },
         {
           "additionalProperties": false,
+          "description": "Take part in closing the app: the host asks the UI before it closes, so unsaved changes can\nbe saved first. See [`CloseStep`].",
+          "properties": {
+            "args": {
+              "$ref": "#/$defs/CloseArgs"
+            },
+            "command": {
+              "const": "app.close",
+              "type": "string"
+            }
+          },
+          "required": [
+            "command",
+            "args"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
           "description": "Report timings for measurement runs. Forbidden unless the app was started for measurement.",
           "properties": {
             "args": {
@@ -1236,6 +1291,7 @@
       "additionalProperties": false,
       "properties": {
         "path": {
+          "description": "Project-relative. In a reply, the file's canonical path, which may differ from the one asked for.",
           "type": "string"
         },
         "text": {

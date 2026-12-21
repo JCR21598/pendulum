@@ -314,8 +314,26 @@ enum QaCommand {
     Open(OpenArgs),
     /// Save a PNG of the web view.
     Screenshot(ScreenshotArgs),
-    /// Quit the app.
+    /// Close the app the way the user would, so it asks about unsaved changes first. Replies
+    /// before anything comes of it.
+    Close(CloseArgs),
+    /// Quit the app, dropping unsaved changes.
     Stop,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct CloseArgs {
+    via: CloseVia,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "camelCase")]
+enum CloseVia {
+    /// The window's close button.
+    Window,
+    /// The application's Quit command (macOS).
+    Quit,
 }
 
 #[derive(Debug, Deserialize)]
@@ -451,6 +469,18 @@ impl Server {
                 json(self.ask(&QaUiCommand::Reload, OPEN_TIMEOUT)?)
             }
             QaCommand::Screenshot(args) => self.screenshot(Path::new(&args.path)),
+            QaCommand::Close(args) => {
+                match args.via {
+                    CloseVia::Window => self.window()?.close().map_err(|e| QaError::new("io", e.to_string()))?,
+                    #[cfg(target_os = "macos")]
+                    CloseVia::Quit => {
+                        self.app.run_on_main_thread(macos::quit).map_err(|e| QaError::new("io", e.to_string()))?
+                    }
+                    #[cfg(not(target_os = "macos"))]
+                    CloseVia::Quit => return Err(QaError::new("unsupported", "only macOS has a Quit command")),
+                }
+                Ok(serde_json::json!({ "asked": true }))
+            }
             QaCommand::Stop => {
                 *stop = true;
                 Ok(serde_json::json!({ "stopping": std::process::id() }))
@@ -673,6 +703,7 @@ mod tests {
         assert!(parse(r#"{"command":"ping"}"#).is_err());
         assert!(parse(r#"{"token":"abc","command":"shell","args":{"cmd":"sh"}}"#).is_err());
         assert!(parse(r#"{"token":"abc","command":"ping","extra":1}"#).is_err());
+        assert!(parse(r#"{"token":"abc","command":"close","args":{"via":"quit"}}"#).is_ok());
         let edit = r#"{"token":"abc","command":"edit","args":{"path":"main.tex","line":3,"text":"x"}}"#;
         assert!(matches!(parse_request(edit).unwrap().1, QaCommand::Edit(QaEditArgs { line: 3, .. })));
         assert!(constant_time_eq(b"same", b"same"));

@@ -1,4 +1,6 @@
 import { type FormEvent, type KeyboardEvent, type ReactNode, useEffect, useId, useRef, useState } from "react";
+import { nameOf } from "./tree/paths";
+import type { Closing } from "./useClosing";
 
 const FOCUSABLE =
   "button:not([disabled]), input:not([disabled]), select:not([disabled]), [tabindex]:not([tabindex='-1'])";
@@ -187,27 +189,29 @@ export function ConfirmDialog({
 }
 
 /**
- * Ask what to do with unsaved changes before a file closes: save them, discard them, or keep the
- * file open. Cancel has focus, so Enter or Escape never loses work.
+ * Ask what to do with unsaved changes before they would be lost: save them, discard them, or go
+ * back. Cancel has focus, so Enter or Escape never loses work, and it works while saving too.
  */
 export function SaveChangesDialog({
-  name,
+  title,
+  children,
+  saveLabel = "Save",
   busy,
   onSave,
   onDiscard,
   onCancel,
 }: {
-  name: string;
+  title: string;
+  children: ReactNode;
+  saveLabel?: string;
   busy: boolean;
   onSave(): void;
   onDiscard(): void;
   onCancel(): void;
 }) {
   return (
-    <Modal title={`Save changes to ${name}?`} onCancel={onCancel}>
-      <div className="dialog-body">
-        <p>Your changes will be lost if you close {name} without saving.</p>
-      </div>
+    <Modal title={title} onCancel={onCancel}>
+      <div className="dialog-body">{children}</div>
       <div className="dialog-actions">
         <button type="button" className="dialog-action-start" disabled={busy} onClick={onDiscard}>
           Don't Save
@@ -216,9 +220,59 @@ export function SaveChangesDialog({
           Cancel
         </button>
         <button type="button" className="primary" disabled={busy} onClick={onSave}>
-          {busy ? "Saving…" : "Save"}
+          {busy ? "Saving…" : saveLabel}
         </button>
       </div>
     </Modal>
+  );
+}
+
+/** The user quit or closed the window: what happens to work that isn't on disk yet. */
+export function ClosingDialog({
+  closing,
+  onSave,
+  onDiscard,
+  onCancel,
+}: {
+  closing: Closing;
+  onSave(): void;
+  onDiscard(): void;
+  onCancel(): void;
+}) {
+  if (closing.phase === "finishing") {
+    return (
+      <ConfirmDialog
+        key="finishing"
+        title="Finishing saving…"
+        confirmLabel="Close Without Waiting"
+        onConfirm={onDiscard}
+        onCancel={onCancel}
+      >
+        <p>Pendulum closes once your files are written. Changes still being saved may be lost if you don't wait.</p>
+      </ConfirmDialog>
+    );
+  }
+  const { unsaved } = closing;
+  const [only] = unsaved;
+  const one = unsaved.length === 1 && only !== undefined;
+  return (
+    <SaveChangesDialog
+      key="asking"
+      title={one ? `Save changes to ${nameOf(only)} before closing?` : `Save changes to ${unsaved.length} files before closing?`}
+      saveLabel={one ? "Save" : "Save All"}
+      busy={closing.phase === "saving"}
+      onSave={onSave}
+      onDiscard={onDiscard}
+      onCancel={onCancel}
+    >
+      <p>Your changes will be lost if you close Pendulum without saving{one ? "." : ":"}</p>
+      {!one && (
+        <ul className="dialog-files">
+          {unsaved.map((path) => (
+            <li key={path}>{path}</li>
+          ))}
+        </ul>
+      )}
+    </SaveChangesDialog>
   );
 }

@@ -42,7 +42,8 @@ pub enum Request {
     /// Describe the open workspace: its name, main source file and compiled PDF.
     #[serde(rename = "workspace.open")]
     WorkspaceOpen,
-    /// Read a UTF-8 source file from the project folder.
+    /// Read a UTF-8 source file from the project folder. The reply names the file by its canonical
+    /// path, which is the same for every alias of it (a link, or other letter case on some disks).
     #[serde(rename = "file.readText")]
     FileReadText(FileArgs),
     /// Read a compiled PDF from the build output folder. The reply is raw bytes.
@@ -85,6 +86,10 @@ pub enum Request {
     /// program's version without building anything, and check it against the project's settings.
     #[serde(rename = "toolchain.detect")]
     ToolchainDetect,
+    /// Take part in closing the app: the host asks the UI before it closes, so unsaved changes can
+    /// be saved first. See [`CloseStep`].
+    #[serde(rename = "app.close")]
+    AppClose(CloseArgs),
     /// Report timings for measurement runs. Forbidden unless the app was started for measurement.
     #[serde(rename = "diagnostics.report")]
     DiagnosticsReport(DiagnosticsReport),
@@ -114,6 +119,25 @@ pub struct MoveArgs {
 pub struct ProjectArgs {
     /// A project folder's absolute path, exactly as `project.recent` lists it.
     pub path: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct CloseArgs {
+    pub step: CloseStep,
+}
+
+/// The UI's side of closing the app. The host sends the page a `pendulum:close-requested` event
+/// when the user quits or closes the window. Cancelling needs no answer: the app just stays open.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub enum CloseStep {
+    /// The UI is listening: from now on, ask it before closing.
+    Ready,
+    /// The UI got the request and is dealing with it, however long the user takes to decide.
+    Received,
+    /// Nothing is left to save, or the user chose to lose it: close now.
+    Confirm,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS, JsonSchema)]
@@ -175,6 +199,7 @@ pub struct FolderEntry {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct TextFile {
+    /// Project-relative. In a reply, the file's canonical path, which may differ from the one asked for.
     pub path: String,
     pub text: String,
 }
@@ -277,9 +302,11 @@ impl Request {
                 }
                 Ok(())
             }
-            Request::WorkspaceOpen | Request::ToolchainDetect | Request::ProjectChoose | Request::ProjectRecent => {
-                Ok(())
-            }
+            Request::WorkspaceOpen
+            | Request::ToolchainDetect
+            | Request::ProjectChoose
+            | Request::ProjectRecent
+            | Request::AppClose(_) => Ok(()),
         }
     }
 }

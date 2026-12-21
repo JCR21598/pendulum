@@ -3,7 +3,7 @@
 use super::{Png, QaError};
 use block2::RcBlock;
 use objc2::runtime::AnyObject;
-use objc2::{msg_send, sel};
+use objc2::{class, msg_send, sel};
 use objc2_app_kit::{NSBitmapImageFileType, NSBitmapImageRep, NSImage};
 use objc2_foundation::{NSDictionary, NSError};
 use objc2_web_kit::WKWebView;
@@ -45,6 +45,15 @@ pub fn make_invisible(window: &WebviewWindow<Wry>) -> Result<(), QaError> {
             }
         })
         .map_err(|e| QaError::new("io", e.to_string()))
+}
+
+/// Quit as the Quit menu item does. Must run on the main thread.
+pub fn quit() {
+    // SAFETY: `terminate:` takes any sender, `nil` included, and this is the main thread.
+    unsafe {
+        let application: *mut AnyObject = msg_send![class!(NSApplication), sharedApplication];
+        let () = msg_send![application, terminate: std::ptr::null::<AnyObject>()];
+    }
 }
 
 /// A PNG of what the web view shows, at the display's pixel density.

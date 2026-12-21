@@ -13,6 +13,8 @@ export interface FakeProject {
   trashed: string[];
   /** Folders whose contents can't be changed, to simulate permission failures. */
   readOnly: Set<string>;
+  /** Links to files, by path: the canonical path each leads to. */
+  links: Map<string, string>;
 }
 
 /**
@@ -28,6 +30,8 @@ export function fakeProject(files: Record<string, string>, overrides: Partial<Pl
   }
   const trashed: string[] = [];
   const readOnly = new Set<string>();
+  const links = new Map<string, string>();
+  const canonical = (path: string) => links.get(path) ?? path;
   let mainFile: string | null = entries.has("main.tex") ? "main.tex" : null;
   let recent: RecentProject[] = [];
 
@@ -35,7 +39,7 @@ export function fakeProject(files: Record<string, string>, overrides: Partial<Pl
     sampleWorkspace({
       mainFile,
       pdfFile: mainFile ? `${nameOf(mainFile).replace(/\.tex$/, "")}.pdf` : null,
-      settings: { ...sampleWorkspace().settings, mainFile },
+      settings: { ...sampleWorkspace().settings, mainFile, file: canonical("pendulum.json") },
     });
   const isFolder = (path: string) => path === "" || entries.get(path) === null;
   const fail = (code: ConstructorParameters<typeof PlatformError>[0], message: string): never => {
@@ -51,7 +55,8 @@ export function fakeProject(files: Record<string, string>, overrides: Partial<Pl
 
   const platform = fakePlatform({
     openWorkspace: async () => info(),
-    readText: async (path) => {
+    readText: async (asked) => {
+      const path = canonical(asked);
       const text = entries.get(path);
       if (typeof text !== "string") fail("notFound", `${path} does not exist`);
       if (path.endsWith(".png")) fail("notText", `${path} is not UTF-8 text`);
@@ -67,6 +72,9 @@ export function fakeProject(files: Record<string, string>, overrides: Partial<Pl
       const children: FolderEntry[] = [...entries]
         .filter(([p]) => p !== "" && parentOf(p) === path)
         .map(([p, text]) => ({ name: nameOf(p), path: p, kind: text === null ? "folder" : "file" }));
+      for (const link of links.keys()) {
+        if (parentOf(link) === path) children.push({ name: nameOf(link), path: link, kind: "file" });
+      }
       children.sort((a, b) => (a.name < b.name ? -1 : 1));
       return { path, entries: children, truncated: false };
     },
@@ -118,5 +126,5 @@ export function fakeProject(files: Record<string, string>, overrides: Partial<Pl
     },
     ...overrides,
   });
-  return { platform, entries, trashed, readOnly };
+  return { platform, entries, trashed, readOnly, links };
 }

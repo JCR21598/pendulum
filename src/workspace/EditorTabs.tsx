@@ -1,5 +1,6 @@
 import { type KeyboardEvent, type MouseEvent, type Ref, useImperativeHandle, useLayoutEffect, useRef } from "react";
-import { EDITOR_PANEL_ID, modLabel } from "./EditorPane";
+import { EDITOR_PANEL_ID } from "./EditorPane";
+import { modLabel } from "./keys";
 import { nameOf, parentOf } from "./tree/paths";
 
 export interface TabsHandle {

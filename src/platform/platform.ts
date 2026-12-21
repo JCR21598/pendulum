@@ -46,6 +46,13 @@ export interface Platform {
   /** Change the project's shared settings (`pendulum.json`). */
   updateSettings(update: SettingsUpdate): Promise<WorkspaceInfo>;
   detectToolchain(): Promise<ToolchainStatus>;
+  /**
+   * From now on, call `handler` when the user quits the app or closes its window, which then stays
+   * open until `confirmClose`. Doing nothing cancels. Returns a function that stops listening.
+   */
+  onCloseRequested(handler: () => void): () => void;
+  /** Close the app, as last requested. Unsaved changes are lost. */
+  confirmClose(): Promise<void>;
   reportDiagnostics(event: string, metrics: Record<string, number>): Promise<void>;
   /** Answer a command from the QA host. Forbidden outside QA mode. */
   qaReply(reply: QaReply): Promise<void>;

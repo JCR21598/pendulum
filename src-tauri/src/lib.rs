@@ -12,6 +12,7 @@ use std::sync::Arc;
 use std::time::Instant;
 use tauri::{Manager, Runtime, WebviewUrl, WebviewWindowBuilder};
 
+mod closing;
 #[cfg(feature = "qa")]
 mod qa;
 
@@ -118,7 +119,9 @@ pub fn run() {
     let qa = qa::QaSettings::from_env().unwrap_or_else(|e| panic!("QA mode: {e}"));
     #[cfg(feature = "qa")]
     let qa_window = qa.as_ref().map(|qa| qa.window);
-    let builder = register_commands(tauri::Builder::default());
+    let closing = Arc::new(closing::CloseGuard::default());
+    let builder = closing.attach(register_commands(tauri::Builder::default()));
+    let close_sink = Arc::clone(&closing);
     // QA runs never take focus from the app the user is working in.
     #[cfg(all(feature = "qa", target_os = "macos"))]
     let builder = builder.activate_ignoring_other_apps(qa_window.is_none());
@@ -146,7 +149,8 @@ pub fn run() {
             let mut core = Core::new(config)
                 .map_err(|e| format!("the project could not be opened: {e}"))?
                 .with_recent(RecentStore::new(app_data))
-                .with_folder_picker(folder_picker(app.handle().clone()));
+                .with_folder_picker(folder_picker(app.handle().clone()))
+                .with_close(close_sink.sink(app.handle().clone()));
             // Measurement runs always measure the sample; everyone else picks up where they left off.
             if mode == DiagnosticsMode::Off && !chosen_project {
                 core.reopen_recent();
@@ -198,5 +202,10 @@ pub fn run() {
     if matches!(qa_window, Some(qa::WindowMode::Invisible | qa::WindowMode::Offscreen)) {
         app.set_activation_policy(tauri::ActivationPolicy::Accessory);
     }
-    app.run(|_, _| {});
+    app.run(move |_app, _event| {
+        #[cfg(target_os = "macos")]
+        if let tauri::RunEvent::Ready = _event {
+            closing::quit::attach(&closing, _app);
+        }
+    });
 }
