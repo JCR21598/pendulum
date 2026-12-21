@@ -313,7 +313,7 @@ impl Scope {
     fn link_kind(&self, rel: &str) -> EntryKind {
         let Ok(segments) = check_relative(rel) else { return EntryKind::Unavailable };
         match self.canonical_inner(rel, &segments).map(|inner| self.root.join(inner)) {
-            Ok(path) if path.is_file() => EntryKind::File,
+            Ok(path) if path.is_file() && self.project_path(&path).is_some() => EntryKind::File,
             _ => EntryKind::Unavailable,
         }
     }

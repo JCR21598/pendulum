@@ -54,6 +54,24 @@ impl Scope {
         Ok(resolved)
     }
 
+    /// The one path that names the file at `rel`: links followed and, on case-insensitive disks,
+    /// spelled as on disk. Every alias of a file inside the project gives the same path, so it can
+    /// stand for the file. Fails like [`Scope::resolve`], and for a file whose real name can't be
+    /// written as a project path. Hard links are separate files here: saving one replaces it.
+    pub fn canonical_path(&self, rel: &str) -> Result<String, CoreError> {
+        let resolved = self.resolve(rel)?;
+        self.project_path(&resolved)
+            .ok_or_else(|| CoreError::path(format!("{rel} leads to a file whose name can't be used in a project path")))
+    }
+
+    /// `resolved`, which is canonical and inside the root, as the UI names it.
+    fn project_path(&self, resolved: &Path) -> Option<String> {
+        let segments: Option<Vec<&str>> =
+            resolved.strip_prefix(&self.root).ok()?.iter().map(|segment| segment.to_str()).collect();
+        let path = segments?.join("/");
+        check_relative(&path).is_ok().then_some(path)
+    }
+
     /// The canonical form of `segments`, relative to the root: inside it, and not in a Git folder.
     fn canonical_inner(&self, rel: &str, segments: &[&str]) -> Result<PathBuf, CoreError> {
         let joined = segments.iter().fold(self.root.clone(), |p, s| p.join(s));

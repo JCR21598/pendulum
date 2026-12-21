@@ -17,10 +17,8 @@ export interface WorkspaceParts {
   pdf: RefObject<PdfHandle | null>;
   /** Show `path` in the editor. */
   activate(path: string): void;
-  /** A document changed outside the editor view. */
-  changed(path: string): void;
-  /** Save an open file the way the Save command does. */
-  save(path: string): Promise<unknown>;
+  /** Save an open file the way the Save command does. Resolves whether it was written. */
+  save(path: string): Promise<boolean>;
   /** Load the workspace again from the core. */
   reload(): void;
 }
@@ -85,10 +83,12 @@ export function workspaceQaTarget(parts: WorkspaceParts): QaTarget {
       return state;
     },
 
-    async edit(path, line, text) {
+    async edit(given, line, text) {
       const { documents } = loaded();
+      let path = given;
       if (!documents.has(path)) {
         const file = await parts.platform.readText(path);
+        path = file.path; // canonical, so an alias edits the one buffer the file has
         documents.open(path, createEditorState(path, file.text));
       }
       const doc = documents.state(path).doc;
@@ -107,20 +107,20 @@ export function workspaceQaTarget(parts: WorkspaceParts): QaTarget {
       if (view && view.state === documents.state(path)) {
         view.dispatch(spec);
       } else {
-        documents.update(path, documents.state(path).update(spec).state);
-        parts.changed(path);
+        documents.replace(path, documents.state(path).update(spec).state);
       }
     },
 
-    async save(path) {
+    async save(given) {
       const { documents } = loaded();
+      const canonical = (alias: string) => parts.platform.readText(alias).then((file) => file.path, () => alias);
+      const path = given === null || documents.has(given) ? given : await canonical(given);
       if (path !== null && !documents.has(path)) {
         throw new PlatformError("invalidRequest", `${path} is not open, so it has nothing to save.`);
       }
       const paths = path === null ? documents.paths().filter((p) => documents.isDirty(p)) : [path];
       for (const p of paths) {
-        await parts.save(p);
-        parts.changed(p);
+        if (!(await parts.save(p))) throw new PlatformError("io", `${p} was closed before it was saved.`);
       }
     },
 

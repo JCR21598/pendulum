@@ -129,3 +129,46 @@ fn refuses_a_root_that_is_not_a_folder() {
     assert!(Scope::new(dir.path().join("main.tex")).is_err());
     assert!(Scope::new(dir.path().join("nope")).is_err());
 }
+
+#[test]
+fn a_plain_path_is_its_own_canonical_path() {
+    let (_dir, scope) = project();
+    assert_eq!(scope.canonical_path("main.tex").unwrap(), "main.tex");
+    assert_eq!(scope.canonical_path("chapters/deep/intro.tex").unwrap(), "chapters/deep/intro.tex");
+    assert_eq!(scope.canonical_path("missing.tex").unwrap_err().code, ErrorCode::NotFound);
+    assert_eq!(scope.canonical_path("../main.tex").unwrap_err().code, ErrorCode::PathRejected);
+}
+
+#[test]
+fn another_letter_case_has_the_same_canonical_path_where_the_disk_ignores_case() {
+    let (dir, scope) = project();
+    if !dir.path().join("MAIN.TEX").exists() {
+        return; // a case-sensitive disk: MAIN.TEX is no alias of main.tex
+    }
+    assert_eq!(scope.canonical_path("MAIN.TEX").unwrap(), "main.tex");
+    assert_eq!(scope.canonical_path("Chapters/deep/INTRO.tex").unwrap(), "chapters/deep/intro.tex");
+}
+
+#[cfg(unix)]
+#[test]
+fn links_inside_the_root_share_their_targets_canonical_path_and_others_have_none() {
+    use std::os::unix::fs::symlink;
+    let (dir, scope) = project();
+    let outside = tempfile::tempdir().unwrap();
+    fs::write(outside.path().join("secret.tex"), "secret").unwrap();
+    symlink("main.tex", dir.path().join("alias.tex")).unwrap();
+    symlink("alias.tex", dir.path().join("alias-of-alias.tex")).unwrap();
+    symlink("chapters", dir.path().join("linked")).unwrap();
+    symlink(outside.path().join("secret.tex"), dir.path().join("out.tex")).unwrap();
+    symlink(outside.path(), dir.path().join("out")).unwrap();
+    symlink(".git/config", dir.path().join("git.tex")).unwrap();
+    fs::write(dir.path().join("a:b.tex"), "x").unwrap();
+    symlink("a:b.tex", dir.path().join("odd.tex")).unwrap();
+
+    assert_eq!(scope.canonical_path("alias.tex").unwrap(), "main.tex");
+    assert_eq!(scope.canonical_path("alias-of-alias.tex").unwrap(), "main.tex");
+    assert_eq!(scope.canonical_path("linked/deep/intro.tex").unwrap(), "chapters/deep/intro.tex");
+    for path in ["out.tex", "out/secret.tex", "git.tex", "odd.tex"] {
+        assert_eq!(scope.canonical_path(path).unwrap_err().code, ErrorCode::PathRejected, "{path}");
+    }
+}

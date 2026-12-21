@@ -118,4 +118,54 @@ describe("Documents", () => {
     documents.rename("ch", "chapters", (state) => state);
     expect(documents.paths()).toEqual(["a.tex", "chapters/b.tex", "c.tex"]);
   });
+
+  it("notifies listeners only when what they show changes, not on every edit", async () => {
+    const documents = docs({ "a.tex": "one", "b.tex": "" });
+    let heard = 0;
+    const stop = documents.subscribe(() => heard++);
+    const heardAfter = (work: () => void) => {
+      const before = heard;
+      work();
+      return heard - before;
+    };
+    const clean = documents.files();
+    expect(heardAfter(() => edit(documents, "a.tex", "two"))).toBe(1);
+    expect(documents.files()).toEqual({ paths: ["a.tex", "b.tex"], dirty: new Set(["a.tex"]) });
+    expect(documents.files()).not.toBe(clean);
+    const dirty = documents.files();
+    for (const text of ["three", "four", "five"]) expect(heardAfter(() => edit(documents, "a.tex", text))).toBe(0);
+    expect(documents.files()).toBe(dirty);
+    expect(heardAfter(() => edit(documents, "a.tex", "one"))).toBe(1); // back to what is on disk
+    edit(documents, "a.tex", "six");
+    const before = heard;
+    await documents.save("a.tex", async () => {});
+    expect(heard - before).toBe(1);
+    expect(documents.files().dirty.size).toBe(0);
+    // The editor doesn't show these yet, so it has to hear.
+    expect(heardAfter(() => documents.reload("a.tex", "seven"))).toBe(1);
+    expect(heardAfter(() => documents.rename("a.tex", "c.tex", (state) => state))).toBe(1);
+    expect(heardAfter(() => documents.close("c.tex"))).toBe(1);
+    stop();
+    expect(heardAfter(() => documents.close("b.tex"))).toBe(0);
+  });
+
+  it("knows about saves under way, those of closed files and failed ones included", async () => {
+    const documents = docs({ "a.tex": "one", "b.tex": "one" });
+    expect(documents.settling()).toBeNull();
+    const { calls, write } = deferredWrites();
+    const a = documents.save("a.tex", write);
+    const b = documents.save("b.tex", write);
+    await tick();
+    documents.close("a.tex");
+    let settled = false;
+    const all = documents.settling()!.then(() => void (settled = true));
+    calls[1]!.fail(new Error("disk full"));
+    await expect(b).rejects.toThrow("disk full");
+    await tick();
+    expect(settled).toBe(false);
+    calls[0]!.finish();
+    await a;
+    await all;
+    expect(documents.settling()).toBeNull();
+  });
 });

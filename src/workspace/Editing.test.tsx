@@ -222,7 +222,8 @@ describe("editing workspace", () => {
       expect((await tab(/^main\.tex/)).getAttribute("aria-label")).toBe("main.tex, unsaved changes");
       await typeInEditor("main.tex", "% two\n");
       writes.pending[0]!.finish();
-      await screen.findByText(/^saved main\.tex\.$/i);
+      // The message is honest about it too.
+      await screen.findByText("Saved main.tex. Changes made to main.tex since then aren't saved yet.");
       expect(p.entries.get("main.tex")).toBe(`% one\n${FILES["main.tex"]}`);
       expect((await tab(/^main\.tex/)).getAttribute("aria-label")).toBe("main.tex, unsaved changes");
     });
@@ -256,6 +257,75 @@ describe("editing workspace", () => {
       expect(p.entries.get("main.tex")).toBe(`% main\n${FILES["main.tex"]}`);
       expect((await tab(/^main\.tex/)).getAttribute("aria-label")).toBe("main.tex");
       expect((await tab(/^intro\.tex/)).getAttribute("aria-label")).toBe("intro.tex, unsaved changes");
+    });
+  });
+
+  describe("a file with more than one path", () => {
+    async function openLinked(...links: Array<[string, string]>) {
+      const p = project();
+      for (const [link, target] of links) p.links.set(link, target);
+      return openWorkspace(p);
+    }
+
+    it("opens in one tab whichever path is chosen, with its unsaved changes and undo history", async () => {
+      const p = await openLinked(["alias.tex", "main.tex"]);
+      await typeInEditor("main.tex", "% edit\n");
+      await openFiles("chapters/intro.tex");
+      await userEvent.click(await item("alias.tex"));
+      const view = await editorView("main.tex");
+      expect(await tabNames()).toEqual(["main.tex, unsaved changes", "intro.tex"]);
+      expect(view.state.doc.toString()).toBe(`% edit\n${FILES["main.tex"]}`);
+
+      (await editor("main.tex")).focus();
+      await userEvent.keyboard(`${mod}s${modUp}`);
+      await waitFor(() => expect(p.entries.get("main.tex")).toBe(`% edit\n${FILES["main.tex"]}`));
+      expect(p.entries.has("alias.tex")).toBe(false); // written at its real path, not through the link
+      expect(await tabNames()).toEqual(["main.tex", "intro.tex"]);
+      await userEvent.keyboard(`${mod}z${modUp}`);
+      expect((await editorView("main.tex")).state.doc.toString()).toBe(FILES["main.tex"]);
+    });
+
+    it("opens under its real path when a link is chosen first", async () => {
+      await openLinked(["a.tex", "chapters/intro.tex"], ["b.tex", "chapters/intro.tex"]);
+      await userEvent.click(await item("a.tex"));
+      await editor("chapters/intro.tex");
+      await typeInEditor("chapters/intro.tex", "% edit\n");
+      await userEvent.click(await item("b.tex"));
+      await userEvent.click(await item("a.tex"));
+      await openFiles("chapters/intro.tex");
+      expect(await tabNames()).toEqual(["main.tex", "intro.tex, unsaved changes"]);
+    });
+
+    it("trashing or renaming a link leaves the open file alone", async () => {
+      const p = await openLinked(["alias.tex", "main.tex"]);
+      p.entries.set("alias.tex", ""); // the fake project trashes entries, not links
+      await userEvent.click(await item("alias.tex"));
+      await typeInEditor("main.tex", "% edit\n");
+      (await item("alias.tex")).focus();
+      await userEvent.keyboard("{Delete}");
+      const dialog = await screen.findByRole("dialog", { name: /move alias\.tex to the trash/i });
+      expect(dialog.textContent).not.toMatch(/unsaved/i);
+      await userEvent.click(within(dialog).getByRole("button", { name: "Move to Trash" }));
+      await waitFor(() => expect(p.trashed).toEqual(["alias.tex"]));
+      expect(await tabNames()).toEqual(["main.tex, unsaved changes"]);
+    });
+
+    it("treats a linked pendulum.json as the settings file, by either path", async () => {
+      const p = project();
+      p.entries.set("chapters/settings.json", "{}");
+      p.links.set("pendulum.json", "chapters/settings.json");
+      const openWorkspaceSpy = vi.spyOn(p.platform, "openWorkspace");
+      await openWorkspace(p);
+      await userEvent.click(await item("pendulum.json"));
+      await editor("chapters/settings.json");
+      await openFiles("chapters/settings.json");
+      expect(await tabNames()).toEqual(["main.tex", "settings.json"]);
+      await typeInEditor("chapters/settings.json", " ");
+      const reads = openWorkspaceSpy.mock.calls.length;
+      await userEvent.click(screen.getByRole("button", { name: "Save" }));
+      await waitFor(() => expect(p.entries.get("chapters/settings.json")).toBe(" {}"));
+      // Saving it puts its settings into effect.
+      await waitFor(() => expect(openWorkspaceSpy.mock.calls.length).toBeGreaterThan(reads));
     });
   });
 
@@ -294,6 +364,48 @@ describe("editing workspace", () => {
       await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
       expect(p.entries.get("chapters/intro.tex")).toBe(`% edit\n${FILES["chapters/intro.tex"]}`);
       expect(await tabNames()).toEqual(["main.tex"]);
+    });
+
+    it("keeps the file open when it changed again while being saved", async () => {
+      const writes = deferredWrites(() => p);
+      const p = project({ writeText: writes.writeText });
+      const dialog = await closeDirtyIntro(p);
+      await userEvent.click(within(dialog).getByRole("button", { name: "Save" }));
+      await waitFor(() => expect(writes.pending).toHaveLength(1));
+      await typeInEditor("chapters/intro.tex", "% later\n");
+      await act(async () => writes.pending[0]!.finish());
+      await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+      expect(await tabNames()).toEqual(["main.tex", "intro.tex, unsaved changes"]);
+    });
+
+    it("keeps the file open when cancelled while saving", async () => {
+      const writes = deferredWrites(() => p);
+      const p = project({ writeText: writes.writeText });
+      const dialog = await closeDirtyIntro(p);
+      await userEvent.click(within(dialog).getByRole("button", { name: "Save" }));
+      await waitFor(() => expect(writes.pending).toHaveLength(1));
+      await userEvent.click(within(dialog).getByRole("button", { name: "Cancel" }));
+      await act(async () => writes.pending[0]!.finish());
+      await screen.findByText("Saved intro.tex.");
+      expect(await tabNames()).toEqual(["main.tex", "intro.tex"]);
+    });
+
+    it("doesn't call a file saved that was closed before its turn to be written", async () => {
+      const writes = deferredWrites(() => p);
+      const p = project({ writeText: writes.writeText });
+      await openWorkspace(p);
+      await openFiles("chapters/intro.tex");
+      await typeInEditor("chapters/intro.tex", "% one\n");
+      await userEvent.click(screen.getByRole("button", { name: "Save" }));
+      await waitFor(() => expect(writes.pending).toHaveLength(1));
+      await typeInEditor("chapters/intro.tex", "% two\n");
+      await userEvent.click(screen.getByRole("button", { name: "Save" })); // waits for the first
+      await userEvent.click(screen.getByRole("button", { name: "Close intro.tex" }));
+      const dialog = await screen.findByRole("dialog", { name: "Save changes to intro.tex?" });
+      await userEvent.click(within(dialog).getByRole("button", { name: "Don't Save" }));
+      await act(async () => writes.pending[0]!.finish());
+      await screen.findByText("intro.tex was closed before it was saved.");
+      expect(writes.pending).toHaveLength(1);
     });
 
     it("keeps the file open with the error when Save fails", async () => {

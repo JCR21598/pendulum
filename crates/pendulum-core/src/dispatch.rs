@@ -1,7 +1,8 @@
 //! The single entry point for every transport: validate a request, run it, return a typed reply.
 
 use crate::contract::{
-    DiagnosticsReport, FolderEntry, FolderListing, Reply, Request, Response, TextFile, WorkspaceInfo, parse_request,
+    CloseStep, DiagnosticsReport, FolderEntry, FolderListing, Reply, Request, Response, TextFile, WorkspaceInfo,
+    parse_request,
 };
 use crate::error::{CoreError, ErrorCode};
 use crate::files::{MAX_PDF_BYTES, MAX_TEXT_BYTES, read_pdf, read_text, write_text};
@@ -38,6 +39,8 @@ impl CoreConfig {
 }
 
 pub type DiagnosticsSink = Box<dyn Fn(&DiagnosticsReport) + Send + Sync>;
+/// Takes the UI's answers about closing the app.
+pub type CloseSink = Box<dyn Fn(CloseStep) + Send + Sync>;
 pub type QaSink = Box<dyn Fn(QaReply) + Send + Sync>;
 /// Shows the native folder picker and returns the chosen folder, or `None` if the user cancels.
 pub type FolderPicker = Box<dyn Fn() -> Option<PathBuf> + Send + Sync>;
@@ -83,6 +86,7 @@ pub struct Core {
     project: RwLock<Project>,
     diagnostics: Option<DiagnosticsSink>,
     qa: Option<QaSink>,
+    close: Option<CloseSink>,
     picker: Option<FolderPicker>,
     recent: Option<RecentStore>,
     /// Serializes changes to the recent list, which is read, changed and written whole.
@@ -98,6 +102,7 @@ impl Core {
             project: RwLock::new(Project::open(config)?),
             diagnostics: None,
             qa: None,
+            close: None,
             picker: None,
             recent: None,
             recent_lock: Mutex::new(()),
@@ -115,6 +120,12 @@ impl Core {
     /// Enable `qa.reply`. Only QA builds, started in QA mode, install a sink.
     pub fn with_qa(mut self, sink: QaSink) -> Self {
         self.qa = Some(sink);
+        self
+    }
+
+    /// Enable `app.close`. The desktop host closes the app through it.
+    pub fn with_close(mut self, sink: CloseSink) -> Self {
+        self.close = Some(sink);
         self
     }
 
@@ -180,8 +191,12 @@ impl Core {
         match request {
             Request::WorkspaceOpen => json(Response::Workspace(self.project().info())),
             Request::FileReadText(args) => {
-                let text = read_text(&self.project().sources, &args.path, MAX_TEXT_BYTES)?;
-                json(Response::Text(TextFile { path: args.path, text }))
+                let project = self.project();
+                // Read through the canonical path, so the text belongs to the file the reply names
+                // even if a link is pointed elsewhere meanwhile.
+                let path = project.sources.canonical_path(&args.path)?;
+                let text = read_text(&project.sources, &path, MAX_TEXT_BYTES)?;
+                json(Response::Text(TextFile { path, text }))
             }
             Request::FileWriteText(file) => {
                 write_text(&self.project().sources, &file.path, &file.text, MAX_TEXT_BYTES)?;
@@ -266,6 +281,14 @@ impl Core {
                     (project.config.toolchain.clone(), settings)
                 };
                 json(Response::Toolchain(toolchain::detect(&search).status(&settings)))
+            }
+            Request::AppClose(args) => {
+                let sink = self
+                    .close
+                    .as_ref()
+                    .ok_or_else(|| CoreError::new(ErrorCode::Forbidden, "closing is not available"))?;
+                sink(args.step);
+                json(Response::Ack)
             }
             Request::DiagnosticsReport(report) => {
                 let sink = self

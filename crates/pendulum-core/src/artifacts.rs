@@ -3,8 +3,8 @@
 //! `npm run contract` to regenerate them.
 
 use crate::contract::{
-    DiagnosticsReport, FileArgs, FolderEntry, FolderListing, MoveArgs, ProjectArgs, Request, Response, TextFile,
-    WorkspaceInfo,
+    CloseArgs, CloseStep, DiagnosticsReport, FileArgs, FolderEntry, FolderListing, MoveArgs, ProjectArgs, Request,
+    Response, TextFile, WorkspaceInfo,
 };
 use crate::error::{CoreError, ErrorCode};
 use crate::process::Program;
@@ -33,6 +33,8 @@ pub fn typescript_bindings() -> String {
         MoveArgs::decl(&cfg),
         ProjectArgs::decl(&cfg),
         SettingsUpdate::decl(&cfg),
+        CloseArgs::decl(&cfg),
+        CloseStep::decl(&cfg),
         DiagnosticsReport::decl(&cfg),
         Response::decl(&cfg),
         WorkspaceInfo::decl(&cfg),

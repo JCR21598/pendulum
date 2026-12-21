@@ -1,4 +1,4 @@
-import type { ErrorCode, Request, Response } from "./bindings";
+import type { CloseStep, ErrorCode, Request, Response } from "./bindings";
 import { type DiagnosticsMode, type Platform, PlatformError } from "./platform";
 
 /** The shape of `invoke` from `@tauri-apps/api/core`, injected so tests can fake it. */
@@ -53,6 +53,9 @@ function expectPdf(reply: unknown): Uint8Array {
   return bytes;
 }
 
+/** The event the desktop host sends the page when the user quits or closes the window. */
+const CLOSE_REQUESTED = "pendulum:close-requested";
+
 /** The platform over Tauri IPC: every call is one `core_call` carrying a typed {@link Request}. */
 export function createTauriPlatform(invoke: Invoke, diagnostics: DiagnosticsMode, qa = false): Platform {
   const call = async (request: Request): Promise<unknown> => {
@@ -61,6 +64,10 @@ export function createTauriPlatform(invoke: Invoke, diagnostics: DiagnosticsMode
     } catch (error) {
       throw toPlatformError(error);
     }
+  };
+
+  const answerClose = async (step: CloseStep) => {
+    expectKind(await call({ command: "app.close", args: { step } }), "ack");
   };
 
   return {
@@ -113,6 +120,17 @@ export function createTauriPlatform(invoke: Invoke, diagnostics: DiagnosticsMode
     async detectToolchain() {
       return expectKind(await call({ command: "toolchain.detect" }), "toolchain").data;
     },
+    onCloseRequested(handler) {
+      const report = (error: unknown) => console.error("The app can't ask about unsaved changes:", error);
+      const listener = () => {
+        answerClose("received").catch(report);
+        handler();
+      };
+      window.addEventListener(CLOSE_REQUESTED, listener);
+      answerClose("ready").catch(report);
+      return () => window.removeEventListener(CLOSE_REQUESTED, listener);
+    },
+    confirmClose: () => answerClose("confirm"),
     async reportDiagnostics(event, metrics) {
       if (diagnostics === "off") throw new PlatformError("forbidden", "Diagnostics are off in this session.");
       expectKind(await call({ command: "diagnostics.report", args: { event, metrics } }), "ack");

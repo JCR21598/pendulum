@@ -1,5 +1,5 @@
-import { type KeyboardEvent, type Ref, useEffect, useImperativeHandle, useRef, useState } from "react";
-import { modLabel } from "./EditorPane";
+import { type KeyboardEvent, memo, type Ref, useEffect, useImperativeHandle, useRef, useState } from "react";
+import { hasMod, isMac, modLabel } from "./keys";
 import { loadPdf, PdfViewer } from "./pdf/viewer";
 
 export interface PdfHandle {
@@ -19,7 +19,8 @@ const LINE_PX = 48;
 
 type State = { status: "loading" } | { status: "error"; message: string } | { status: "ready"; pages: number };
 
-export function PdfPane({
+/** The PDF preview. Memoized: rendering the workspace around it (tabs, messages) leaves it alone. */
+export const PdfPane = memo(function PdfPane({
   name,
   data,
   onReady,
@@ -92,14 +93,17 @@ export function PdfPane({
   const zoomBy = (factor: number) => viewerRef.current?.zoomBy(factor);
   const fitWidth = () => viewerRef.current?.fitToWidth();
 
-  // Keyboard scrolling and zoom for the focused preview. Handled explicitly because not every web
-  // view scrolls a focused overflow element from the keyboard.
+  // Keyboard scrolling and zoom for the focused preview: Mod+= and Mod+- zoom, Mod+9 fits the width.
+  // (Mod+0 is the workspace's, which moves to Files from everywhere.) Scrolling is handled explicitly
+  // because not every web view scrolls a focused overflow element from the keyboard.
   const onKeyDown = (event: KeyboardEvent<HTMLDivElement>) => {
+    if (event.defaultPrevented) return; // a workspace shortcut
     const el = event.currentTarget;
-    const mod = event.metaKey || event.ctrlKey;
+    const mod = hasMod(event);
+    if (!mod && (event.metaKey || event.ctrlKey)) return;
     const page = el.clientHeight * 0.9;
     const actions: Record<string, () => void> = mod
-      ? { "=": () => zoomBy(ZOOM_STEP), "+": () => zoomBy(ZOOM_STEP), "-": () => zoomBy(1 / ZOOM_STEP), "0": fitWidth }
+      ? { "=": () => zoomBy(ZOOM_STEP), "+": () => zoomBy(ZOOM_STEP), "-": () => zoomBy(1 / ZOOM_STEP), "9": fitWidth }
       : {
           ArrowDown: () => el.scrollBy({ top: LINE_PX }),
           ArrowUp: () => el.scrollBy({ top: -LINE_PX }),
@@ -133,7 +137,13 @@ export function PdfPane({
           <button type="button" onClick={() => zoomBy(ZOOM_STEP)} aria-label="Zoom in" disabled={!pages}>
             +
           </button>
-          <button type="button" onClick={fitWidth} aria-pressed={zoom.fitWidth} disabled={!pages}>
+          <button
+            type="button"
+            title={`Fit width (${modLabel}${isMac ? "" : "+"}9)`}
+            onClick={fitWidth}
+            aria-pressed={zoom.fitWidth}
+            disabled={!pages}
+          >
             Fit width
           </button>
         </div>
@@ -158,4 +168,4 @@ export function PdfPane({
       />
     </section>
   );
-}
+});
