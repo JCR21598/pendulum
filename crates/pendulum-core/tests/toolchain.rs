@@ -7,6 +7,8 @@ use pendulum_core::settings::{Bibliography, Engine, ProjectSettings};
 use pendulum_core::toolchain::{DistributionKind, MIN_TEX_LIVE, classify};
 use std::path::Path;
 
+mod support;
+
 fn settings(engine: Engine, bibliography: Bibliography) -> ProjectSettings {
     ProjectSettings {
         file: "pendulum.json".into(),
@@ -71,10 +73,7 @@ mod installs {
             Some(banner) => format!("echo '{banner}'"),
             None => "echo 'Can't locate Perl' >&2; exit 2".to_string(),
         };
-        let path = dir.join(program.name());
-        fs::write(&path, format!("#!/bin/sh\necho \"$*\" >> \"$0.args\"\n{body}\n")).unwrap();
-        use std::os::unix::fs::PermissionsExt;
-        fs::set_permissions(&path, fs::Permissions::from_mode(0o755)).unwrap();
+        support::write_script(&dir.join(program.name()), &format!("echo \"$*\" >> \"$0.args\"\n{body}"));
     }
 
     /// A whole TeX Live-style install in `dir`, with banners naming `release` (`TeX Live 2026`).
@@ -97,7 +96,7 @@ mod installs {
     }
 
     fn status(dirs: &[PathBuf], settings: &ProjectSettings) -> ToolchainStatus {
-        detect(&ToolchainSearch::new(dirs.to_vec())).status(settings)
+        support::starting(|| detect(&ToolchainSearch::new(dirs.to_vec()))).status(settings)
     }
 
     fn defaults() -> ProjectSettings {
@@ -222,7 +221,8 @@ mod installs {
 
         let xelatex = status(&dirs, &settings(Engine::Xelatex, Bibliography::None));
         let distribution = xelatex.distribution.unwrap();
-        assert_eq!((distribution.version.as_deref(), distribution.supported), (Some("2019"), false));
+        let found = (distribution.version.as_deref(), distribution.supported);
+        assert_eq!(found, (Some("2019"), false), "{:#?}", xelatex.tools);
         assert_eq!(xelatex.issues.len(), 1, "{:?}", xelatex.issues);
         let issue = &xelatex.issues[0];
         assert_eq!((issue.setting.as_deref(), issue.program), (Some("engine"), Some(Program::Xelatex)));

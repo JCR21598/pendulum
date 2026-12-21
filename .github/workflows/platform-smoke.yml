@@ -133,7 +133,8 @@ jobs:
 
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
-          key: smoke-macos
+          # "-qa": a cache is only saved under a new key, and older ones lack the QA build.
+          key: smoke-macos-qa
 
       - name: Run Rust tests
         run: cargo test --workspace --locked
@@ -143,6 +144,10 @@ jobs:
 
       - name: Run macOS app smoke check
         run: npm run smoke
+
+      - name: Run macOS desktop QA checks
+        timeout-minutes: 15
+        run: npm run test:qa
 
       - name: Archive macOS .app bundle
         run: tar -czf target/release/bundle/macos/Pendulum.app.tar.gz -C target/release/bundle/macos Pendulum.app
@@ -190,7 +195,8 @@ jobs:
 
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
-          key: smoke-windows
+          # "-qa": a cache is only saved under a new key, and older ones lack the QA build.
+          key: smoke-windows-qa
 
       - name: Run Rust tests
         run: cargo test --workspace --locked
@@ -200,6 +206,10 @@ jobs:
 
       - name: Run Windows app smoke check
         run: npm run smoke
+
+      - name: Run Windows desktop QA checks
+        timeout-minutes: 15
+        run: npm run test:qa
 
       - name: Upload Windows build artifact
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2

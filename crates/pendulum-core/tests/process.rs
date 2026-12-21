@@ -5,6 +5,8 @@ use pendulum_core::error::ErrorCode;
 use pendulum_core::process::{Program, authorize, find_program, parse_latexmk_version, parse_version};
 use std::path::PathBuf;
 
+mod support;
+
 #[test]
 fn authorizes_the_allowlisted_invocation() {
     let inv = authorize("latexmk", &["-norc", "-v"]).unwrap();
@@ -111,14 +113,12 @@ mod running {
 
     fn fake_latexmk(script: &str) -> tempfile::TempDir {
         let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join("latexmk");
-        std::fs::write(&path, format!("#!/bin/sh\n{script}\n")).unwrap();
-        make_executable(&path);
+        support::write_script(&dir.path().join("latexmk"), script);
         dir
     }
 
     fn latexmk(search: &ToolchainSearch) -> ToolStatus {
-        detect(search).tool_status(Program::Latexmk)
+        support::starting(|| detect(search)).tool_status(Program::Latexmk)
     }
 
     #[test]

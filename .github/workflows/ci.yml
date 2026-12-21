@@ -63,13 +63,13 @@ jobs:
         run: npm run build:web
 
   rust:
-    name: Rust format, lint, test and Linux build
+    name: Rust format, lint, test, desktop QA and Linux build
     runs-on: ubuntu-latest
     timeout-minutes: 25
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
-      - name: Install Tauri Linux dependencies
+      - name: Install Tauri Linux and Xvfb dependencies
         run: |
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends \
@@ -81,7 +81,8 @@ jobs:
             libxdo-dev \
             libssl-dev \
             libayatana-appindicator3-dev \
-            librsvg2-dev
+            librsvg2-dev \
+            xvfb
 
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
@@ -103,7 +104,8 @@ jobs:
 
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
-          key: ci-linux
+          # "-qa": a cache is only saved under a new key, and older ones lack the QA build.
+          key: ci-linux-qa
           save-if: ${{ github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository }}
 
       - name: Check Rust formatting
@@ -114,6 +116,12 @@ jobs:
 
       - name: Run Rust tests
         run: cargo test --workspace --locked
+
+      # Drives the real app window (QA build) through startup, the QA bridge, editing and saving.
+      # In this job rather than its own, to reuse the setup and Rust cache.
+      - name: Run desktop QA smoke under Xvfb
+        timeout-minutes: 10
+        run: xvfb-run -a npm run test:qa
 
       - name: Build Linux .deb package
         run: npx tauri build --bundles deb -- --locked
@@ -156,6 +164,48 @@ jobs:
           PENDULUM_REQUIRE_TEX: "1"
         run: cargo test -p fake-latexmk --test security --locked -- --nocapture
 
+  tex-correctness:
+    name: Real TeX correctness tests
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      # latexmk, pdfTeX and natbib: latex-base. fontspec, microtype, booktabs: latex-recommended.
+      # TikZ and PGFPlots: pictures. siunitx: science. cleveref: latex-extra. biblatex: bibtex-extra.
+      - name: Install TeX Live, Biber and Poppler
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            latexmk \
+            texlive-latex-base \
+            texlive-latex-recommended \
+            texlive-latex-extra \
+            texlive-pictures \
+            texlive-science \
+            texlive-bibtex-extra \
+            texlive-xetex \
+            biber \
+            lmodern \
+            poppler-utils
+
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+
+      - uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
+        with:
+          toolchain: stable
+
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          key: ci-tex-correctness
+          save-if: ${{ github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository }}
+
+      # Fails on a missing tool, and when any test project was skipped, ignored or filtered out.
+      - name: Run real TeX correctness tests
+        run: npm run test:tex:required
+
   check:
     name: Check
     runs-on: ubuntu-latest
@@ -164,6 +214,7 @@ jobs:
       - web
       - rust
       - tex-security
+      - tex-correctness
     if: always()
     steps:
       - name: Verify all CI jobs succeeded
@@ -171,11 +222,13 @@ jobs:
           WEB_RESULT: ${{ needs.web.result }}
           RUST_RESULT: ${{ needs.rust.result }}
           TEX_SECURITY_RESULT: ${{ needs.tex-security.result }}
+          TEX_CORRECTNESS_RESULT: ${{ needs.tex-correctness.result }}
         run: |
-          echo "web:          ${WEB_RESULT}"
-          echo "rust:         ${RUST_RESULT}"
-          echo "tex-security: ${TEX_SECURITY_RESULT}"
-          if [ "${WEB_RESULT}" != "success" ] || [ "${RUST_RESULT}" != "success" ] || [ "${TEX_SECURITY_RESULT}" != "success" ]; then
+          echo "web:             ${WEB_RESULT}"
+          echo "rust:            ${RUST_RESULT}"
+          echo "tex-security:    ${TEX_SECURITY_RESULT}"
+          echo "tex-correctness: ${TEX_CORRECTNESS_RESULT}"
+          if [ "${WEB_RESULT}" != "success" ] || [ "${RUST_RESULT}" != "success" ] || [ "${TEX_SECURITY_RESULT}" != "success" ] || [ "${TEX_CORRECTNESS_RESULT}" != "success" ]; then
             echo "::error::One or more required CI jobs did not succeed."
             exit 1
           fi
