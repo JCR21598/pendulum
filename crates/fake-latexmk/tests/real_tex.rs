@@ -4,7 +4,8 @@
 //! `tests/security.rs` instead.
 //!
 //! Skips cleanly with a clear message when TeX tools are not installed, unless
-//! `PENDULUM_REQUIRE_TEX=1` is set in the environment.
+//! `PENDULUM_REQUIRE_TEX=1` is set in the environment. Each document prints `VERIFIED
+//! <project>/<main>` once checked, so `scripts/tex/verify.mjs` (the CI job) can tell that none was skipped.
 
 use fake_latexmk::diagnostics::{Severity, parse_diagnostics};
 use fake_latexmk::projects::{Category, Outcome, TestProject, load_all_projects, mirror_subdirs, stage_project};
@@ -27,8 +28,12 @@ struct TexTools {
     synctex: PathBuf,
 }
 
+/// Programs latexmk starts for the test projects. Checked up front so a missing one is named.
+const LATEXMK_PROGRAMS: [&str; 4] = ["pdflatex", "xelatex", "bibtex", "biber"];
+
 fn discover_tex_tools(dirs: &[PathBuf]) -> Result<TexTools, Vec<&'static str>> {
-    let mut it = find_tools(&["latexmk", "pdftotext", "pdfinfo", "pdfimages", "synctex"], dirs)?.into_iter();
+    let direct = ["latexmk", "pdftotext", "pdfinfo", "pdfimages", "synctex"];
+    let mut it = find_tools(&[&direct[..], &LATEXMK_PROGRAMS[..]].concat(), dirs)?.into_iter();
     Ok(TexTools {
         latexmk: it.next().unwrap(),
         pdftotext: it.next().unwrap(),
@@ -44,6 +49,7 @@ fn skips_clearly_when_tex_tools_are_missing() {
     let missing = discover_tex_tools(&[empty.path().to_path_buf()]).err().expect("expected missing tools");
     assert!(missing.contains(&"latexmk"));
     assert!(missing.contains(&"pdftotext"));
+    assert!(missing.contains(&"biber"));
 }
 
 fn cached_tex_tools() -> Option<&'static TexTools> {
@@ -128,6 +134,24 @@ fn all_test_projects_are_listed_in_real_tex_suite() {
             "typo-command",
         ]
     );
+}
+
+/// The working projects are what shows that real TeX output is right, so none may lose its checks.
+#[test]
+fn working_projects_check_text_citations_references_and_synctex() {
+    let projects = load_all_projects().expect("load test projects");
+    for exp in projects.iter().map(|p| &p.expected).filter(|e| e.category == Category::Working) {
+        assert!(!exp.expect_text.is_empty(), "{}: needs expectText", exp.name);
+        assert!(exp.synctex_probe.is_some(), "{}: needs a synctexProbe", exp.name);
+        for unresolved in ["??", "[?]"] {
+            assert!(exp.forbid_text.iter().any(|t| t == unresolved), "{}: must forbid {unresolved:?}", exp.name);
+        }
+        // special-names has no bibliography.
+        if exp.name != "special-names" {
+            assert!(exp.min_citations.is_some_and(|n| n > 0), "{}: needs minCitations", exp.name);
+            assert!(!exp.expect_bib_text.is_empty(), "{}: needs expectBibText", exp.name);
+        }
+    }
 }
 
 #[test]
@@ -362,6 +386,7 @@ fn verify_project(project: &TestProject, tools: &TexTools) {
                 }
             }
         }
+        println!("VERIFIED {}/{main}", exp.name);
     }
 }
 
