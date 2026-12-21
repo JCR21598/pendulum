@@ -1,6 +1,6 @@
 import { type KeyboardEvent, type Ref, useEffect, useImperativeHandle, useLayoutEffect, useRef, useState } from "react";
 import type { EntryKind } from "../../platform";
-import { isMac, modLabel } from "../EditorPane";
+import { hasMod, modLabel } from "../keys";
 import { parentOf } from "./paths";
 import type { ProjectTree, TreeRow } from "./useProjectTree";
 
@@ -114,7 +114,7 @@ export function FileTree({
       return;
     }
     const index = entries.indexOf(current);
-    const mod = isMac ? event.metaKey : event.ctrlKey;
+    const mod = hasMod(event);
     const go = (row: EntryRow | undefined) => {
       event.preventDefault();
       if (row) select(row.path);

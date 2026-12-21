@@ -13,8 +13,9 @@ import type { QaTarget } from "../qa/bridge";
 import { CompileSettingsDialog, ToolchainBadge, type ToolchainState } from "./CompileSettings";
 import { ConfirmDialog, PathDialog, SaveChangesDialog } from "./dialogs";
 import { Documents, type TakeTurn, type WriteText } from "./documents";
-import { createEditorState, EditorPane, type EditorHandle, isMac, modLabel, relabelEditorState } from "./EditorPane";
+import { createEditorState, EditorPane, type EditorHandle, relabelEditorState } from "./EditorPane";
 import { EditorTabs, tabId, type TabsHandle } from "./EditorTabs";
+import { hasMod, isMac, modLabel } from "./keys";
 import { PdfPane, type PdfHandle, type PdfTimings } from "./PdfPane";
 import { ProjectMenu } from "./ProjectMenu";
 import { workspaceQaTarget } from "./qaTarget";
@@ -136,7 +137,8 @@ const letterOf = (event: KeyboardEvent) =>
 /**
  * Workspace shortcuts, captured at the window so they work wherever focus is, including inside
  * CodeMirror:
- * - Mod+0 files, Mod+1 editor, Mod+2 preview; F6 and Shift+F6 cycle files, tabs, editor and preview.
+ * - Mod+0 files, Mod+1 editor, Mod+2 preview, from every pane, so no pane may give them another use;
+ *   F6 and Shift+F6 cycle files, tabs, editor and preview.
  * - Mod+S save, Mod+Alt+S save all, Mod+W close the tab, Ctrl+Tab and Ctrl+Shift+Tab switch tabs.
  */
 function useWorkspaceKeys(
@@ -155,7 +157,7 @@ function useWorkspaceKeys(
       next?.focus();
     };
     const onKeyDown = (event: KeyboardEvent) => {
-      const mod = isMac ? event.metaKey : event.ctrlKey;
+      const mod = hasMod(event);
       const plainMod = mod && !event.shiftKey && !event.altKey;
       const letter = letterOf(event);
       let handled = true;

@@ -5,6 +5,7 @@ import { EditorView } from "@codemirror/view";
 import { basicSetup } from "codemirror";
 import { type ReactNode, type Ref, useEffect, useImperativeHandle, useLayoutEffect, useRef } from "react";
 import type { Documents } from "./documents";
+import { modLabel } from "./keys";
 
 export interface EditorHandle {
   focus(): void;
@@ -152,6 +153,3 @@ export function EditorPane({
     </section>
   );
 }
-
-export const isMac = typeof navigator !== "undefined" && /Mac|iPhone|iPad/.test(navigator.userAgent);
-export const modLabel = isMac ? "⌘" : "Ctrl";
