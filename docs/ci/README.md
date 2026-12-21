@@ -9,17 +9,18 @@ Pendulum uses two GitHub Actions workflows designed to give fast feedback on eve
 Runs on every pull request and every push to `main` on `ubuntu-latest`:
 
 - **`web`**: `npm ci`, `eslint .`, `tsc --noEmit`, `npm run test:web`, `npm run test:scripts`, `npm run build:web`.
-- **`rust`**: installs Tauri's Linux GTK/WebKit dev packages, `npm ci`, `cargo fmt --all --check`, `cargo clippy --workspace --all-targets --locked -- -D warnings`, `cargo test --workspace --locked`, `npx tauri build --bundles deb -- --locked`, and uploads `pendulum-linux-deb` (7-day retention).
+- **`rust`**: installs Tauri's Linux GTK/WebKit dev packages and Xvfb, `npm ci`, `cargo fmt --all --check`, `cargo clippy --workspace --all-targets --locked -- -D warnings`, `cargo test --workspace --locked`, the desktop QA smoke (`xvfb-run -a npm run test:qa`, see [below](#desktop-qa-smoke)), `npx tauri build --bundles deb -- --locked`, and uploads `pendulum-linux-deb` (7-day retention).
 - **`tex-security`**: installs `latexmk`, `texlive-latex-base` and `poppler-utils`, then runs the LaTeX build security tests (`cargo test -p fake-latexmk --test security --locked`) with `PENDULUM_REQUIRE_TEX=1`, so a missing TeX install fails the job instead of skipping. Escapes not blocked yet show as `XFAIL` warning annotations without failing the job (see [`fixtures/test-projects/README.md`](../../fixtures/test-projects/README.md#security-projects)).
-- **`check`**: final aggregator (`needs: [web, rust, tex-security]`, `if: always()`) that succeeds only when all dependencies report `success`.
+- **`tex-correctness`**: installs TeX Live, Biber and Poppler, then runs `npm run test:tex:required` (see [below](#real-tex-correctness)).
+- **`check`**: final aggregator (`needs: [web, rust, tex-security, tex-correctness]`, `if: always()`) that succeeds only when all dependencies report `success`.
 
 ### 2. Platform Build Smoke ([`.github/workflows/platform-smoke.yml`](../../.github/workflows/platform-smoke.yml))
 
 Runs on a **weekly schedule** (Mondays at `06:00 UTC`) and on demand via **manual trigger (`workflow_dispatch`)**, with an optional `platform` input (`all`, `linux`, `macos`, `windows`):
 
 - **`linux`** (`ubuntu-latest`): `npm ci`, `cargo test --workspace --locked`, `npx tauri build --bundles deb -- --locked`, `xvfb-run -a npm run smoke`, uploads `pendulum-smoke-linux-deb` (7-day retention).
-- **`macos`** (`macos-latest`): `npm ci`, `cargo test --workspace --locked`, `npx tauri build --bundles app -- --locked`, `npm run smoke`, archives `Pendulum.app` as `.tar.gz` (preserving executable permissions), and uploads `pendulum-smoke-macos-app` (7-day retention).
-- **`windows`** (`windows-latest`): `npm ci`, `cargo test --workspace --locked`, `npx tauri build --bundles nsis -- --locked`, `npm run smoke`, uploads `pendulum-smoke-windows-nsis` (7-day retention).
+- **`macos`** (`macos-latest`): `npm ci`, `cargo test --workspace --locked`, `npx tauri build --bundles app -- --locked`, `npm run smoke`, `npm run test:qa`, archives `Pendulum.app` as `.tar.gz` (preserving executable permissions), and uploads `pendulum-smoke-macos-app` (7-day retention).
+- **`windows`** (`windows-latest`): `npm ci`, `cargo test --workspace --locked`, `npx tauri build --bundles nsis -- --locked`, `npm run smoke`, `npm run test:qa`, uploads `pendulum-smoke-windows-nsis` (7-day retention).
 
 Manual trigger example (once on `main`):
 
@@ -28,6 +29,37 @@ gh workflow run platform-smoke.yml -f platform=all
 # or target one platform: linux | macos | windows
 gh workflow run platform-smoke.yml -f platform=windows
 ```
+
+## What each check covers
+
+`Check` is the one required check. It fails unless `web`, `rust`, `tex-security` and `tex-correctness` all succeed.
+
+| Check | Linux | macOS | Windows |
+|---|---|---|---|
+| Rust tests | every PR and push to `main` | weekly | weekly |
+| Release build and `npm run smoke` | build on every PR, launch weekly | weekly | weekly |
+| Desktop QA smoke (`npm run test:qa`) | every PR and push to `main` | weekly | weekly |
+| Real TeX correctness and security suites | every PR and push to `main` | not in CI | not in CI |
+
+Deliberate limits:
+
+- **macOS and Windows run weekly, not per PR.** They bill at 10× and 2×, so a platform-only regression can sit on `main` for up to a week. Before merging a change that is likely to behave differently per platform (windows, files, processes), run `gh workflow run platform-smoke.yml --ref <branch>`.
+- **Real TeX runs on Linux only.** It checks TeX output and our fixtures, which don't depend on the OS. Run `npm run test:tex` locally on macOS.
+- **Screenshots, window titles and the "window isn't drawing" case are macOS-only QA checks**, because QA mode supports them only there.
+
+### Desktop QA smoke
+
+`npm run test:qa` builds the app with the `qa` feature and drives the real window: startup, the QA bridge, editing, saving to disk, two apps side by side, stopping and idle exit. It exits non-zero when the app exits or hangs during startup, when the bridge doesn't answer, or when any assertion fails. On Linux it runs in the `rust` job, not its own, to reuse that job's setup and cache and save billed minutes.
+
+### Real TeX correctness
+
+`npm run test:tex:required` ([`scripts/tex/verify.mjs`](../../scripts/tex/verify.mjs)) compiles every non-security project in [`fixtures/test-projects/`](../../fixtures/test-projects/README.md) with real TeX and checks PDF text, page counts, citations, references, figures, SyncTeX both ways and diagnostics. The job fails when:
+
+- any check fails;
+- a tool is missing (`latexmk`, `pdflatex`, `xelatex`, `bibtex`, `biber`, `synctex` or Poppler's `pdftotext`, `pdfinfo` and `pdfimages`);
+- any document in an `expected.json` was not verified, or any test was ignored or filtered out. `cargo test` alone exits 0 in those cases.
+
+The TeX packages are listed in the job, with the reason for each. A new fixture that needs another package must add it there.
 
 ## Security, permissions, and caching
 

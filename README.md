@@ -74,8 +74,9 @@ Run everything from the repository root.
 | `npm run contract` | Regenerate the TypeScript bindings and JSON Schema after changing the Rust contract types. |
 | `npm run qa` | Build and start a QA app that automated checks drive from the command line. See [QA mode](#qa-mode). |
 | `npm run qa:stop` | Stop this checkout's QA app and delete its temporary folder. |
-| `npm run test:qa` | End-to-end checks of QA mode against the real app. Needs an unlocked, awake display, so it isn't part of `npm test`. |
+| `npm run test:qa` | End-to-end checks of QA mode against the real app. Needs an unlocked, awake display, so it isn't part of `npm test`. CI runs it on Linux under Xvfb for every PR, and weekly on macOS and Windows. |
 | `npm run test:tex` | Compile all LaTeX test projects in `fixtures/test-projects/` with real TeX Live and check expected results (skips cleanly when TeX is missing). |
+| `npm run test:tex:required` | The same, but fails when TeX tools are missing or any project was skipped. CI runs this. |
 
 Builds are unsigned for now. On macOS, open an unsigned build with right-click → Open the first time.
 
