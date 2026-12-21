@@ -69,6 +69,7 @@ The TeX packages are listed in the job, with the reason for each. A new fixture 
 - **Caches**:
   - npm caches use `${{ runner.os }}-npm-${{ hashFiles('package-lock.json') }}` with split `actions/cache/restore` and `actions/cache/save`.
   - Rust caches use `Swatinem/rust-cache` keyed by platform/workflow + `Cargo.lock` + Rust toolchain.
+  - `rust-cache` saves only when its key doesn't already exist, so when a job starts building more (as the desktop QA build did), give it a new `key`. Otherwise the old cache keeps being restored without the new build. That is why the keys end in `-qa`.
   - On `pull_request` events, cache writes are gated on `github.event.pull_request.head.repo.full_name == github.repository` (`save-if` / `if`), so untrusted/fork PRs never get write-capable cache access.
 - **Line endings**: `.gitattributes` sets `* text=auto eol=lf` so Windows runners check out LF files and pass `artifacts.rs` byte-for-byte contract checks.
 
@@ -78,16 +79,16 @@ GitHub Free for private repositories includes **2,000 Linux-equivalent minutes/m
 
 ### Measured run durations (PR #21, 2026-12-21)
 
-Cold means the branch's first run, without a cache for what changed. Warm figures marked "est." are not measured yet.
+Cold means the branch's first run, without a cache for what changed. Warm means the Rust cache already holds the QA build. With no Rust cache at all, as after a new cache key or a `Cargo.lock` change, `rust` took 13m 55s ([run 50886417366](https://github.com/JCR21598/pendulum/actions/runs/50886417366), first attempt).
 
 | Workflow / Job | Runner | Cold duration | Warm duration | Billed min (cold / warm) | Artifact size |
 |---|---|---:|---:|---:|---:|
 | `CI` / `web` | `ubuntu-latest` (1×) | 1m 02s | 46s | 2 / 1 | — |
-| `CI` / `rust` (desktop QA: 3m 10s cold) | `ubuntu-latest` (1×) | 6m 23s | ~4m est. | 7 / ~4 | `pendulum-linux-deb` (8.26 MB) |
+| `CI` / `rust` (desktop QA: 3m 10s cold, 26s warm) | `ubuntu-latest` (1×) | 6m 23s | 3m 28s | 7 / 4 | `pendulum-linux-deb` (8.26 MB) |
 | `CI` / `tex-security` | `ubuntu-latest` (1×) | 1m 04s | 51s | 2 / 1 | — |
-| `CI` / `tex-correctness` (1m 42s is installing TeX) | `ubuntu-latest` (1×) | 3m 25s | ~3m est. | 4 / ~4 | — |
+| `CI` / `tex-correctness` (1m 42s is installing TeX) | `ubuntu-latest` (1×) | 3m 25s | 2m 44s | 4 / 3 | — |
 | `CI` / `check` | `ubuntu-latest` (1×) | 3s | 3s | 1 / 1 | — |
-| **CI total per run** | | | | **16 / ~11** | **8.26 MB** |
+| **CI total per run** | | | | **16 / 10** | **8.26 MB** |
 | `Platform Build Smoke` / `linux` | `ubuntu-latest` (1×) | 2m 27s | — | 3 | `pendulum-smoke-linux-deb` (8.26 MB) |
 | `Platform Build Smoke` / `windows` (desktop QA: 6m 10s) | `windows-latest` (2×) | 11m 18s | — | 24 | `pendulum-smoke-windows-nsis` (4.97 MB) |
 | `Platform Build Smoke` / `macos` (desktop QA: 52s) | `macos-latest` (10×) | 2m 14s | — | 30 | `pendulum-smoke-macos-app` (8.16 MB) |
@@ -99,9 +100,9 @@ The projection depends mostly on how often CI runs. The first estimate assumed 6
 
 | | 60 CI runs/month | 125 CI runs/month |
 |---|---:|---:|
-| Regular CI (warm, with about 1 in 12 cold) | 685 | 1,425 |
+| Regular CI (warm, with about 1 in 12 cold) | 630 | 1,315 |
 | Platform Build Smoke (4.3 weekly runs + 2 manual × 57) | ~360 | ~360 |
-| **Total billed minutes** | **~1,045 (52%)** | **~1,785 (89%)** |
+| **Total billed minutes** | **~990 (50%)** | **~1,675 (84%)** |
 
 Both fit the 2,000-minute allowance, but the busier pace leaves little room. If usage gets close, run the two TeX suites in one job (saves 1–2 minutes per run) or drop the CI run on pushes to `main` when the PR was already up to date. Standard runners are free for public repositories, so the limit goes away once the repository is public.
 
