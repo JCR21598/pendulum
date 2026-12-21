@@ -164,4 +164,21 @@ describe("Tauri platform adapter", () => {
       expect((await rejection(createTauriPlatform(invoke, "off").createFile("x"))).code).toBe(code);
     }
   });
+
+  it("hears about close requests once the host knows it listens, and closes only when told to", async () => {
+    const { invoke, calls } = fakeInvoke(() => ({ kind: "ack" }));
+    const platform = createTauriPlatform(invoke, "off");
+    const steps = () => calls.map(([, args]) => (args as { request: Request }).request);
+    const handler = vi.fn();
+    const stop = platform.onCloseRequested(handler);
+    expect(steps()).toEqual([{ command: "app.close", args: { step: "ready" } }]);
+    window.dispatchEvent(new Event("pendulum:close-requested"));
+    expect(handler).toHaveBeenCalledTimes(1);
+    expect(steps()[1]).toEqual({ command: "app.close", args: { step: "received" } });
+    await platform.confirmClose();
+    expect(steps()[2]).toEqual({ command: "app.close", args: { step: "confirm" } });
+    stop();
+    window.dispatchEvent(new Event("pendulum:close-requested"));
+    expect(handler).toHaveBeenCalledTimes(1);
+  });
 });

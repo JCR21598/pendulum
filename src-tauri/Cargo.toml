@@ -17,7 +17,7 @@ crate-type = ["rlib"]
 [features]
 # QA builds only (`npm run qa`): the automation server, the QA window and screenshots. Release
 # builds (`npm run build`) never enable it, so none of that code is compiled into them.
-qa = ["dep:objc2", "dep:objc2-foundation", "dep:objc2-app-kit", "dep:objc2-web-kit", "dep:block2"]
+qa = ["dep:objc2-foundation", "dep:objc2-app-kit", "dep:objc2-web-kit", "dep:block2"]
 
 [build-dependencies]
 tauri-build = { version = "2.8", features = [] }
@@ -32,7 +32,8 @@ serde_json.workspace = true
 rfd = { version = "0.18", default-features = false, features = ["gtk3"] }
 
 [target.'cfg(target_os = "macos")'.dependencies]
-objc2 = { version = "0.6", optional = true }
+# Quitting asks about unsaved changes first; see `src/closing.rs`.
+objc2 = "0.6"
 objc2-foundation = { version = "0.3", optional = true, default-features = false, features = ["std", "NSData", "NSDictionary", "NSError", "NSString", "NSObject"] }
 objc2-app-kit = { version = "0.3", optional = true, default-features = false, features = ["std", "NSImage", "NSImageRep", "NSBitmapImageRep", "NSResponder", "NSView"] }
 objc2-web-kit = { version = "0.3", optional = true, default-features = false, features = ["std", "block2", "objc2-app-kit", "WKWebView", "WKSnapshotConfiguration"] }

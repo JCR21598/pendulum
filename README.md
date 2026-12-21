@@ -4,9 +4,8 @@ A local-first LaTeX editor for the desktop (macOS, Windows and Linux), built wit
 TypeScript/React UI with CodeMirror 6 and PDF.js.
 
 **Status:** early foundation. Open any folder as a project (Open Folder…, or Recent), browse and organize its
-files in a tree, and edit them next to the compiled PDF. On first launch, and whenever the last project's folder is
-gone, the app opens a bundled sample project. Compiling and saving in the UI come in later stories; QA mode can
-already edit and save.
+files in a tree, and edit and save them next to the compiled PDF. On first launch, and whenever the last project's
+folder is gone, the app opens a bundled sample project. Compiling comes in a later story.
 
 ## Projects
 
@@ -14,7 +13,7 @@ A project is an ordinary folder of LaTeX sources; Pendulum never moves its files
 
 - **Files** shows the folder as a tree, listed one folder at a time as you open them, so it works at any depth.
   Right-click (or Shift+F10) for New File, New Folder, Rename or Move, Move to Trash and Set as Main File. F2 renames,
-  Delete moves to the Trash, and Mod+0 focuses the tree.
+  Delete moves to the Trash.
 - **Nothing is overwritten.** Creating, renaming or moving onto a name that is taken fails with a message instead.
   New names must work on macOS, Windows and Linux (no `\ / : * ? " < > |`, no trailing dot or space, no reserved
   Windows names such as `CON`).
@@ -23,7 +22,13 @@ A project is an ordinary folder of LaTeX sources; Pendulum never moves its files
   way, so the Trash's "Put Back" may not know its original folder; drag it back instead.)
 - Folders are shown at their own location only: a symlink to a folder shows as unavailable, so every file has one
   path in the tree. A main file named in `pendulum.json` through such a link is opened at its real location.
+- **One file, one tab.** A link to a file inside the project, or its name in other letter case on a disk that ignores
+  case, opens the file itself: one tab, one set of unsaved changes, saved at its real path. (Hard links are separate
+  files, since saving replaces the file.)
 - Open files follow renames and moves, keeping unsaved changes and undo history.
+- **Unsaved changes are never dropped silently.** Closing a tab, closing the window or quitting asks whether to save,
+  discard or cancel. The app closes only once every write has finished; if one fails, it stays open and says why.
+  Force-quitting, or a crash, still loses what isn't saved.
 - **Recent projects** are kept on this machine, in the app's data folder (`recent-projects.json`), never in the
   project. The app reopens the most recent project on launch.
 - **Shared settings** live in `pendulum.json` at the project root, so they travel with the project:
@@ -41,6 +46,19 @@ A project is an ordinary folder of LaTeX sources; Pendulum never moves its files
   (default `auto`: latexmk runs what the document needs). Missing or invalid values fall back to the defaults and are
   listed under the header. A file Pendulum can't fully read (invalid JSON, or a newer `version`) is never rewritten.
   Unknown keys are kept when the app updates the file. Moving the main file updates `mainFile`.
+
+## Keyboard shortcuts
+
+Mod is Command (⌘) on macOS and Ctrl on Windows and Linux.
+
+| Shortcut | Action |
+|---|---|
+| Mod+0, Mod+1, Mod+2 | Move to Files, the editor or the preview, from any pane |
+| F6, Shift+F6 | Move to the next or previous of Files, tabs, editor and preview |
+| Mod+S, Mod+Alt+S | Save the current file, or every changed file |
+| Mod+W | Close the current tab |
+| Ctrl+Tab, Ctrl+Shift+Tab | Next or previous tab |
+| Mod+=, Mod+-, Mod+9 | In the preview: zoom in, zoom out, fit the width |
 
 ## Requirements
 
@@ -105,6 +123,7 @@ npm run qa:stop
 | `edit` | `<file> <line> <text>` | The state after the edit. Opens and shows the file first. |
 | `save` | `[<file>]` | The state after saving. Without a file, saves every file with unsaved changes. |
 | `open` | `<dir>`, `--main <file>` (default: the project's `pendulum.json`, else the one file that starts a document, `main.tex` or the only top-level `.tex` file) | The state once the project is on screen. Unsaved edits are dropped. |
+| `close` | `--via window\|quit` (default `window`; `quit` is macOS only) | `{ asked }`. Closes the window, or quits, as the user would, so the app asks first when there are unsaved changes. |
 | `screenshot` | `--out <file.png>` | `{ path, width, height }`. |
 | `ping` | | `{ pid, branch, title, window, runDir, appDataDir }`. |
 | `stop` (`npm run qa:stop`) | | `{ stopped, pid }`, plus a `reason` when it left the process running. |
@@ -174,6 +193,9 @@ sends every request as one typed IPC command, `core_call`, carrying `{ command, 
 
 - **opens only folders the user picked**: `project.choose` shows the native folder picker from Rust, and
   `project.openRecent` accepts only a path already in the recent list, so the UI can't name a folder itself;
+- **asks the UI before closing**: on a quit or a closed window the host keeps the app open and sends the page an event;
+  the page answers with `app.close` once nothing is left to save. If the page doesn't react within five seconds, a
+  native dialog offers to close anyway. See `src-tauri/src/closing.rs`;
 - **starts processes only from an allowlist** with fixed arguments, without a shell, with a cleared environment
   (`shell_escape=f`) and a timeout. The UI cannot name a program or pass arguments.
 

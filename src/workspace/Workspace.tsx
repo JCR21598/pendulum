@@ -1,4 +1,4 @@
-import { type RefObject, useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
+import { type RefObject, useCallback, useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore } from "react";
 import { Group, Panel, Separator, useDefaultLayout } from "react-resizable-panels";
 import {
   type EntryKind,
@@ -11,8 +11,8 @@ import {
 } from "../platform";
 import type { QaTarget } from "../qa/bridge";
 import { CompileSettingsDialog, ToolchainBadge, type ToolchainState } from "./CompileSettings";
-import { ConfirmDialog, PathDialog, SaveChangesDialog } from "./dialogs";
-import { Documents, type TakeTurn, type WriteText } from "./documents";
+import { ClosingDialog, ConfirmDialog, PathDialog, SaveChangesDialog } from "./dialogs";
+import { Documents, NO_OPEN_FILES, type OpenFiles, type TakeTurn, type WriteText } from "./documents";
 import { createEditorState, EditorPane, type EditorHandle, relabelEditorState } from "./EditorPane";
 import { EditorTabs, tabId, type TabsHandle } from "./EditorTabs";
 import { hasMod, isMac, modLabel } from "./keys";
@@ -22,6 +22,7 @@ import { workspaceQaTarget } from "./qaTarget";
 import { FileTree, type TreeCommand, type TreeHandle } from "./tree/FileTree";
 import { isWithin, joinPath, nameOf, parentOf, rebase } from "./tree/paths";
 import { useProjectTree } from "./tree/useProjectTree";
+import { type ClosingWork, useClosing } from "./useClosing";
 
 export interface LoadTimings {
   workspaceMs: number;
@@ -54,6 +55,8 @@ type Notice = { tone: "info" | "error"; text: string };
 /** The project's shared settings. Both the editor and the core (for Compile Settings) write it. */
 const SETTINGS_FILE = "pendulum.json";
 const SWITCHING = "another project was opened first";
+const NOT_LISTENING = () => () => {};
+const NO_FILES = () => NO_OPEN_FILES;
 const SETTINGS_UNSAVED = `${SETTINGS_FILE} has unsaved changes in the editor. Save or close it first.`;
 
 /** The dialog on screen, if any. */
@@ -119,6 +122,11 @@ function useLayoutStorage(): Storage | undefined {
 interface FocusStop {
   focus(): void;
   hasFocus(): boolean;
+}
+
+/** The open files, rendering again only when one opens, closes, moves, or becomes unsaved or saved. */
+function useOpenFiles(documents: Documents | null): OpenFiles {
+  return useSyncExternalStore(documents?.subscribe ?? NOT_LISTENING, documents?.files ?? NO_FILES);
 }
 
 /** What the workspace's keyboard shortcuts do with files. */
@@ -256,7 +264,6 @@ export function Workspace() {
   const [generation, setGeneration] = useState(0);
   const [activePath, setActivePath] = useState<string | null>(null);
   const [selected, setSelected] = useState<string | null>(null);
-  const [, setEdits] = useState(0);
   const [toolchain, setToolchain] = useState<ToolchainState>(null);
   /** The toolchain is being detected again; `toolchain` is the last result until then. */
   const [checkingToolchain, setCheckingToolchain] = useState(false);
@@ -277,6 +284,10 @@ export function Workspace() {
   const infos = useRef(0);
   /** The last of the operations on the settings file, which run one at a time; see `inSettingsTurn`. */
   const settingsQueue = useRef<Promise<unknown>>(Promise.resolve());
+  /** How many of them have not finished. */
+  const settingsTurns = useRef(0);
+  /** Counts dialogs closed, so work started from one can tell it was cancelled. */
+  const dialogs = useRef(0);
   /** Counts file opens, so only the latest one shows its file. */
   const opening = useRef(0);
   const editorRef = useRef<EditorHandle>(null);
@@ -404,11 +415,15 @@ export function Workspace() {
     [platform, patchLoaded, recheckToolchain],
   );
 
-  const onDocChange = useCallback(() => setEdits((n) => n + 1), []);
-
   /** The open documents now, whatever was on screen when the caller was made. */
   const openDocuments = useCallback(
     () => (live.current.load.status === "ready" ? live.current.load.loaded.documents : null),
+    [],
+  );
+
+  /** Where the settings file really is: elsewhere in the project when `pendulum.json` is a link. */
+  const settingsPath = useCallback(
+    () => (live.current.load.status === "ready" ? live.current.load.loaded.info.settings.file : SETTINGS_FILE),
     [],
   );
 
@@ -421,9 +436,8 @@ export function Workspace() {
       const i = order.indexOf(path);
       documents.close(path);
       if (live.current.activePath === path) activate(order[i + 1] ?? order[i - 1] ?? null);
-      onDocChange();
     },
-    [openDocuments, activate, onDocChange],
+    [openDocuments, activate],
   );
 
   /**
@@ -433,21 +447,23 @@ export function Workspace() {
    * another turn.
    */
   const inSettingsTurn: TakeTurn = useCallback((work) => {
+    settingsTurns.current++;
     const turn = settingsQueue.current.then(work);
-    settingsQueue.current = turn.catch(() => {});
+    const finished = () => void settingsTurns.current--;
+    settingsQueue.current = turn.then(finished, finished);
     return turn;
   }, []);
 
   const settingsUnsaved = useCallback(() => {
     const documents = openDocuments();
-    return !!documents?.has(SETTINGS_FILE) && documents.isDirty(SETTINGS_FILE);
-  }, [openDocuments]);
+    return !!documents?.has(settingsPath()) && documents.isDirty(settingsPath());
+  }, [openDocuments, settingsPath]);
 
   /** Keep an open settings file from being edited while it is written elsewhere. Returns the unlock. */
   const lockSettingsTab = useCallback(() => {
     const documents = openDocuments();
-    return documents?.has(SETTINGS_FILE) && !settingsUnsaved() ? documents.lock(SETTINGS_FILE) : () => {};
-  }, [openDocuments, settingsUnsaved]);
+    return documents?.has(settingsPath()) && !settingsUnsaved() ? documents.lock(settingsPath()) : () => {};
+  }, [openDocuments, settingsUnsaved, settingsPath]);
 
   /**
    * Bring an open settings file in step with the disk, so saving its tab later can't put old
@@ -458,26 +474,26 @@ export function Workspace() {
    */
   const syncSettingsTab = useCallback(async () => {
     const documents = openDocuments();
-    if (!documents?.has(SETTINGS_FILE)) return;
+    const path = settingsPath();
+    if (!documents?.has(path)) return;
     const at = project.current;
-    const gone = () => project.current !== at || !documents.has(SETTINGS_FILE);
+    const gone = () => project.current !== at || !documents.has(path);
     const unlock = lockSettingsTab();
     try {
-      const { text } = await platform.readText(SETTINGS_FILE);
+      const { text } = await platform.readText(path);
       if (gone()) return;
-      if (documents.reload(SETTINGS_FILE, text)) onDocChange();
-      else {
+      if (!documents.reload(path, text)) {
         const text = `${SETTINGS_FILE} changed on disk while its tab has unsaved changes. Saving the tab replaces what is on disk.`;
         setNotice({ tone: "error", text });
       }
     } catch (error) {
       if (gone() || settingsUnsaved()) return;
-      dropTab(SETTINGS_FILE);
+      dropTab(path);
       setNotice({ tone: "error", text: `${SETTINGS_FILE} was closed because it could not be read again: ${message(error)}` });
     } finally {
       unlock();
     }
-  }, [platform, openDocuments, settingsUnsaved, lockSettingsTab, dropTab, onDocChange]);
+  }, [platform, openDocuments, settingsPath, settingsUnsaved, lockSettingsTab, dropTab]);
 
   /** Read the settings again, e.g. after their file was edited, into the workspace and its tab. */
   const refreshInfo = useCallback(() => {
@@ -506,12 +522,12 @@ export function Workspace() {
   /** Save one open file through `write`. Saving the settings file puts its settings into effect. */
   const saveDocument = useCallback(
     async (documents: Documents, path: string, write: WriteText) => {
-      if (path !== SETTINGS_FILE) return documents.save(path, write);
+      if (path !== settingsPath()) return documents.save(path, write);
       const saved = await documents.save(path, write, inSettingsTurn);
       void refreshInfo();
       return saved;
     },
-    [inSettingsTurn, refreshInfo],
+    [inSettingsTurn, refreshInfo, settingsPath],
   );
 
   const onPdfReady = useCallback(
@@ -537,10 +553,9 @@ export function Workspace() {
         editor: editorRef,
         pdf: pdfRef,
         activate,
-        changed: onDocChange,
         save: async (path) => {
           const documents = openDocuments();
-          if (documents) await saveDocument(documents, path, (at, text) => platform.writeText(at, text));
+          return !!documents && saveDocument(documents, path, (at, text) => platform.writeText(at, text));
         },
         reload: () => {
           project.current++;
@@ -548,15 +563,15 @@ export function Workspace() {
           setGeneration((g) => g + 1);
         },
       }),
-    [platform, onDocChange, openDocuments, saveDocument, activate],
+    [platform, openDocuments, saveDocument, activate],
   );
   useQaBridge(platform, qaTarget);
 
   const documents = loaded?.documents ?? null;
+  const { paths: openPaths, dirty } = useOpenFiles(documents);
   /** Open files with unsaved changes, optionally only those at or under `within`. */
   const unsaved = (within?: string) =>
     documents ? documents.paths().filter((p) => documents.isDirty(p) && (within === undefined || isWithin(p, within))) : [];
-  const dirty = new Set(unsaved());
 
   /**
    * Change the shared settings through the core, keeping an open tab of the file in step. Refused
@@ -584,6 +599,7 @@ export function Workspace() {
   };
 
   const closeDialog = () => {
+    dialogs.current++;
     setDialog(null);
     setDialogError(null);
     setBusy(false);
@@ -597,14 +613,25 @@ export function Workspace() {
       // Another file was chosen since (only the latest choice shows), the project changed, or a
       // rename, move or trash finished while reading, so `path` may name something else now.
       const stale = () => opening.current !== ticket || project.current !== before.project;
-      const load = async () => {
+      /**
+       * Read the file and open it under its canonical path, the same for every alias of it (a link,
+       * say), so it only ever has one buffer. Resolves that path, or `null` when out of date.
+       */
+      const load = async (inTurn: boolean) => {
         const file = await platform.readText(path);
-        if (stale() || moves.current !== before.moves || openDocuments() !== documents) return false;
-        if (!documents.has(path)) documents.open(path, createEditorState(path, file.text));
-        return true;
+        if (stale() || moves.current !== before.moves || openDocuments() !== documents) return null;
+        // An alias of the settings file, read out of turn: its text may be about to change.
+        if (file.path === settingsPath() && !inTurn) return file.path;
+        if (!documents.has(file.path)) documents.open(file.path, createEditorState(file.path, file.text));
+        return file.path;
       };
+      const loadInTurn = () => inSettingsTurn(() => load(true));
       try {
-        if (!(await (path === SETTINGS_FILE ? inSettingsTurn(load) : load()))) return;
+        const known = path === SETTINGS_FILE || path === settingsPath();
+        let opened = await (known ? loadInTurn() : load(false));
+        if (opened !== null && !documents.has(opened)) opened = await loadInTurn();
+        if (opened === null) return;
+        path = opened;
       } catch (error) {
         if (stale()) return;
         const why =
@@ -803,11 +830,17 @@ export function Workspace() {
   const onProjectError = useCallback((text: string) => setNotice({ tone: "error", text }), []);
 
   /**
-   * Save `paths` and say how it went in the status bar. A file whose write fails keeps its text and
-   * its unsaved mark. Resolves whether every file was written.
+   * Save `paths` and say how it went in the status bar: only what was written is called saved. A
+   * file whose write fails keeps its text and its unsaved mark, and so do changes made after the
+   * text was handed to be written. Resolves whether every file was written.
    */
   const saveFiles = async (paths: string[]): Promise<boolean> => {
-    if (!documents || paths.length === 0 || switchingRef.current) return paths.length === 0;
+    if (paths.length === 0) return true;
+    if (!documents) return false;
+    if (switchingRef.current) {
+      setNotice({ tone: "error", text: "Nothing was saved, because another project is opening." });
+      return false;
+    }
     const at = project.current;
     // Saves wait their turn per file; one whose turn comes after a project switch began must not
     // write, since the same relative path may now name a file in the other project.
@@ -817,15 +850,27 @@ export function Workspace() {
         : platform.writeText(path, text);
     const results = await Promise.allSettled(paths.map((path) => saveDocument(documents, path, write)));
     if (project.current !== at) return false;
-    onDocChange();
-    const failed = results.flatMap((result, i) => (result.status === "rejected" ? [[paths[i]!, message(result.reason)]] : []));
-    if (failed.length === 0) {
-      setNotice({ tone: "info", text: paths.length === 1 ? `Saved ${nameOf(paths[0]!)}.` : `Saved ${paths.length} files.` });
-      return true;
+    const label = (path: string) => (paths.length === 1 ? nameOf(path) : path);
+    const failed: string[] = [];
+    const skipped: string[] = [];
+    const written: string[] = [];
+    results.forEach((result, i) => {
+      const path = paths[i]!;
+      if (result.status === "rejected") failed.push(`${label(path)} wasn't saved: ${message(result.reason)}.`);
+      else (result.value ? written : skipped).push(path);
+    });
+    const text = [
+      ...failed,
+      failed.length > 0 ? "Your changes are still in the editor." : "",
+      ...skipped.map((path) => `${label(path)} was closed before it was saved.`),
+    ];
+    if (failed.length === 0 && written.length > 0) {
+      text.push(written.length === 1 ? `Saved ${nameOf(written[0]!)}.` : `Saved ${written.length} files.`);
+      const newer = written.filter((path) => documents.has(path) && documents.isDirty(path));
+      if (newer.length > 0) text.push(`Changes made to ${newer.map(label).join(", ")} since then aren't saved yet.`);
     }
-    const which = failed.map(([path, why]) => `${paths.length === 1 ? nameOf(path!) : path} wasn't saved: ${why}.`);
-    setNotice({ tone: "error", text: `${which.join(" ")} Your changes are still in the editor.` });
-    return false;
+    setNotice({ tone: failed.length > 0 ? "error" : "info", text: text.filter(Boolean).join(" ") });
+    return written.length === paths.length;
   };
 
   /** Close a tab, asking first when its file has unsaved changes. */
@@ -837,19 +882,37 @@ export function Workspace() {
 
   const saveAndClose = async (path: string) => {
     setBusy(true);
+    const dialogAt = dialogs.current;
     const saved = await saveFiles([path]);
+    if (dialogs.current !== dialogAt) return; // cancelled while saving: the file stays open
     closeDialog();
-    if (saved) dropTab(path);
+    // Changes made while it was being written are only in the editor.
+    if (saved && documents?.has(path) && !documents.isDirty(path)) dropTab(path);
   };
 
+  // Quitting the app or closing its window. What is open now, not when this was rendered.
+  const closingWork = useRef<ClosingWork>({ settling: () => null, unsaved: () => [], save: async () => true, failed() {} });
+  useLayoutEffect(() => {
+    closingWork.current = {
+      settling: () => {
+        const saves = documents?.settling() ?? null;
+        if (settingsTurns.current === 0) return saves;
+        return Promise.all([saves, settingsQueue.current]).then(() => {});
+      },
+      unsaved: () => unsaved(),
+      save: saveFiles,
+      failed: (error) => setNotice({ tone: "error", text: `Pendulum could not be closed: ${message(error)}` }),
+    };
+  });
+  const quit = useClosing(platform, closingWork);
+
   const shownPath = loaded && activePath && loaded.documents.has(activePath) ? activePath : null;
-  const openPaths = documents?.paths() ?? [];
   // The shortcuts act on what is shown now.
   useLayoutEffect(() => {
     commands.current = {
-      save: () => void (shownPath && dirty.has(shownPath) && saveFiles([shownPath])),
+      save: () => void (shownPath && documents?.isDirty(shownPath) && saveFiles([shownPath])),
       saveAll: () => void saveFiles(unsaved()),
-      closeTab: () => shownPath && !dialog && closeTab(shownPath),
+      closeTab: () => shownPath && !dialog && !quit.closing && closeTab(shownPath),
       cycleTab: (step) => {
         if (shownPath === null || openPaths.length < 2) return;
         const i = openPaths.indexOf(shownPath);
@@ -918,7 +981,6 @@ export function Workspace() {
                   path={shownPath}
                   dirty={dirty.has(shownPath)}
                   readOnly={switching}
-                  onDocChange={onDocChange}
                   tabId={tabId(openPaths.indexOf(shownPath))}
                   tabs={
                     <EditorTabs
@@ -1048,7 +1110,7 @@ export function Workspace() {
       )}
       {dialog?.kind === "close" && (
         <SaveChangesDialog
-          name={nameOf(dialog.path)}
+          title={`Save changes to ${nameOf(dialog.path)}?`}
           busy={busy}
           onSave={() => void saveAndClose(dialog.path)}
           onDiscard={() => {
@@ -1056,7 +1118,9 @@ export function Workspace() {
             dropTab(dialog.path);
           }}
           onCancel={closeDialog}
-        />
+        >
+          <p>Your changes will be lost if you close {nameOf(dialog.path)} without saving.</p>
+        </SaveChangesDialog>
       )}
       {dialog?.kind === "discard" && (
         <ConfirmDialog
@@ -1071,6 +1135,14 @@ export function Workspace() {
         >
           <p>Opening another project closes this one. Unsaved changes in {dialog.unsaved.join(", ")} will be lost.</p>
         </ConfirmDialog>
+      )}
+      {quit.closing && (
+        <ClosingDialog
+          closing={quit.closing}
+          onSave={() => void quit.save()}
+          onDiscard={() => void quit.discard()}
+          onCancel={quit.cancel}
+        />
       )}
     </div>
   );

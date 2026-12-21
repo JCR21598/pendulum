@@ -100,7 +100,7 @@ function windowTitles(pid) {
 before(() => build({ quiet: true }));
 
 after(async () => {
-  for (const home of [undefined, join(scratch, "other"), join(scratch, "idle"), join(scratch, "offscreen")]) {
+  for (const home of [undefined, ...["close-window", "close-quit", "clean-window", "clean-quit"].map((n) => join(scratch, n)), join(scratch, "other"), join(scratch, "idle"), join(scratch, "offscreen")]) {
     await as(home ?? join(ROOT, "target", "qa"), "cleanup", () => stop()).catch(() => {});
   }
   rmSync(scratch, { recursive: true, force: true });
@@ -151,6 +151,35 @@ describe("QA mode", () => {
     assert.equal(alive(started.pid), false);
     assert.equal(existsSync(started.runDir), false, "qa:stop deletes the run folder");
     assert.deepEqual(snapshot(dataDirs), before, "the user's app data is unchanged");
+  });
+
+  it("asks before a quit or a closed window drops unsaved changes, and closes once they are saved", async () => {
+    for (const via of process.platform === "darwin" ? ["window", "quit"] : ["window"]) {
+      await as(join(scratch, `close-${via}`), `qa-test/close-${via}`, async () => {
+        const { pid } = await start({ build: false });
+        try {
+          await command("edit", { path: "main.tex", line: 1, text: "% unsaved" });
+          await command("close", { via });
+          // Longer than the host waits for the page to react before it offers to close anyway.
+          await new Promise((r) => setTimeout(r, 6000));
+          assert.equal(alive(pid), true, `${via}: stays open`);
+          const state = await command("save", { path: null });
+          assert.equal(state.unsavedChanges, false);
+        } finally {
+          await stop();
+        }
+      });
+      await as(join(scratch, `clean-${via}`), `qa-test/clean-${via}`, async () => {
+        const { pid } = await start({ build: false });
+        try {
+          await command("close", { via });
+          for (let i = 0; i < 50 && alive(pid); i++) await new Promise((r) => setTimeout(r, 100));
+          assert.equal(alive(pid), false, `${via}: closes when nothing is unsaved`);
+        } finally {
+          await stop();
+        }
+      });
+    }
   });
 
   it("runs QA apps from two checkouts side by side, and qa:stop stops only its own", async () => {

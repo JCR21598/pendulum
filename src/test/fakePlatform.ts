@@ -80,6 +80,8 @@ export function fakePlatform(overrides: Partial<Platform> = {}): Platform {
     forgetRecentProject: async () => [],
     updateSettings: unsupported,
     detectToolchain: async () => sampleToolchain(),
+    onCloseRequested: () => () => {},
+    confirmClose: async () => {},
     reportDiagnostics: async () => {},
     qaReply: async () => {},
     ...overrides,

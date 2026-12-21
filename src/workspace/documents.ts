@@ -10,7 +10,19 @@ interface OpenDocument {
   saving: Promise<unknown>;
   /** How many changes to the file outside the editor are under way; see `lock`. */
   locks: number;
+  /** Whether `state` differs from `saved`. */
+  dirty: boolean;
 }
+
+/** What the UI around the editor shows of the open files. */
+export interface OpenFiles {
+  /** Open paths, in the order they were opened. */
+  readonly paths: readonly string[];
+  /** Those with unsaved changes. */
+  readonly dirty: ReadonlySet<string>;
+}
+
+export const NO_OPEN_FILES: OpenFiles = { paths: [], dirty: new Set() };
 
 /** Writes `text` to the file at `path`, rejecting if it couldn't be written. */
 export type WriteText = (path: string, text: string) => Promise<void>;
@@ -22,9 +34,27 @@ export type TakeTurn = <T>(work: () => Promise<T>) => Promise<T>;
  * The source files open in the editor, in the order they were opened (the editor's tabs). Each
  * keeps its own editor state, so switching files keeps selection and undo history, and the text
  * last read or saved, so unsaved changes can be told.
+ *
+ * Paths are canonical (as `readText` replies), so a file has one document whatever it is opened as.
+ *
+ * It is also a store for `useSyncExternalStore`. Listeners hear when a file opens, closes, moves,
+ * becomes unsaved or saved, or gets a new state from outside the editor. Typing and moving the cursor
+ * otherwise notify nobody: the editor already shows them, and nothing else depends on them.
  */
 export class Documents {
   #docs = new Map<string, OpenDocument>();
+  #files = NO_OPEN_FILES;
+  #listeners = new Set<() => void>();
+  /** Saves that have not settled, those of files closed since included. */
+  #saves = new Set<Promise<unknown>>();
+
+  readonly subscribe = (listener: () => void): (() => void) => {
+    this.#listeners.add(listener);
+    return () => void this.#listeners.delete(listener);
+  };
+
+  /** The open files now: the same object until listeners are notified. */
+  readonly files = (): OpenFiles => this.#files;
 
   has(path: string): boolean {
     return this.#docs.has(path);
@@ -37,20 +67,33 @@ export class Documents {
 
   /** Start tracking a file whose state was just created from its text on disk. */
   open(path: string, state: EditorState) {
-    if (!this.#docs.has(path)) this.#docs.set(path, { saved: state.doc, state, saving: Promise.resolve(), locks: 0 });
+    if (this.#docs.has(path)) return;
+    this.#docs.set(path, { saved: state.doc, state, saving: Promise.resolve(), locks: 0, dirty: false });
+    this.#changed();
   }
 
   state(path: string): EditorState {
     return this.#get(path).state;
   }
 
+  /** Take in the state the editor now shows for `path`. */
   update(path: string, state: EditorState) {
-    this.#get(path).state = state;
+    const doc = this.#get(path);
+    const edited = doc.state.doc !== state.doc;
+    doc.state = state;
+    if (edited && this.#compare(doc)) this.#changed();
+  }
+
+  /** Give `path` a state the editor doesn't show yet. */
+  replace(path: string, state: EditorState) {
+    const doc = this.#get(path);
+    doc.state = state;
+    this.#compare(doc);
+    this.#changed();
   }
 
   isDirty(path: string): boolean {
-    const doc = this.#get(path);
-    return !doc.state.doc.eq(doc.saved);
+    return this.#get(path).dirty;
   }
 
   /**
@@ -73,12 +116,24 @@ export class Documents {
       const text = doc.state.doc;
       await write(at, text.toString());
       doc.saved = text;
+      if (this.#compare(doc)) this.#changed();
       return true;
     };
     const start = () => takeTurn(run);
     const turn = doc.saving.then(start, start);
-    doc.saving = turn.catch(() => {});
+    const settled = turn.then(
+      () => {},
+      () => {},
+    );
+    doc.saving = settled;
+    this.#saves.add(settled);
+    void settled.then(() => this.#saves.delete(settled));
     return turn;
+  }
+
+  /** Resolves once the saves under way have settled; `null` when there are none. */
+  settling(): Promise<void> | null {
+    return this.#saves.size === 0 ? null : Promise.all(this.#saves).then(() => {});
   }
 
   /**
@@ -106,11 +161,12 @@ export class Documents {
     if (insert.eq(doc.saved)) return true;
     if (this.isDirty(path)) return false;
     const anchor = Math.min(doc.state.selection.main.head, insert.length);
-    doc.state = doc.state.update({
+    const { state } = doc.state.update({
       changes: { from: 0, to: doc.state.doc.length, insert },
       selection: { anchor },
-    }).state;
-    doc.saved = doc.state.doc;
+    });
+    doc.saved = state.doc;
+    this.replace(path, state);
     return true;
   }
 
@@ -138,6 +194,7 @@ export class Documents {
       moved.push([path, target]);
     }
     this.#docs = next;
+    if (moved.length > 0) this.#changed();
     return moved;
   }
 
@@ -145,7 +202,21 @@ export class Documents {
   close(path: string): string[] {
     const closed = this.pathsWithin(path);
     for (const p of closed) this.#docs.delete(p);
+    if (closed.length > 0) this.#changed();
     return closed;
+  }
+
+  /** Work out whether `doc` has unsaved changes. Returns whether that is news. */
+  #compare(doc: OpenDocument): boolean {
+    const before = doc.dirty;
+    doc.dirty = !doc.state.doc.eq(doc.saved);
+    return doc.dirty !== before;
+  }
+
+  #changed() {
+    const paths = this.paths();
+    this.#files = { paths, dirty: new Set(paths.filter((path) => this.isDirty(path))) };
+    for (const listener of [...this.#listeners]) listener();
   }
 
   #pathOf(doc: OpenDocument): string | null {
