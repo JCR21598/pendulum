@@ -195,7 +195,7 @@ sends every request as one typed IPC command, `core_call`, carrying `{ command, 
   `project.openRecent` accepts only a path already in the recent list, so the UI can't name a folder itself;
 - **asks the UI before closing**: on a quit or a closed window the host keeps the app open and sends the page an event;
   the page answers with `app.close` once nothing is left to save. If the page doesn't react within five seconds, a
-  native dialog offers to close anyway. See `src-tauri/src/closing.rs`;
+  native dialog offers to close anyway or keep waiting. See `src-tauri/src/closing.rs`;
 - **starts processes only from an allowlist** with fixed arguments, without a shell, with a cleared environment
   (`shell_escape=f`) and a timeout. The UI cannot name a program or pass arguments.
 

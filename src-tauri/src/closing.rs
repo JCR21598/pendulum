@@ -4,7 +4,8 @@
 //! app open and sends the page a `pendulum:close-requested` event; the UI answers with `app.close`
 //! requests ([`CloseStep`]), and `confirm` closes the app. Until the UI says it is listening, there
 //! is nothing to lose and the app closes right away. A page that doesn't react at all can't keep the
-//! app open for good: after [`GRACE`] a native dialog offers to close it anyway.
+//! app open for good: after [`GRACE`] a native dialog offers to close it anyway. Choosing to wait
+//! leaves the request standing, so a page that comes back late can still ask and close the app.
 //!
 //! The host's own exits (measurement runs, `qa:stop`) call `AppHandle::exit`, which doesn't ask.
 
@@ -27,6 +28,9 @@ enum State {
     Listening,
     /// Asked, with no reaction yet. The number tells this request from later ones.
     Asked(u64),
+    /// Asked, and the user chose to wait for the UI. It may still react, but another request asks
+    /// again.
+    Waiting,
     /// The UI is dealing with the request: saving, or waiting for the user to choose.
     Deciding,
 }
@@ -60,7 +64,7 @@ impl CloseGuard {
             State::NotListening => Verdict::Close,
             State::Asked(_) => Verdict::Wait,
             // Deciding too: the last request may have been cancelled, which the UI doesn't report.
-            State::Listening | State::Deciding => {
+            State::Listening | State::Waiting | State::Deciding => {
                 guard.1 += 1;
                 guard.0 = State::Asked(guard.1);
                 Verdict::Ask(guard.1)
@@ -73,9 +77,9 @@ impl CloseGuard {
         let mut guard = self.state();
         match step {
             CloseStep::Ready => guard.0 = State::Listening,
-            CloseStep::Received if matches!(guard.0, State::Asked(_)) => guard.0 = State::Deciding,
+            CloseStep::Received if matches!(guard.0, State::Asked(_) | State::Waiting) => guard.0 = State::Deciding,
             CloseStep::Received => {}
-            CloseStep::Confirm => return matches!(guard.0, State::Asked(_) | State::Deciding),
+            CloseStep::Confirm => return matches!(guard.0, State::Asked(_) | State::Waiting | State::Deciding),
         }
         false
     }
@@ -85,11 +89,11 @@ impl CloseGuard {
         self.state().0 == State::Asked(request)
     }
 
-    /// Give up on this request, so the next one asks again.
-    fn give_up(&self, request: u64) {
+    /// The user chose to wait for the UI to react to this request.
+    fn wait(&self, request: u64) {
         let mut guard = self.state();
         if guard.0 == State::Asked(request) {
-            guard.0 = State::Listening;
+            guard.0 = State::Waiting;
         }
     }
 
@@ -126,10 +130,15 @@ impl CloseGuard {
         }
         let handle = app.clone();
         let _ = app.run_on_main_thread(move || {
+            // The UI may have reacted before the main thread got to this.
+            if !self.unanswered(request) {
+                return;
+            }
+            // And it may react while the dialog is up: then it decides, not this dialog.
             if close_unresponsive(&handle) && self.unanswered(request) {
                 handle.exit(0);
             }
-            self.give_up(request);
+            self.wait(request);
         });
     }
 
@@ -151,7 +160,7 @@ fn close_unresponsive<R: Runtime>(app: &AppHandle<R>) -> bool {
     let mut dialog = rfd::MessageDialog::new()
         .set_level(rfd::MessageLevel::Warning)
         .set_title("Pendulum isn't responding")
-        .set_description("Close it anyway? Changes that haven't been saved will be lost.")
+        .set_description("Close it anyway? Changes that haven't been saved will be lost. Choose No to keep waiting.")
         .set_buttons(rfd::MessageButtons::YesNo);
     if let Some(window) = app.get_webview_window("main") {
         dialog = dialog.set_parent(&window);
@@ -252,10 +261,21 @@ mod tests {
         guard.answer(CloseStep::Ready);
         guard.request();
         assert!(guard.unanswered(1));
-        guard.give_up(1);
+        guard.wait(1);
+        assert!(!guard.unanswered(1));
         assert_eq!(guard.request(), Verdict::Ask(2));
         assert!(!guard.unanswered(1), "an old request's timer says nothing about the new one");
         guard.answer(CloseStep::Received);
         assert!(!guard.unanswered(2), "the user may take as long as they like to decide");
+    }
+
+    #[test]
+    fn a_ui_that_reacts_after_the_user_chose_to_wait_can_still_close_the_app() {
+        let guard = CloseGuard::default();
+        guard.answer(CloseStep::Ready);
+        guard.request();
+        guard.wait(1);
+        assert!(!guard.answer(CloseStep::Received));
+        assert!(guard.answer(CloseStep::Confirm));
     }
 }
