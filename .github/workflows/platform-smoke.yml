@@ -133,7 +133,8 @@ jobs:
 
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
-          key: smoke-macos
+          # "-qa": a cache is only saved under a new key, and older ones lack the QA build.
+          key: smoke-macos-qa
 
       - name: Run Rust tests
         run: cargo test --workspace --locked
@@ -194,7 +195,8 @@ jobs:
 
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
-          key: smoke-windows
+          # "-qa": a cache is only saved under a new key, and older ones lack the QA build.
+          key: smoke-windows-qa
 
       - name: Run Rust tests
         run: cargo test --workspace --locked
