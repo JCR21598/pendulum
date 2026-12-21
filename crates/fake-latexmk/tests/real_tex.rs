@@ -307,6 +307,15 @@ fn verify_project(project: &TestProject, tools: &TexTools) {
                     "{}/{main}: unexpected error diagnostics: {diags:#?}",
                     exp.name
                 );
+                // One missing key in a group prints as `[?, 2]`, which `forbidText` can't catch. LaTeX,
+                // natbib and biblatex all log `Warning: Citation ...` or `Warning: Reference ...`.
+                if exp.category == Category::Working {
+                    let unresolved: Vec<&str> = log
+                        .lines()
+                        .filter(|l| l.contains("Warning: Citation ") || l.contains("Warning: Reference "))
+                        .collect();
+                    assert!(unresolved.is_empty(), "{}/{main}: unresolved in the PDF: {unresolved:#?}", exp.name);
+                }
                 for want in &exp.expect_diagnostics {
                     assert!(
                         diags.iter().any(|d| d.severity == want.severity
