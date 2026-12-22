@@ -46,6 +46,9 @@ A project is an ordinary folder of LaTeX sources; Pendulum never moves its files
   (default `auto`: latexmk runs what the document needs). Missing or invalid values fall back to the defaults and are
   listed under the header. A file Pendulum can't fully read (invalid JSON, or a newer `version`) is never rewritten.
   Unknown keys are kept when the app updates the file. Moving the main file updates `mainFile`.
+- **Build trust** is off for every project until it is turned on in **Compile Settings**. It is kept on this machine
+  only (`trusted-projects.json` in the app's data folder), so a project can't declare itself trusted. See
+  [How builds are isolated](#how-builds-are-isolated).
 
 ## Keyboard shortcuts
 
@@ -69,7 +72,8 @@ Mod is Command (⌘) on macOS and Ctrl on Windows and Linux.
   - **Linux (Debian/Ubuntu):**
     `sudo apt install libwebkit2gtk-4.1-dev build-essential curl wget file libxdo-dev libssl-dev libayatana-appindicator3-dev librsvg2-dev`
   - **Windows:** Microsoft C++ Build Tools and WebView2 (preinstalled on Windows 10 and 11).
-- Optional: TeX Live 2020+ (or MacTeX, or MiKTeX 20+ with Perl for `latexmk`). The app finds it on `PATH` and in the
+- Optional: TeX Live 2020+ or MacTeX. MiKTeX 20+ is detected, but builds with it are blocked for now because it can't
+  run in the build sandbox yet. On Linux, builds need kernel 6.2 or newer. The app finds TeX on `PATH` and in the
   usual install folders, and Compile Settings says whether the project has what it needs, or what to install.
   **Details** there lists each program (latexmk, pdfLaTeX, XeLaTeX, LuaLaTeX, BibTeX, Biber, SyncTeX) with its version
   and location. Detection only asks each program for its version. Nothing needs TeX to build or test.
@@ -198,13 +202,48 @@ sends every request as one typed IPC command, `core_call`, carrying `{ command, 
   the page answers with `app.close` once nothing is left to save. If the page doesn't react within five seconds, a
   native dialog offers to close anyway or keep waiting. See `src-tauri/src/closing.rs`;
 - **starts processes only from an allowlist** with fixed arguments, without a shell, with a cleared environment
-  (`shell_escape=f`) and a timeout. The UI cannot name a program or pass arguments.
+  (`shell_escape=f`) and a timeout. The UI cannot name a program or pass arguments. LaTeX builds also run in an
+  operating-system sandbox (next section).
 
 The webview's Tauri capability grants only `core_call`, no plugins are installed (the folder picker is the `rfd`
 crate, called from Rust), and the content security policy
 allows no network access. The contract is transport-agnostic: the TypeScript types (`src/platform/bindings.ts`) and
 a JSON Schema (`crates/pendulum-core/schema/contract.schema.json`) are generated from the Rust types, and tests fail
 when either is stale.
+
+## How builds are isolated
+
+A LaTeX project is a program: it can read files into its PDF, and its `.latexmkrc` is Perl code. Two separate
+protections apply to every build. The code is in `crates/pendulum-core/src/build.rs` and `src/sandbox/`.
+
+**Build trust** decides whether a project's own settings run. By default latexmk ignores the project's `.latexmkrc`
+(`-norc`) and LaTeX can't start other programs (`shell_escape=f`). Trusting the project turns both on.
+
+**The sandbox** always applies, trusted or not, to latexmk and everything it starts:
+
+| | macOS | Linux (kernel 6.2+) | Windows |
+|---|---|---|---|
+| Files | Seatbelt | Landlock | AppContainer |
+| Network | Seatbelt | seccomp | AppContainer |
+| Stopping every process | Seatbelt marker | process group, kept closed by seccomp | Job Object |
+
+- **Reads:** the project, the TeX installation, the user's own TeX packages and fonts, and the system's libraries and
+  fonts. Nothing else, whether by absolute path, `..` or symlink.
+- **Writes:** only the build's output, cache and temporary folders. The project folder is read-only. Each project has
+  its own cache, so one project can't tamper with another's builds.
+- **Network:** none, including programs on this computer.
+- **Environment:** built from scratch, so tokens and other variables from the user's session are never passed on.
+- **Limits:** 5 minutes, 4 GiB of memory and 64 processes, plus 2 GiB per file on macOS and Linux. Reaching one, or
+  cancelling, stops the whole process tree.
+
+If any part can't be set up, the build is blocked and the message says which protection is missing. There is no
+unsandboxed fallback. The app checks this when it looks for TeX, by trying to read a forbidden file from inside the
+sandbox.
+
+Known limits: a build can learn whether a path outside its folders exists (Linux), and can change timestamps of files
+it may read (Linux). Memory is measured several times a second rather than capped by the kernel on macOS and Linux. On
+Windows the app adds read permission for the sandbox to the project and TeX folders; if the TeX folder needs an
+administrator for that, the message gives the exact command.
 
 ## Platform status
 

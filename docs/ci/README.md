@@ -10,13 +10,13 @@ Runs on every pull request and every push to `main` on `ubuntu-latest`:
 
 - **`web`**: `npm ci`, `eslint .`, `tsc --noEmit`, `npm run test:web`, `npm run test:scripts`, `npm run build:web`.
 - **`rust`**: installs Tauri's Linux GTK/WebKit dev packages and Xvfb, `npm ci`, `cargo fmt --all --check`, `cargo clippy --workspace --all-targets --locked -- -D warnings`, `cargo test --workspace --locked`, the desktop QA smoke (`xvfb-run -a npm run test:qa`, see [below](#desktop-qa-smoke)), `npx tauri build --bundles deb -- --locked`, and uploads `pendulum-linux-deb` (7-day retention).
-- **`tex-security`**: installs `latexmk`, `texlive-latex-base` and `poppler-utils`, then runs the LaTeX build security tests (`cargo test -p fake-latexmk --test security --locked`) with `PENDULUM_REQUIRE_TEX=1`, so a missing TeX install fails the job instead of skipping. Escapes not blocked yet show as `XFAIL` warning annotations without failing the job (see [`fixtures/test-projects/README.md`](../../fixtures/test-projects/README.md#security-projects)).
+- **`tex-security`**: installs `latexmk`, `texlive-latex-base` and `poppler-utils`, then runs the LaTeX build security tests (`cargo test -p fake-latexmk --test security --locked`) with `PENDULUM_REQUIRE_TEX=1`, so a missing TeX install fails the job instead of skipping. The builds run in the app's own sandbox (see [`fixtures/test-projects/README.md`](../../fixtures/test-projects/README.md#security-projects)).
 - **`tex-correctness`**: installs TeX Live, Biber and Poppler, then runs `npm run test:tex:required` (see [below](#real-tex-correctness)).
 - **`check`**: final aggregator (`needs: [web, rust, tex-security, tex-correctness]`, `if: always()`) that succeeds only when all dependencies report `success`.
 
 ### 2. Platform Build Smoke ([`.github/workflows/platform-smoke.yml`](../../.github/workflows/platform-smoke.yml))
 
-Runs on a **weekly schedule** (Mondays at `06:00 UTC`) and on demand via **manual trigger (`workflow_dispatch`)**, with an optional `platform` input (`all`, `linux`, `macos`, `windows`):
+Runs on a **weekly schedule** (Mondays at `06:00 UTC`) and on demand via **manual trigger (`workflow_dispatch`)**, with an optional `platform` input (`all`, `linux`, `macos`, `windows`). Every platform also installs a pinned, checksummed TinyTeX and runs the security suite, because the build sandbox is different code on each. The `scope` input (`all`, `sandbox`) limits a run to the sandbox and security tests, for changes to the sandbox:
 
 - **`linux`** (`ubuntu-latest`): `npm ci`, `cargo test --workspace --locked`, `npx tauri build --bundles deb -- --locked`, `xvfb-run -a npm run smoke`, uploads `pendulum-smoke-linux-deb` (7-day retention).
 - **`macos`** (`macos-latest`): `npm ci`, `cargo test --workspace --locked`, `npx tauri build --bundles app -- --locked`, `npm run smoke`, `npm run test:qa`, archives `Pendulum.app` as `.tar.gz` (preserving executable permissions), and uploads `pendulum-smoke-macos-app` (7-day retention).
@@ -28,6 +28,8 @@ Manual trigger example (once on `main`):
 gh workflow run platform-smoke.yml -f platform=all
 # or target one platform: linux | macos | windows
 gh workflow run platform-smoke.yml -f platform=windows
+# only the build sandbox, on a branch
+gh workflow run platform-smoke.yml --ref <branch> -f platform=windows -f scope=sandbox
 ```
 
 ## What each check covers
@@ -39,12 +41,14 @@ gh workflow run platform-smoke.yml -f platform=windows
 | Rust tests | every PR and push to `main` | weekly | weekly |
 | Release build and `npm run smoke` | build on every PR, launch weekly | weekly | weekly |
 | Desktop QA smoke (`npm run test:qa`) | every PR and push to `main` | weekly | weekly |
-| Real TeX correctness and security suites | every PR and push to `main` | not in CI | not in CI |
+| Build sandbox tests, without TeX (`--test sandbox`) | every PR and push to `main` | weekly | weekly |
+| Real TeX security suite | every PR and push to `main` | weekly | weekly |
+| Real TeX correctness suite | every PR and push to `main` | not in CI | not in CI |
 
 Deliberate limits:
 
 - **macOS and Windows run weekly, not per PR.** They bill at 10× and 2×, so a platform-only regression can sit on `main` for up to a week. Before merging a change that is likely to behave differently per platform (windows, files, processes), run `gh workflow run platform-smoke.yml --ref <branch>`.
-- **Real TeX runs on Linux only.** It checks TeX output and our fixtures, which don't depend on the OS. Run `npm run test:tex` locally on macOS.
+- **The real TeX correctness suite runs on Linux only.** It checks TeX output and our fixtures, which don't depend on the OS. Run `npm run test:tex` locally on macOS.
 - **Screenshots, window titles and the "window isn't drawing" case are macOS-only QA checks**, because QA mode supports them only there.
 
 ### Desktop QA smoke
