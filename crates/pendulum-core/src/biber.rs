@@ -55,11 +55,23 @@ closedir $dir;
 1;
 "#;
 
-/// The command for latexmk to start the Biber in `dir`.
-pub fn command(dir: &Path) -> String {
-    let at = |name: &str| dir.join(name).display().to_string();
-    format!("\"{}\" \"-I{}\" -M{SETUP} \"{}\"", at(STARTER), at("lib"), at(SCRIPT))
+/// The variable that tells latexmk which folder the prepared Biber is in.
+pub const FOLDER_VARIABLE: &str = "PENDULUM_BIBER";
+/// The variable with [`LATEXMK_CODE`].
+pub const CODE_VARIABLE: &str = "PENDULUM_LATEXMK";
+/// Runs that code. No spaces or quotes, as TeX Live's launcher passes this on.
+pub const LATEXMK_OPTION: &str = "eval($ENV{PENDULUM_LATEXMK})or(die($@))";
+/// Has latexmk start the prepared Biber through a function of its own, not a command line: the folder
+/// can have spaces or a `%` in its name, which latexmk and `cmd` would take apart. Options that a
+/// trusted project's rc file adds stay, and so does another program it names.
+pub const LATEXMK_CODE: &str = r#"
+sub pendulum_biber {
+    my $dir = $ENV{PENDULUM_BIBER};
+    return system("$dir/biber.exe", "-I$dir/lib", "-MPendulumBiber", "$dir/biber.pl", @_);
 }
+$main::biber =~ s/\Abiber\b/internal pendulum_biber/;
+1;
+"#;
 
 /// The modules that the packed program keeps in front of its archive, for its own use. It doesn't
 /// unpack these, and Biber needs a few of them.
@@ -130,15 +142,19 @@ mod windows {
     use super::*;
     use crate::process::print_version_unpacking_to;
     use crate::sandbox::{self, Access, End, Job, Limits, TempDir};
+    use std::collections::BTreeMap;
     use std::fs;
     use std::hash::{DefaultHasher, Hash, Hasher};
     use std::io;
     use std::sync::Mutex;
     use std::sync::atomic::AtomicBool;
-    use std::time::Duration;
+    use std::time::{Duration, Instant};
 
     /// Changes whenever [`prepare`] makes something different.
     const LAYOUT: u32 = 1;
+    /// How long a failure counts. Looking for TeX asks more than once, and again after every changed
+    /// setting, but the user may also have fixed the cause.
+    const RETRY: Duration = Duration::from_secs(60);
 
     /// Whether builds can use this Biber: as it is, or since [`prepare`] made a copy that works.
     pub fn can_build(biber: &Path) -> bool {
@@ -154,15 +170,25 @@ mod windows {
         fs::read_to_string(prepare(biber).ok()?.join(VERSION)).ok()
     }
 
-    /// Not when a virus scanner or a cleaner took its programs away: then it is made again.
+    /// Not when a virus scanner or a cleaner took parts of it away: then it is made again.
     fn is_complete(dir: &Path) -> bool {
-        [STARTER, SCRIPT, VERSION].iter().all(|name| dir.join(name).is_file())
+        let setup = format!("lib/{SETUP}.pm");
+        [STARTER, SCRIPT, VERSION, &setup].iter().all(|name| dir.join(name).is_file()) && perl_library(dir).is_some()
+    }
+
+    fn perl_library(dir: &Path) -> Option<String> {
+        files(dir).map(|p| name(&p)).find(|n| n.starts_with("perl5") && n.ends_with(".dll"))
+    }
+
+    /// All copies of all Bibers.
+    fn root() -> Option<PathBuf> {
+        let local = std::env::var_os("LOCALAPPDATA").map(PathBuf::from).filter(|p| p.is_absolute())?;
+        Some(local.join("app.pendulum.desktop").join("biber"))
     }
 
     /// Where the prepared copy of this Biber belongs: a folder for where it is installed, and one in
     /// that for the exact file.
     fn folder_for(biber: &Path) -> Option<PathBuf> {
-        let local = std::env::var_os("LOCALAPPDATA").map(PathBuf::from).filter(|p| p.is_absolute())?;
         let real = biber.canonicalize().ok()?;
         let info = real.metadata().ok()?;
         let hash = |value: &dyn Fn(&mut DefaultHasher)| {
@@ -172,32 +198,54 @@ mod windows {
         };
         let place = hash(&|h| real.hash(h));
         let version = hash(&|h| (LAYOUT, info.len(), info.modified().ok()).hash(h));
-        Some(local.join("app.pendulum.desktop").join("biber").join(place).join(version))
+        Some(root()?.join(place).join(version))
     }
 
     /// Make a copy of `biber` that runs in the sandbox, unless there is one, and return its folder.
     pub fn prepare(biber: &Path) -> Result<PathBuf, String> {
-        static ONE_AT_A_TIME: Mutex<()> = Mutex::new(());
-        let _guard = ONE_AT_A_TIME.lock().unwrap_or_else(|e| e.into_inner());
-        let dir = folder_for(biber).ok_or("there is no folder to unpack it to")?;
+        static FAILED: Mutex<BTreeMap<PathBuf, (Instant, String)>> = Mutex::new(BTreeMap::new());
+        let (Some(root), Some(dir)) = (root(), folder_for(biber)) else {
+            return Err("there is no folder to unpack it to".into());
+        };
+        fs::create_dir_all(&root).map_err(|e| format!("{} can't be created: {e}", root.display()))?;
+        // One at a time, in every copy of the app: they'd remove each other's work. The lock ends with
+        // the file, also when the app crashes.
+        let lock = fs::File::create(root.join("lock")).map_err(|e| format!("its lock can't be created: {e}"))?;
+        lock.lock().map_err(|e| format!("its lock can't be taken: {e}"))?;
+        // On the folder that keeps them, so that Windows doesn't drop it when it renews what they
+        // inherit. Changes nothing when it is there.
+        sandbox::open_to_every_build(&root).map_err(|e| e.message)?;
         if is_complete(&dir) {
+            sandbox::open_to_every_build(&dir).map_err(|e| e.message)?;
             return Ok(dir);
         }
-        // Another copy of the app may have made it meanwhile, which can get in the way here.
-        make(biber, &dir).or_else(|why| if is_complete(&dir) { Ok(()) } else { Err(why) })?;
-        Ok(dir)
+        let mut failed = FAILED.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some((when, why)) = failed.get(&dir)
+            && when.elapsed() < RETRY
+        {
+            return Err(why.clone());
+        }
+        match make(biber, &dir) {
+            Ok(()) => Ok(dir),
+            Err(why) => {
+                failed.insert(dir, (Instant::now(), why.clone()));
+                Err(why)
+            }
+        }
     }
 
     fn make(biber: &Path, dir: &Path) -> Result<(), String> {
+        // `<TeX Live>/bin/windows/biber.exe`. Other installations have no such Perl.
+        let real = biber.canonicalize().map_err(|e| format!("it can't be found: {e}"))?;
+        let perl = real.ancestors().nth(3).map(|root| root.join("tlpkg/tlperl/bin"));
+        let perl = perl.filter(|perl| perl.join("perl.exe").is_file()).ok_or("it isn't part of TeX Live")?;
         let place = dir.parent().ok_or("there is no folder to unpack it to")?;
         fs::create_dir_all(place).map_err(|e| format!("{} can't be created: {e}", place.display()))?;
         let work = TempDir::new(place).map_err(|e| format!("a folder in {} can't be created: {e}", place.display()))?;
         let ready = work.path().join("ready");
         fs::create_dir(&ready).map_err(|e| e.to_string())?;
-        // Before there is anything in it, so that everything put there takes over the permission.
-        sandbox::open_to_every_build(work.path()).map_err(|e| e.message)?;
 
-        fill(biber, work.path(), &ready)?;
+        fill(biber, &perl, work.path(), &ready)?;
         let version = try_out(&ready)?;
         fs::write(ready.join(VERSION), version).map_err(|e| e.to_string())?;
 
@@ -209,17 +257,16 @@ mod windows {
             tries.next().ok_or_else(|| format!("{} can't be created: {e}", dir.display()))?;
             std::thread::sleep(Duration::from_millis(100));
         }
-        // Copies of earlier versions. Only now, as another copy of the app may be at work here too: it
-        // finds this one when its own is taken away.
+        // Copies of earlier versions, and what a crash left.
         for old in fs::read_dir(place).into_iter().flatten().flatten().map(|old| old.path()) {
-            if old != work.path() && old != dir {
+            if ![work.path(), dir].iter().any(|kept| kept.file_name() == old.file_name()) {
                 let _ = fs::rename(&old, work.path().join(name(&old)));
             }
         }
         Ok(())
     }
 
-    fn fill(biber: &Path, work: &Path, ready: &Path) -> Result<(), String> {
+    fn fill(biber: &Path, perl: &Path, work: &Path, ready: &Path) -> Result<(), String> {
         let error = |what: &str, e: io::Error| format!("{what}: {e}");
         let unpacked = work.join("unpacked");
         fs::create_dir(&unpacked).map_err(|e| error("unpacking", e))?;
@@ -251,14 +298,11 @@ mod windows {
         }
         fs::write(lib.join(format!("{SETUP}.pm")), SETUP_CODE).map_err(|e| error("its setup", e))?;
 
-        // `<TeX Live>/bin/windows/biber.exe`
-        let real = biber.canonicalize().map_err(|e| error("finding it", e))?;
-        let perl = real.ancestors().nth(3).ok_or("TeX Live's Perl wasn't found")?.join("tlpkg/tlperl/bin");
         let perl_exe = fs::read(perl.join("perl.exe")).map_err(|e| error("TeX Live's Perl", e))?;
-        let library = files(ready).map(|p| name(&p)).find(|n| n.starts_with("perl5")).ok_or("it has no Perl")?;
+        let library = perl_library(ready).ok_or("it has no Perl")?;
         let starter = starter(&perl_exe, &library).ok_or("TeX Live's Perl can't start it")?;
         fs::write(ready.join(STARTER), starter).map_err(|e| error("its starter", e))?;
-        for runtime in files(&perl).filter(|p| name(p).starts_with("vcruntime") && name(p).ends_with(".dll")) {
+        for runtime in files(perl).filter(|p| name(p).starts_with("vcruntime") && name(p).ends_with(".dll")) {
             fs::copy(&runtime, ready.join(name(&runtime))).map_err(|e| error("its starter", e))?;
         }
         Ok(())
@@ -279,7 +323,7 @@ mod windows {
             env,
         };
         let access = Access { writable: vec![temp.path().to_path_buf()], ..Access::default() };
-        let limits = Limits { time: Duration::from_secs(60), ..Limits::default() };
+        let limits = Limits { time: Duration::from_secs(30), ..Limits::default() };
         let done = sandbox::run(&job, &access, &limits, &AtomicBool::new(false)).map_err(|e| e.message)?;
         let version = String::from_utf8_lossy(&done.stdout);
         if done.end == End::Exited(Some(0)) && version.contains("biber version") {

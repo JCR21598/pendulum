@@ -432,9 +432,13 @@ pub fn open_to_builds(folders: &[PathBuf]) -> Result<(), Unavailable> {
     Ok(())
 }
 
-/// Let every build read and run what is in `dir`.
+/// Let every build read and run what is in `dir`. Changes nothing when they can already.
 pub fn open_to_every_build(dir: &Path) -> Result<(), Unavailable> {
-    grant(dir, &Sid::programs()?, READ_AND_RUN)
+    let programs = Sid::programs()?;
+    if is_open(dir, Reach::Everything, &programs) {
+        return Ok(());
+    }
+    grant(dir, &programs, READ_AND_RUN)
         .map_err(|e| files(format!("Windows couldn't let builds use {} ({e}).", dir.display())))
 }
 

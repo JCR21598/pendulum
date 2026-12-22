@@ -169,9 +169,7 @@ impl Build {
             ["-synctex=1", "-interaction=nonstopmode", "-halt-on-error", "-file-line-error"].map(OsString::from),
         );
         if let Biber::Prepared(_) = tex.biber {
-            // Options a trusted project's rc file adds stay, and so does another program it names. No
-            // spaces or quotes: TeX Live's launcher passes this on.
-            args.extend(["-e", r"$biber=~s/\Abiber\b/$ENV{PENDULUM_BIBER}/"].map(OsString::from));
+            args.extend(["-e", biber::LATEXMK_OPTION].map(OsString::from));
         }
         let mut outdir = OsString::from("-outdir=");
         outdir.push(&self.output);
@@ -208,7 +206,8 @@ impl Build {
             set("TEXMFHOME", tree.into());
         }
         if let Biber::Prepared(dir) = &tex.biber {
-            set("PENDULUM_BIBER", biber::command(dir).into());
+            set(biber::FOLDER_VARIABLE, dir.into());
+            set(biber::CODE_VARIABLE, biber::LATEXMK_CODE.into());
         }
         set("shell_escape", if self.trust_settings { "t" } else { "f" }.into());
         // TeX's own check, as a second layer under the sandbox. Not `openin_any`, its twin for reading:
@@ -374,15 +373,15 @@ mod tests {
             home_tree: None,
             biber,
         };
-        let command = |tex: &TexInstallation| {
-            build.env(tex, Path::new("/tmp/x")).into_iter().find(|(key, _)| key == "PENDULUM_BIBER")
+        let value = |tex: &TexInstallation, name: &str| {
+            build.env(tex, Path::new("/tmp/x")).into_iter().find(|(key, _)| key == name).map(|(_, value)| value)
         };
-        let prepared = tex(Biber::Prepared("/a b".into()));
-        assert!(build.args(&prepared).contains(&r"$biber=~s/\Abiber\b/$ENV{PENDULUM_BIBER}/".into()));
-        let (_, value) = command(&prepared).unwrap();
-        assert!(value.to_string_lossy().starts_with("\"/a b"), "{value:?}");
+        let prepared = tex(Biber::Prepared("/a 100%B".into()));
+        assert!(build.args(&prepared).contains(&biber::LATEXMK_OPTION.into()));
+        assert_eq!(value(&prepared, biber::FOLDER_VARIABLE), Some("/a 100%B".into()));
+        assert!(value(&prepared, biber::CODE_VARIABLE).is_some());
         let installed = tex(Biber::Installed);
         assert!(!build.args(&installed).contains(&"-e".into()));
-        assert_eq!(command(&installed), None);
+        assert_eq!(value(&installed, biber::FOLDER_VARIABLE), None);
     }
 }

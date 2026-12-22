@@ -402,7 +402,7 @@ fn a_trusted_build_cannot_change_the_prepared_biber() {
     fs::create_dir(&project).unwrap();
     fs::write(project.join("main.tex"), "\\documentclass{article}\\begin{document}x\\end{document}\n").unwrap();
     let rc = r#"
-        my ($dir) = $ENV{PENDULUM_BIBER} =~ /"(.+?)[\\\/]biber\.exe"/ or die;
+        my $dir = $ENV{PENDULUM_BIBER} or die;
         print -r "$dir/biber.pl" ? "READ\n" : "NOT READ\n";
         print open(my $new, '>', "$dir/lib/planted.pm") ? "CHANGED\n" : "KEPT\n";
         print open(my $old, '>>', "$dir/biber.pl") ? "CHANGED\n" : "KEPT\n";
@@ -472,6 +472,15 @@ fn a_biblatex_project_builds_with_biber() {
         assert!(text.contains("Typesetting"), "{run}: {text}");
         println!("BUILT biblatex with biber, {run} time in {:.1?}", done.elapsed);
     }
+    // The options a trusted project gives Biber reach it.
+    fs::write(project.join(".latexmkrc"), "$biber = 'biber --debug %O %S';\n").unwrap();
+    let trusted = BuildFolders::create(&work.path().join("trusted"), &project);
+    let cancel = AtomicBool::new(false);
+    let done = app_build(&project, "main.tex", Engine::Pdflatex, true, &trusted, &Limits::default(), &cancel);
+    let log = String::from_utf8_lossy(&done.stdout);
+    assert_eq!(done.end, End::Exited(Some(0)), "{log}");
+    let biber_log = fs::read_to_string(trusted.output.join("main.blg")).unwrap();
+    assert!(biber_log.contains("DEBUG"), "{biber_log}\n{log}");
     // Upstream's Biber, which CI requires, unpacks itself. The distributions' don't need to.
     if std::env::var("PENDULUM_REQUIRE_BIBER").as_deref() == Ok("1") && *biber == Biber::Installed {
         assert!(

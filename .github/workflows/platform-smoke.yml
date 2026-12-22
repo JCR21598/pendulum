@@ -322,6 +322,21 @@ jobs:
           PENDULUM_REQUIRE_BIBER: "1"
         run: cargo test -p fake-latexmk --test security --locked -- --nocapture --include-ignored
 
+      - name: Diagnose odd user names (TEMPORARY)
+        if: ${{ !cancelled() }}
+        shell: bash
+        env:
+          PENDULUM_REQUIRE_TEX: "1"
+          PENDULUM_REQUIRE_BIBER: "1"
+        run: |
+          mkdir -p "/c/People/Zoë Doe 100%B & Co"
+          export LOCALAPPDATA='C:\People\Zoë Doe 100%B & Co'
+          cargo test -p fake-latexmk --test security --locked biber -- --nocapture
+          icacls "$LOCALAPPDATA\app.pendulum.desktop\biber"
+          rm "$LOCALAPPDATA"/app.pendulum.desktop/biber/*/*/perl532.dll
+          cargo test -p fake-latexmk --test security --locked a_biblatex -- --nocapture
+          ls "$LOCALAPPDATA"/app.pendulum.desktop/biber/*
+
       - name: Build Windows NSIS installer
         if: inputs.scope != 'sandbox'
         run: npx tauri build --bundles nsis -- --locked
