@@ -202,8 +202,19 @@ jobs:
           mkdir "$RUNNER_TEMP/tex"
           tar -xf "$RUNNER_TEMP/tex.tar.xz" -C "$RUNNER_TEMP/tex"
           BIN="$(dirname "$(find "$RUNNER_TEMP/tex" -path '*/bin/*' -name tlmgr)")"
-          # Biber builds from late 2026 need macOS 27, which the runner doesn't have. This is the last one before them.
-          "$BIN/tlmgr" --repository https://texlive.info/tlnet-archive/2026/08/01/tlnet install biber biblatex
+          "$BIN/tlmgr" --repository "$TEXLIVE" install logreq etoolbox kvoptions pdftexcmds url
+          # Later Biber builds need macOS 27, which the runner doesn't have, and tlmgr refuses an older repository.
+          # So unpack Biber 2.21 and the biblatex made for it.
+          OLDER=https://texlive.info/tlnet-archive/2026/08/01/tlnet/archive
+          curl -fsSL -o "$RUNNER_TEMP/biber.tar.xz" "$OLDER/biber.universal-darwin.tar.xz"
+          curl -fsSL -o "$RUNNER_TEMP/biblatex.tar.xz" "$OLDER/biblatex.tar.xz"
+          shasum -a 512 -c <<EOF
+          dd8d62dcff5d5b542d48846e447414d3dcab7c492387ef85562deeebf3d6a08b001d47b58be87595f7854e5ba602076d1e0641a396157d0227dedd747fac9bdf  $RUNNER_TEMP/biber.tar.xz
+          c2e448786f1c55adc1de1f6e98d45d158c17172e31ed1f7a8ef39093ad38aa149bb61262bc18e3818a689bd8254456aa5a04ee4e785c7afa7d25dc322ccba518  $RUNNER_TEMP/biblatex.tar.xz
+          EOF
+          tar -xf "$RUNNER_TEMP/biber.tar.xz" -C "$BIN/../.."
+          tar -xf "$RUNNER_TEMP/biblatex.tar.xz" -C "$BIN/../../texmf-dist"
+          "$BIN/mktexlsr"
           echo "$BIN" >> "$GITHUB_PATH"
 
       - name: Run LaTeX build security tests in the sandbox
