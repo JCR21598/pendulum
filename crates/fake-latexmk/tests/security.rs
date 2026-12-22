@@ -307,8 +307,11 @@ note("$ENV{{TEXMFVAR}}/rc-ran", "wrote=$wrote online=$online");
         let commands = ["../shell-escaped", &made.to_str().unwrap().replace('\\', "/")]
             .map(|dir| format!("\\immediate\\write18{{mkdir \"{dir}\"}}\n"))
             .concat();
-        let source =
-            format!("\\documentclass{{article}}\n\\begin{{document}}\nTrusted.\n{commands}\\end{{document}}\n");
+        // Both sources need a different length: latexmk takes a file with the same length and second for
+        // unchanged, and a build can take less than a second.
+        let source = format!(
+            "\\documentclass{{article}}\n\\begin{{document}}\nTrusted: {trusted}.\n{commands}\\end{{document}}\n"
+        );
         fs::write(project.join("main.tex"), source).unwrap();
 
         let cancel = AtomicBool::new(false);
@@ -376,7 +379,7 @@ fn building_again_after_an_edit_updates_the_pdf() {
         let log = String::from_utf8_lossy(&done.stdout);
         let pdf = read_pdf_text(&tools.pdftotext, &folders.output.join("main.pdf"));
         assert!(pdf.contains(text), "the PDF has {pdf:?} instead of {text:?}\n{log}");
-        // Edits a second or more apart, as latexmk compares whole seconds.
+        // These have the same length, so they need another second (see above).
         std::thread::sleep(Duration::from_millis(1100));
     }
 }
@@ -494,52 +497,4 @@ fn check_stopping(program: &str, source: &str, by_timeout: bool) {
     assert!(*seen.lock().unwrap(), "{program} never ran\n{log}");
     assert_eq!(done.end, if by_timeout { End::TimedOut } else { End::Cancelled }, "{program}\n{log}");
     assert_eq!(processes_mentioning(&job), Vec::<String>::new(), "{program} is still running");
-}
-
-#[cfg(windows)]
-#[test]
-fn diagnose_rebuilds() {
-    use fake_latexmk::projects::Engine;
-    let Some(tools) = cached_tex_tools() else { return };
-    let tex = |n: &str| format!("\\documentclass{{article}}\\begin{{document}}{n} text\\end{{document}}\n");
-    let rc = r#"use Cwd qw(abs_path getcwd); $diagnostics = 1; for my $f ('main.tex', './main.tex', '.', '..', getcwd()) { my @s = stat($f); my $e = $!; my $a = abs_path($f); print "DIAG $f stat=@s err=$e e=", (-e $f ? 1 : 0), " abs=", ($a // "undef $!"), "\n"; }"#;
-    for (name, plan) in [("same", [false, false]), ("trust", [false, true]), ("trusted", [true, true])] {
-        let work = tempfile::tempdir().unwrap();
-        let root = plain_path(&work.path().canonicalize().unwrap());
-        let project = root.join("project");
-        fs::create_dir(&project).unwrap();
-        fs::write(project.join(".latexmkrc"), rc).unwrap();
-        let folders = BuildFolders::create(&root.join("build"), &project);
-        for (text, trusted) in ["First", "Again"].into_iter().zip(plan) {
-            fs::write(project.join("main.tex"), tex(text)).unwrap();
-            let cancel = AtomicBool::new(false);
-            let done =
-                app_build(&project, "main.tex", Engine::Pdflatex, trusted, &folders, &Limits::default(), &cancel);
-            let pdf = read_pdf_text(&tools.pdftotext, &folders.output.join("main.pdf"));
-            println!(
-                "DIAGNOSE {name} {text}: ok={}\n{}\n--fdb\n{}\n--fls\n{}",
-                pdf.contains(text),
-                String::from_utf8_lossy(&done.stdout),
-                fs::read_to_string(folders.output.join("main.fdb_latexmk")).unwrap_or_default(),
-                fs::read_to_string(folders.output.join("main.fls"))
-                    .unwrap_or_default()
-                    .lines()
-                    .filter(|l| l.contains("main") || l.contains("PWD"))
-                    .collect::<Vec<_>>()
-                    .join("\n")
-            );
-            std::thread::sleep(Duration::from_millis(1500));
-        }
-    }
-    let work = tempfile::tempdir().unwrap();
-    let project = plain_path(&work.path().canonicalize().unwrap());
-    for text in ["First", "Again"] {
-        fs::write(project.join("main.tex"), tex(text)).unwrap();
-        let (log, out) = unsafe_build(&tools.latexmk, &project, "main.tex");
-        println!(
-            "DIAGNOSE free {text}: ok={}\n{log}",
-            read_pdf_text(&tools.pdftotext, &out.join("main.pdf")).contains(text)
-        );
-        std::thread::sleep(Duration::from_millis(1500));
-    }
 }
