@@ -4,12 +4,12 @@
 // it is not part of `npm test`. Builds the QA app first.
 import assert from "node:assert/strict";
 import { execFileSync, spawnSync } from "node:child_process";
-import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import os from "node:os";
 import { join, resolve } from "node:path";
 import { after, before, describe, it } from "node:test";
 import { fileURLToPath } from "node:url";
-import { build, command, start, stop } from "./qa.mjs";
+import { build, command, kill, start, stop } from "./qa.mjs";
 
 const ROOT = resolve(fileURLToPath(import.meta.url), "../../..");
 const SAMPLE_MAIN = readFileSync(join(ROOT, "fixtures/sample/project/main.tex"), "utf8");
@@ -97,10 +97,20 @@ function windowTitles(pid) {
   return JSON.parse(execFileSync("osascript", ["-l", "JavaScript", "-e", script], { encoding: "utf8" }));
 }
 
+/** Wait until `check` returns something truthy, and return it. */
+async function until(what, check) {
+  for (let i = 0; i < 100; i++) {
+    const result = await check();
+    if (result) return result;
+    await new Promise((r) => setTimeout(r, 100));
+  }
+  assert.fail(`timed out waiting until ${what}`);
+}
+
 before(() => build({ quiet: true }));
 
 after(async () => {
-  for (const home of [undefined, ...["close-window", "close-quit", "clean-window", "clean-quit"].map((n) => join(scratch, n)), join(scratch, "other"), join(scratch, "idle"), join(scratch, "offscreen")]) {
+  for (const home of [undefined, ...["close-window", "close-quit", "clean-window", "clean-quit", "crash"].map((n) => join(scratch, n)), join(scratch, "other"), join(scratch, "idle"), join(scratch, "offscreen")]) {
     await as(home ?? join(ROOT, "target", "qa"), "cleanup", () => stop()).catch(() => {});
   }
   rmSync(scratch, { recursive: true, force: true });
@@ -180,6 +190,82 @@ describe("QA mode", () => {
         }
       });
     }
+  });
+
+  // Windows ignores the read-only folder that keeps this test's edits from being autosaved.
+  it("autosaves, and recovers unsaved files after the app is killed", { skip: process.platform === "win32" }, async () => {
+    const project = join(scratch, "crash-project");
+    const chapters = join(project, "chapters");
+    mkdirSync(chapters, { recursive: true });
+    const read = (path) => readFileSync(join(project, path), "utf8");
+    writeFileSync(join(project, "main.tex"), "main\nend\n");
+    for (const name of ["one", "two"]) writeFileSync(join(chapters, `${name}.tex`), `${name}\nend\n`);
+    const mine = (name) => `% ${name}, never saved: ünï © 漢字 🎓 \\"o $x^2$`;
+
+    await as(join(scratch, "crash"), "qa-test/crash", async () => {
+      const { pid, appDataDir } = await start({ build: false, project });
+      const kept = () => {
+        const dir = join(appDataDir, "recovery");
+        const names = existsSync(dir) ? readdirSync(dir).filter((name) => name.endsWith(".json")) : [];
+        return names.map((name) => readFileSync(join(dir, name), "utf8"));
+      };
+      try {
+        // Nobody asks to save.
+        await command("edit", { path: "main.tex", line: 2, text: "% autosaved" });
+        await until("the edit is autosaved", async () => !(await command("state", { text: false })).unsavedChanges);
+        assert.equal(read("main.tex"), "main\n% autosaved\n");
+
+        // Three files that can't be autosaved: one changed on disk, two in a read-only folder.
+        writeFileSync(join(project, "main.tex"), "changed by something else\n");
+        chmodSync(chapters, 0o555);
+        await command("edit", { path: "main.tex", line: 1, text: mine("main") });
+        for (const name of ["one", "two"]) await command("edit", { path: `chapters/${name}.tex`, line: 1, text: mine(name) });
+        await until("every edit is kept for recovery", () => ["main", "one", "two"].every((name) => kept().some((entry) => entry.includes(mine(name).slice(0, 25)))));
+        await until("the changed file is noticed", async () =>
+          (await command("state", { text: false })).openFiles.find((file) => file.path === "main.tex").conflict);
+
+        await kill();
+        assert.equal(alive(pid), false);
+        chmodSync(chapters, 0o755);
+        assert.equal(read("main.tex"), "changed by something else\n");
+        assert.equal(read("chapters/one.tex"), "one\nend\n");
+        // As if it had also been killed while moving a file to the Trash.
+        const stage = join(project, ".pendulum-trash-1-0");
+        mkdirSync(stage);
+        writeFileSync(join(stage, ".pendulum-origin.json"), JSON.stringify({ path: "refs.bib" }));
+        writeFileSync(join(stage, "refs.bib"), "@book{a}\n");
+
+        const { state, pid: again } = await start({ build: false, resume: true });
+        assert.notEqual(again, pid);
+        const edits = Object.fromEntries(state.recovery.edits.map((edit) => [edit.path, edit]));
+        assert.deepEqual(
+          Object.fromEntries(Object.values(edits).map((edit) => [edit.path, edit.disk])),
+          { "main.tex": "changed", "chapters/one.tex": "unchanged", "chapters/two.tex": "unchanged" },
+        );
+        assert.deepEqual(state.recovery.stranded.map((entry) => entry.path), ["refs.bib"]);
+
+        await command("recover", { id: edits["chapters/one.tex"].id, action: "restore" });
+        const shown = await command("state", { text: true });
+        assert.equal(shown.openFiles.find((file) => file.path === "chapters/one.tex").text, `${mine("one")}\nend\n`);
+        assert.deepEqual(shown.recovery.edits.map((edit) => edit.path).sort(), ["chapters/two.tex", "main.tex"]);
+        await until("the restored edit is autosaved", () => read("chapters/one.tex") === `${mine("one")}\nend\n`);
+
+        await command("recover", { id: edits["main.tex"].id, action: "keepBoth" });
+        assert.equal(read("main.tex"), "changed by something else\n");
+        assert.equal(read("main-recovered.tex"), `${mine("main")}\n% autosaved\n`);
+
+        await command("recover", { id: edits["chapters/two.tex"].id, action: "discard" });
+        assert.equal(read("chapters/two.tex"), "two\nend\n");
+
+        const after = await command("recover", { id: state.recovery.stranded[0].id, action: "restore" });
+        assert.equal(read("refs.bib"), "@book{a}\n");
+        assert.deepEqual(after.recovery, { edits: [], stranded: [] });
+        await until("nothing is kept any more", () => kept().length === 0);
+      } finally {
+        chmodSync(chapters, 0o755);
+        await stop();
+      }
+    });
   });
 
   it("runs QA apps from two checkouts side by side, and qa:stop stops only its own", async () => {
