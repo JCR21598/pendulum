@@ -7,6 +7,9 @@
 //!   temporary folders is worth nothing to any other project's build.
 //! - The TeX installation is granted once, to a capability that every build has. Changing hundreds of
 //!   thousands of files takes a while, so it isn't repeated.
+//! - The same capability may list the folders above it, up to the drive's root: names only, nothing in
+//!   other subfolders. TeX's programs look up their own path one folder at a time when they start, and
+//!   exit when that fails.
 //!
 //! Windows' own files and `Program Files` are readable to every AppContainer already.
 
@@ -32,12 +35,16 @@ use windows_sys::Win32::Security::Isolation::{
 };
 use windows_sys::Win32::Security::{
     ACCESS_ALLOWED_ACE, ACE_HEADER, ACL, CreateWellKnownSid, DACL_SECURITY_INFORMATION, DeriveCapabilitySidsFromName,
-    EqualSid, FreeSid, GetAce, PSECURITY_DESCRIPTOR, PSID, SECURITY_CAPABILITIES, SECURITY_MAX_SID_SIZE,
-    SID_AND_ATTRIBUTES, SUB_CONTAINERS_AND_OBJECTS_INHERIT, WinBuiltinAnyPackageSid,
+    EqualSid, FreeSid, GetAce, GetSecurityDescriptorControl, InitializeSecurityDescriptor, NO_INHERITANCE,
+    PSECURITY_DESCRIPTOR, PSID, SE_DACL_AUTO_INHERIT_REQ, SE_DACL_AUTO_INHERITED, SE_DACL_PROTECTED,
+    SECURITY_CAPABILITIES, SECURITY_DESCRIPTOR, SECURITY_MAX_SID_SIZE, SID_AND_ATTRIBUTES,
+    SUB_CONTAINERS_AND_OBJECTS_INHERIT, SetFileSecurityW, SetSecurityDescriptorControl, SetSecurityDescriptorDacl,
+    WinBuiltinAnyPackageSid,
 };
 use windows_sys::Win32::Storage::FileSystem::{
     CreateFileW, FILE_DELETE_CHILD, FILE_FLAG_BACKUP_SEMANTICS, FILE_GENERIC_EXECUTE, FILE_GENERIC_READ,
-    FILE_GENERIC_WRITE, FILE_SHARE_DELETE, FILE_SHARE_READ, FILE_SHARE_WRITE, OPEN_EXISTING, READ_CONTROL, WRITE_DAC,
+    FILE_GENERIC_WRITE, FILE_LIST_DIRECTORY, FILE_READ_ATTRIBUTES, FILE_SHARE_DELETE, FILE_SHARE_READ,
+    FILE_SHARE_WRITE, OPEN_EXISTING, READ_CONTROL, SYNCHRONIZE, WRITE_DAC,
 };
 use windows_sys::Win32::System::JobObjects::{
     CreateJobObjectW, JOB_OBJECT_LIMIT_ACTIVE_PROCESS, JOB_OBJECT_LIMIT_DIE_ON_UNHANDLED_EXCEPTION,
@@ -48,6 +55,7 @@ use windows_sys::Win32::System::JobObjects::{
     JOBOBJECT_EXTENDED_LIMIT_INFORMATION, JobObjectBasicAccountingInformation, JobObjectBasicUIRestrictions,
     JobObjectExtendedLimitInformation, QueryInformationJobObject, SetInformationJobObject, TerminateJobObject,
 };
+use windows_sys::Win32::System::SystemServices::SECURITY_DESCRIPTOR_REVISION;
 use windows_sys::Win32::System::Threading::{
     CREATE_NO_WINDOW, CREATE_UNICODE_ENVIRONMENT, CreateProcessW, DeleteProcThreadAttributeList,
     EXTENDED_STARTUPINFO_PRESENT, GetExitCodeProcess, InitializeProcThreadAttributeList, LPPROC_THREAD_ATTRIBUTE_LIST,
@@ -210,8 +218,9 @@ impl AccessList {
         if error == ERROR_SUCCESS { Ok(this) } else { Err(io::Error::from_raw_os_error(error as i32)) }
     }
 
-    /// Whether an entry that applies to everything inside gives `sid` at least `rights`.
-    fn grants(&self, sid: PSID, rights: u32) -> bool {
+    /// Whether an entry gives `sid` at least this access.
+    fn grants(&self, sid: PSID, access: Reach) -> bool {
+        let rights = access.rights();
         const ALLOWED: u8 = 0;
         const INHERIT_ONLY: u8 = 8;
         if self.list.is_null() {
@@ -226,29 +235,29 @@ impl AccessList {
                     return false;
                 }
                 let header = &*entry.cast::<ACE_HEADER>();
-                if header.AceType != ALLOWED || header.AceFlags & INHERIT_ONLY != 0 || header.AceFlags & 3 != 3 {
+                let everything = header.AceFlags & 3 == 3;
+                if header.AceType != ALLOWED
+                    || header.AceFlags & INHERIT_ONLY != 0
+                    || (access == Reach::Everything && !everything)
+                {
                     return false;
                 }
                 let allowed = entry.cast::<ACCESS_ALLOWED_ACE>();
                 let mask = (*allowed).Mask;
                 // Installers often use the generic names for the same rights.
-                let generic =
-                    rights == READ_AND_RUN && mask & (GENERIC_READ | GENERIC_EXECUTE) == GENERIC_READ | GENERIC_EXECUTE;
+                let generic = mask & (GENERIC_READ | GENERIC_EXECUTE) == GENERIC_READ | GENERIC_EXECUTE;
                 (mask & rights == rights || generic) && EqualSid((&raw mut (*allowed).SidStart).cast(), sid) != 0
             })
         }
     }
 }
 
-/// Give `sid` these rights to a folder and everything in it, now and later.
-fn grant(dir: &Path, sid: &Sid, rights: u32) -> io::Result<()> {
-    let path = wide(dir);
-    let current = AccessList::of(&path)?;
-    // Replaces an earlier entry for the same SID.
+/// `current` with an entry that gives `sid` these rights, replacing an earlier one for it.
+fn with_entry(current: &AccessList, sid: &Sid, rights: u32, inheritance: u32) -> io::Result<NewList> {
     let entry = EXPLICIT_ACCESS_W {
         grfAccessPermissions: rights,
         grfAccessMode: SET_ACCESS,
-        grfInheritance: SUB_CONTAINERS_AND_OBJECTS_INHERIT,
+        grfInheritance: inheritance,
         Trustee: TRUSTEE_W {
             pMultipleTrustee: null_mut(),
             MultipleTrusteeOperation: 0,
@@ -257,50 +266,156 @@ fn grant(dir: &Path, sid: &Sid, rights: u32) -> io::Result<()> {
             ptstrName: sid.raw.cast(),
         },
     };
-    let mut list: *mut ACL = null_mut();
-    // SAFETY: the entry and the current list are valid, and the new list is freed after use.
+    let mut list = NewList(null_mut());
+    // SAFETY: the entry and the current list are valid, and `list` is valid to write to.
+    match unsafe { SetEntriesInAclW(1, &entry, current.list, &mut list.0) } {
+        ERROR_SUCCESS => Ok(list),
+        error => Err(io::Error::from_raw_os_error(error as i32)),
+    }
+}
+
+struct NewList(*mut ACL);
+
+impl Drop for NewList {
+    fn drop(&mut self) {
+        // SAFETY: SetEntriesInAclW allocated it for us.
+        unsafe { LocalFree(self.0.cast()) };
+    }
+}
+
+/// Give `sid` these rights to a folder and everything in it, now and later.
+fn grant(dir: &Path, sid: &Sid, rights: u32) -> io::Result<()> {
+    let path = wide(dir);
+    let list = with_entry(&AccessList::of(&path)?, sid, rights, SUB_CONTAINERS_AND_OBJECTS_INHERIT)?;
+    // SAFETY: the path is NUL-terminated and the list is valid.
     let error = unsafe {
-        match SetEntriesInAclW(1, &entry, current.list, &mut list) {
-            ERROR_SUCCESS => {
-                let error = SetNamedSecurityInfoW(
-                    path.as_ptr(),
-                    SE_FILE_OBJECT,
-                    DACL_SECURITY_INFORMATION,
-                    null_mut(),
-                    null_mut(),
-                    list,
-                    null_mut(),
-                );
-                LocalFree(list.cast());
-                error
-            }
-            error => error,
-        }
+        SetNamedSecurityInfoW(
+            path.as_ptr(),
+            SE_FILE_OBJECT,
+            DACL_SECURITY_INFORMATION,
+            null_mut(),
+            null_mut(),
+            list.0,
+            null_mut(),
+        )
     };
     if error == ERROR_SUCCESS { Ok(()) } else { Err(io::Error::from_raw_os_error(error as i32)) }
 }
 
-/// Whether builds can already read this folder of programs, through our capability or because it is
-/// open to every AppContainer (as `Program Files` is).
-fn programs_readable(dir: &Path, programs: &Sid) -> bool {
+/// Let `sid` list this one folder. Unlike [`grant`], this doesn't visit what is inside, which could be
+/// the whole drive.
+fn grant_names(dir: &Path, sid: &Sid) -> io::Result<()> {
+    let path = wide(dir);
+    let current = AccessList::of(&path)?;
+    let list = with_entry(&current, sid, Reach::Names.rights(), NO_INHERITANCE)?;
+    let (mut control, mut revision) = (0, 0);
+    // SAFETY: a plain struct, valid as zeros until it is initialized below.
+    let mut descriptor: SECURITY_DESCRIPTOR = unsafe { std::mem::zeroed() };
+    let new: PSECURITY_DESCRIPTOR = (&raw mut descriptor).cast();
+    // SAFETY: both descriptors, the list and the path are valid until the last call returns.
+    let ok = unsafe {
+        GetSecurityDescriptorControl(current.descriptor, &mut control, &mut revision) != 0 && {
+            // Whether the folder takes entries from the one above it stays as it was.
+            let mut kept = control & (SE_DACL_PROTECTED | SE_DACL_AUTO_INHERITED);
+            if kept & SE_DACL_AUTO_INHERITED != 0 {
+                kept |= SE_DACL_AUTO_INHERIT_REQ;
+            }
+            let all = SE_DACL_PROTECTED | SE_DACL_AUTO_INHERITED | SE_DACL_AUTO_INHERIT_REQ;
+            InitializeSecurityDescriptor(new, SECURITY_DESCRIPTOR_REVISION) != 0
+                && SetSecurityDescriptorDacl(new, 1, list.0, 0) != 0
+                && SetSecurityDescriptorControl(new, all, kept) != 0
+                && SetFileSecurityW(path.as_ptr(), DACL_SECURITY_INFORMATION, new) != 0
+        }
+    };
+    if ok { Ok(()) } else { Err(io::Error::last_os_error()) }
+}
+
+/// What a build needs of a folder that every build uses.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Reach {
+    /// Read and run everything in it: a folder of the TeX installation.
+    Everything,
+    /// List it, without what is in its subfolders: a folder above the TeX installation.
+    Names,
+}
+
+impl Reach {
+    fn rights(self) -> u32 {
+        match self {
+            Self::Everything => READ_AND_RUN,
+            Self::Names => FILE_LIST_DIRECTORY | FILE_READ_ATTRIBUTES | SYNCHRONIZE,
+        }
+    }
+
+    /// The command that gives builds this access. A quote after `C:\` would be taken as part of it.
+    fn command(self, dir: &Path, programs: &Sid) -> String {
+        let folder = if dir.parent().is_none() { dir.display().to_string() } else { format!("\"{}\"", dir.display()) };
+        let rights = match self {
+            Self::Everything => "(OI)(CI)RX",
+            Self::Names => "(RD,RA,S)",
+        };
+        format!("icacls {folder} /grant *{}:{rights}", programs.text())
+    }
+}
+
+/// The access builds still need to use the programs in `folders`: not given through our capability,
+/// and not open to every AppContainer (as `Program Files` is).
+fn missing_access(folders: &[PathBuf], programs: &Sid) -> Vec<(PathBuf, Reach)> {
     let mut everyone = [0u8; SECURITY_MAX_SID_SIZE as usize];
     let mut size = SECURITY_MAX_SID_SIZE;
     // SAFETY: the buffer is as long as stated, which is enough for any SID.
     let known = unsafe {
         CreateWellKnownSid(WinBuiltinAnyPackageSid, null_mut(), everyone.as_mut_ptr().cast(), &mut size) != 0
     };
-    AccessList::of(&wide(dir)).is_ok_and(|list| {
-        list.grants(programs.raw, READ_AND_RUN) || (known && list.grants(everyone.as_mut_ptr().cast(), READ_AND_RUN))
-    })
+    let mut wanted: Vec<(PathBuf, Reach)> = Vec::new();
+    for dir in folders {
+        wanted.push((dir.clone(), Reach::Everything));
+        for above in dir.ancestors().skip(1) {
+            if !wanted.iter().any(|(d, _)| d == above) {
+                wanted.push((above.to_path_buf(), Reach::Names));
+            }
+        }
+    }
+    wanted.retain(|(dir, reach)| {
+        !AccessList::of(&wide(dir)).is_ok_and(|list| {
+            list.grants(programs.raw, *reach) || (known && list.grants(everyone.as_mut_ptr().cast(), *reach))
+        })
+    });
+    wanted
 }
 
 /// Check that the TeX installation can be opened to builds, without doing it yet.
 pub fn check_programs(folders: &[PathBuf]) -> Result<(), Unavailable> {
     let programs = Sid::programs()?;
-    for dir in folders {
-        if !programs_readable(dir, &programs) && !can_change_access(dir) {
-            return Err(needs_administrator(dir, &programs));
-        }
+    changeable(&missing_access(folders, &programs), &programs)
+}
+
+/// Fail with the commands for an administrator when this user may not make one of these changes.
+fn changeable(missing: &[(PathBuf, Reach)], programs: &Sid) -> Result<(), Unavailable> {
+    let commands: Vec<String> = missing
+        .iter()
+        .filter(|(dir, _)| !can_change_access(dir))
+        .map(|(dir, reach)| reach.command(dir, programs))
+        .collect();
+    if commands.is_empty() {
+        return Ok(());
+    }
+    Err(files(format!(
+        "Windows doesn't let builds use the TeX installation yet, and changing that needs an administrator. Run this once in a Command Prompt opened as administrator, then choose Check Again: {}",
+        commands.join(" & ")
+    )))
+}
+
+/// Open the TeX installation to builds. Changes nothing when part of it needs an administrator.
+fn open_programs(folders: &[PathBuf], programs: &Sid) -> Result<(), Unavailable> {
+    let missing = missing_access(folders, programs);
+    changeable(&missing, programs)?;
+    for (dir, reach) in missing {
+        let given = match reach {
+            Reach::Everything => grant(&dir, programs, READ_AND_RUN),
+            Reach::Names => grant_names(&dir, programs),
+        };
+        given.map_err(|e| files(format!("Windows couldn't let builds use {} ({e}).", dir.display())))?;
     }
     Ok(())
 }
@@ -326,14 +441,6 @@ fn can_change_access(dir: &Path) -> bool {
     true
 }
 
-fn needs_administrator(dir: &Path, programs: &Sid) -> Unavailable {
-    files(format!(
-        "Windows doesn't let builds read the TeX installation, and changing that needs an administrator. Run this once in a terminal opened as administrator, then choose Check again: icacls \"{}\" /grant *{}:(OI)(CI)RX",
-        dir.display(),
-        programs.text()
-    ))
-}
-
 pub struct Tree {
     job: OwnedHandle,
     process: OwnedHandle,
@@ -346,11 +453,7 @@ pub struct Tree {
 impl Tree {
     pub fn spawn(job: &Job, access: &Access, limits: &Limits) -> Result<Self, CoreError> {
         let programs = Sid::programs()?;
-        for dir in &access.programs {
-            if !programs_readable(dir, &programs) {
-                grant(dir, &programs, READ_AND_RUN).map_err(|_| needs_administrator(dir, &programs))?;
-            }
-        }
+        open_programs(&access.programs, &programs)?;
         let container = Container::new(access)?;
         let given =
             |what: &str, e: io::Error| files(format!("Windows couldn't give the build access to {what} ({e})."));

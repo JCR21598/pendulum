@@ -109,7 +109,6 @@ impl TexInstallation {
             }
         }
         let home_tree = trees.home.as_deref().and_then(real_folder).filter(|dir| !too_broad(dir));
-        folders.extend(home_tree.clone());
         Ok(Self { latexmk, bins, folders, home_tree })
     }
 }
@@ -261,7 +260,7 @@ pub fn run(build: &Build, tex: &TexInstallation, limits: &Limits, cancel: &Atomi
     let fonts = make_home(temp.path()).map_err(no_temp)?;
     let access = Access {
         programs: tex.folders.clone(),
-        inputs: std::iter::once(project).chain(fonts).collect(),
+        inputs: std::iter::once(project).chain(tex.home_tree.clone()).chain(fonts).collect(),
         run_inputs: build.trust_settings,
         writable: vec![build.output.clone(), build.cache.clone(), temp.path().to_path_buf()],
     };

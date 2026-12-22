@@ -102,7 +102,11 @@ fn beat(file: &Path) -> io::Result<()> {
 
 fn probe(action: String) -> Command {
     let mut cmd = Command::new(std::env::current_exe().expect("the probe's own path"));
-    cmd.arg(action).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null());
+    cmd.arg(action);
+    // Windows keeps its null device from AppContainers, so there the child shares ours.
+    if cfg!(unix) {
+        cmd.stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null());
+    }
     cmd
 }
 

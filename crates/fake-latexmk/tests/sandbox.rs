@@ -124,7 +124,8 @@ fn a_build_can_use_its_own_folders() {
         action("list", &bench.project),
         action("write", &bench.output.join("main.pdf")),
         action("rename", &bench.output.join("main.pdf")),
-        action("append", Path::new(if cfg!(windows) { "NUL" } else { "/dev/null" })),
+        #[cfg(unix)] // Windows keeps its null device from AppContainers
+        action("append", Path::new("/dev/null")),
     ];
     let output = bench.run(&actions);
     assert_each(&output, "ok", &actions);
