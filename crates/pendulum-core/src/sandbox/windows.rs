@@ -16,7 +16,7 @@
 use super::{Access, IsolationCapability, Job, Limits, OPEN_TO_BUILDS, Unavailable, Usage, plain_path};
 use crate::error::{CoreError, ErrorCode};
 use std::ffi::{OsStr, OsString, c_void};
-use std::io::{self, PipeReader};
+use std::io::{self, PipeReader, Read};
 use std::os::windows::ffi::OsStrExt;
 use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
 use std::path::{Path, PathBuf};
@@ -72,10 +72,6 @@ const READ_AND_RUN: u32 = FILE_GENERIC_READ | FILE_GENERIC_EXECUTE;
 const WRITE: u32 = READ_AND_RUN | FILE_GENERIC_WRITE | FILE_DELETE_CHILD;
 const PROGRAMS_CAPABILITY: &str = "pendulumTexInstallation";
 const SE_GROUP_ENABLED: u32 = 4;
-/// `PROCESS_CREATION_MITIGATION_POLICY_FORCE_RELOCATE_IMAGES_ALWAYS_OFF`. AppContainers refuse
-/// programs that can only run at a fixed address, and Biber is one. The processes a build starts
-/// inherit this. It has no effect on what the container may access.
-const ALLOW_FIXED_ADDRESSES: u64 = 2 << 8;
 
 fn wide(text: impl AsRef<OsStr>) -> Vec<u16> {
     text.as_ref().encode_wide().chain([0]).collect()
@@ -625,9 +621,7 @@ fn start(
         Reserved: 0,
     }];
     let jobs = [tree_job.as_raw_handle()];
-    let relocation = [ALLOW_FIXED_ADDRESSES];
-    let mut attributes = Attributes::new(4)?;
-    attributes.set(PROC_THREAD_ATTRIBUTE_MITIGATION_POLICY, &relocation)?;
+    let mut attributes = Attributes::new(3)?;
     attributes.set(PROC_THREAD_ATTRIBUTE_SECURITY_CAPABILITIES, &security)?;
     // Only these three, whatever else the app has open.
     attributes.set(PROC_THREAD_ATTRIBUTE_HANDLE_LIST, &handles)?;
@@ -728,6 +722,26 @@ fn environment(env: &[(OsString, OsString)]) -> Vec<u16> {
     block
 }
 
+/// Whether a program can start in an AppContainer. Windows refuses ones built to run at a fixed
+/// address only, whatever the process settings say. TeX Live's Biber (as of 2026) is one.
+pub fn can_run(program: &Path) -> bool {
+    let mut start = Vec::new();
+    let read = std::fs::File::open(program).and_then(|file| file.take(4096).read_to_end(&mut start));
+    read.is_ok() && !fixed_address(&start)
+}
+
+/// Read the flag for that from the start of an `.exe`.
+fn fixed_address(exe: &[u8]) -> bool {
+    const RELOCS_STRIPPED: u16 = 1;
+    let bytes = |at: usize, count: usize| exe.get(at..at.checked_add(count)?);
+    let flags = || {
+        let header = u32::from_le_bytes(bytes(0x3c, 4)?.try_into().ok()?) as usize;
+        (bytes(header, 4)? == b"PE\0\0").then_some(())?;
+        Some(u16::from_le_bytes(bytes(header + 22, 2)?.try_into().ok()?))
+    };
+    flags().is_some_and(|flags| flags & RELOCS_STRIPPED != 0)
+}
+
 pub fn check_support() -> Result<(), Unavailable> {
     // `check` tries the real thing, which says more than a version number.
     Ok(())
@@ -766,6 +780,21 @@ pub fn system_dirs() -> Vec<PathBuf> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn programs_with_a_fixed_address_are_recognized() {
+        let exe = |flags: u8| {
+            let mut exe = vec![0; 0x100];
+            exe[0x3c] = 0x80;
+            exe[0x80..0x84].copy_from_slice(b"PE\0\0");
+            exe[0x80 + 22] = flags;
+            exe
+        };
+        assert!(fixed_address(&exe(0x23)));
+        assert!(!fixed_address(&exe(0x22)));
+        assert!(!fixed_address(b"MZ"));
+        assert!(can_run(&windows_dir().join(r"System32\cmd.exe")));
+    }
 
     #[test]
     fn arguments_are_quoted_for_c_programs() {

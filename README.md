@@ -249,7 +249,9 @@ Known limits:
   see the names (not the contents) of what is in the folders above the TeX installation, which TeX's programs need to
   start. For TeX in `C:\texlive`, only an administrator can allow that. Compile Settings then shows a command to run
   once, `pendulum.exe --open-to-builds <TeX folder>`, which changes these permissions and nothing else. There is no
-  limit on the size of a file, and builds can't open the `NUL` device.
+  limit on the size of a file, and builds can't open the `NUL` device. **Biber doesn't work on Windows yet:** its
+  program has a fixed address, which Windows refuses in an AppContainer. Compile Settings says so; biblatex documents
+  can use `backend=bibtex` meanwhile.
 
 ## Platform status
 

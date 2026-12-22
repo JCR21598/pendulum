@@ -47,7 +47,12 @@ pub struct TexInstallation {
     pub folders: Vec<PathBuf>,
     /// The user's own packages (`TEXMFHOME`), if there are any.
     pub home_tree: Option<PathBuf>,
+    /// The sandbox lets the installed Biber start, if there is one.
+    pub biber_runs: bool,
 }
+
+/// Why a project that uses Biber can't be built when the sandbox refuses it.
+pub(crate) const BIBER_BLOCKED: &str = "Windows doesn't let this version of Biber start in Pendulum's sandbox.";
 
 /// Package managers' own prefixes, whose programs use libraries from sibling folders. Other
 /// folders named `bin` say nothing about what is next to them.
@@ -109,7 +114,8 @@ impl TexInstallation {
             }
         }
         let home_tree = trees.home.as_deref().and_then(real_folder).filter(|dir| !too_broad(dir));
-        Ok(Self { latexmk, bins, folders, home_tree })
+        let biber_runs = toolchain.path(Program::Biber).is_none_or(sandbox::can_run);
+        Ok(Self { latexmk, bins, folders, home_tree, biber_runs })
     }
 }
 
@@ -254,6 +260,9 @@ pub fn run(build: &Build, tex: &TexInstallation, limits: &Limits, cancel: &Atomi
     if let Err(missing) = sandbox::check() {
         return Err(missing.into());
     }
+    if build.bibliography == Bibliography::Biber && !tex.biber_runs {
+        return Err(CoreError::new(ErrorCode::IsolationUnavailable, BIBER_BLOCKED));
+    }
 
     let no_temp = |_| CoreError::new(ErrorCode::Io, "a temporary folder for the build could not be created");
     let temp = TempDir::new(&std::env::temp_dir()).map_err(no_temp)?;
@@ -313,7 +322,13 @@ mod tests {
             output: "/w/out".into(),
             cache: "/w/cache".into(),
         };
-        let tex = TexInstallation { latexmk: "/t/latexmk".into(), bins: vec![], folders: vec![], home_tree: None };
+        let tex = TexInstallation {
+            latexmk: "/t/latexmk".into(),
+            bins: vec![],
+            folders: vec![],
+            home_tree: None,
+            biber_runs: true,
+        };
         let shell_escape = |b: &Build| {
             let env = b.env(&tex, Path::new("/tmp/x"));
             env.into_iter().find(|(k, _)| k == "shell_escape").unwrap().1

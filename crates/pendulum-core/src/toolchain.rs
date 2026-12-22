@@ -5,7 +5,7 @@
 //! else: no document is read or built. Executables are kept as absolute [`PathBuf`]s found in
 //! known folders, and the UI only ever sees them as text to show.
 
-use crate::build::TexInstallation;
+use crate::build::{BIBER_BLOCKED, TexInstallation};
 use crate::error::CoreError;
 use crate::process::{Program, ToolchainSearch, authorize, find_program, parse_version, run_at};
 use crate::sandbox;
@@ -380,6 +380,24 @@ impl Toolchain {
                 Some(program),
                 format!("{problem} {}{instead}.", package_hint(kind, program).trim_end_matches('.')),
             );
+        }
+        if self.path(Program::Biber).is_some_and(|biber| !sandbox::can_run(biber)) {
+            let way_out = "If the document uses biblatex, give it the option backend=bibtex";
+            match settings.bibliography {
+                Bibliography::Biber => add(
+                    Severity::Error,
+                    Some("bibliography"),
+                    Some(Program::Biber),
+                    format!("{BIBER_BLOCKED} {way_out} and switch the bibliography to BibTeX."),
+                ),
+                Bibliography::Auto => add(
+                    Severity::Warning,
+                    None,
+                    Some(Program::Biber),
+                    format!("{BIBER_BLOCKED} Documents that need it won't get a bibliography. {way_out}."),
+                ),
+                Bibliography::Bibtex | Bibliography::None => {}
+            }
         }
         if settings.bibliography == Bibliography::Auto {
             match (bibtex, biber) {

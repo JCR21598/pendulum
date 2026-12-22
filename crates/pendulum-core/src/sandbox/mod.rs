@@ -313,6 +313,17 @@ pub fn check_programs(folders: &[PathBuf]) -> Result<(), Unavailable> {
     Ok(())
 }
 
+/// Whether the sandbox lets this program start. Only Windows refuses some.
+pub fn can_run(program: &Path) -> bool {
+    #[cfg(windows)]
+    return platform::can_run(program);
+    #[cfg(not(windows))]
+    {
+        let _ = program;
+        true
+    }
+}
+
 /// Starts the app only to let builds use the folders named after it. On Windows, an administrator has
 /// to do that when the user may not change the TeX installation's permissions.
 pub const OPEN_TO_BUILDS: &str = "--open-to-builds";

@@ -37,16 +37,8 @@ impl BuildFolders {
     }
 }
 
-pub fn app_build(
-    project: &Path,
-    main: &str,
-    engine: ProjectEngine,
-    trust_settings: bool,
-    folders: &BuildFolders,
-    limits: &Limits,
-    cancel: &AtomicBool,
-) -> Finished {
-    let build = Build {
+pub fn build(project: &Path, main: &str, engine: ProjectEngine, trust_settings: bool, folders: &BuildFolders) -> Build {
+    Build {
         project: project.to_path_buf(),
         main_file: main.to_string(),
         engine: match engine {
@@ -58,7 +50,19 @@ pub fn app_build(
         trust_settings,
         output: folders.output.clone(),
         cache: folders.cache.clone(),
-    };
+    }
+}
+
+pub fn app_build(
+    project: &Path,
+    main: &str,
+    engine: ProjectEngine,
+    trust_settings: bool,
+    folders: &BuildFolders,
+    limits: &Limits,
+    cancel: &AtomicBool,
+) -> Finished {
+    let build = build(project, main, engine, trust_settings, folders);
     build::run(&build, tex_installation(), limits, cancel)
         .unwrap_or_else(|e| panic!("{main}: the build didn't run: {e}"))
 }
