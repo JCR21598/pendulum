@@ -81,7 +81,7 @@ The TeX packages are listed in the job, with the reason for each. A new fixture 
 
 GitHub Free for private repositories includes **2,000 Linux-equivalent minutes/month** and **500 MB** of artifact storage. Standard runner minute multipliers are **1×** (Linux), **2×** (Windows), and **10×** (macOS), with each job rounded up to whole minutes.
 
-### Measured run durations (PR #21, 2026-12-21)
+### Measured run durations (CI: PR #21, 2026-12-21. Platform smoke: PR #24, 2026-12-22)
 
 Cold means the branch's first run, without a cache for what changed. Warm means the Rust cache already holds the QA build. With no Rust cache at all, as after a new cache key or a `Cargo.lock` change, `rust` took 13m 55s ([run 50886417366](https://github.com/JCR21598/pendulum/actions/runs/50886417366), first attempt).
 
@@ -93,10 +93,10 @@ Cold means the branch's first run, without a cache for what changed. Warm means 
 | `CI` / `tex-correctness` (1m 42s is installing TeX) | `ubuntu-latest` (1×) | 3m 25s | 2m 44s | 4 / 3 | — |
 | `CI` / `check` | `ubuntu-latest` (1×) | 3s | 3s | 1 / 1 | — |
 | **CI total per run** | | | | **16 / 10** | **8.26 MB** |
-| `Platform Build Smoke` / `linux` | `ubuntu-latest` (1×) | 2m 27s | — | 3 | `pendulum-smoke-linux-deb` (8.26 MB) |
-| `Platform Build Smoke` / `windows` (desktop QA: 6m 10s) | `windows-latest` (2×) | 11m 18s | — | 24 | `pendulum-smoke-windows-nsis` (4.97 MB) |
-| `Platform Build Smoke` / `macos` (desktop QA: 52s) | `macos-latest` (10×) | 2m 14s | — | 30 | `pendulum-smoke-macos-app` (8.16 MB) |
-| **Platform Smoke total per run** | | | | **57** | **21.39 MB** |
+| `Platform Build Smoke` / `linux` | `ubuntu-latest` (1×) | 10m 24s | — | 11 | `pendulum-smoke-linux-deb` (8.26 MB) |
+| `Platform Build Smoke` / `windows` (TeX and sandbox checks: 4m 50s, desktop QA: 5m 43s) | `windows-latest` (2×) | 28m 03s | — | 58 | `pendulum-smoke-windows-nsis` (4.97 MB) |
+| `Platform Build Smoke` / `macos` (TeX and sandbox checks: 2m 47s, desktop QA: 1m 17s) | `macos-latest` (10×) | 7m 06s | — | 80 | `pendulum-smoke-macos-app` (8.16 MB) |
+| **Platform Smoke total per run** | | | | **149** | **21.39 MB** |
 
 ### Monthly projection
 
@@ -105,12 +105,20 @@ The projection depends mostly on how often CI runs. The first estimate assumed 6
 | | 60 CI runs/month | 125 CI runs/month |
 |---|---:|---:|
 | Regular CI (warm, with about 1 in 12 cold) | 630 | 1,315 |
-| Platform Build Smoke (4.3 weekly runs + 2 manual × 57) | ~360 | ~360 |
-| **Total billed minutes** | **~990 (50%)** | **~1,675 (84%)** |
+| Platform Build Smoke (4.3 weekly runs + 2 manual × 149) | ~940 | ~940 |
+| **Total billed minutes** | **~1,570 (79%)** | **~2,255 (113%)** |
 
-Both fit the 2,000-minute allowance, but the busier pace leaves little room. If usage gets close, run the two TeX suites in one job (saves 1–2 minutes per run) or drop the CI run on pushes to `main` when the PR was already up to date. Standard runners are free for public repositories, so the limit goes away once the repository is public.
+The smoke figures are cold runs, so a warm Rust cache should lower them. At the busier pace they still may not fit the 2,000-minute allowance. If usage gets close, start manual runs for one platform with `scope=sandbox`, run the weekly macOS job every other week (saves about 170 minutes a month), run the two TeX suites in one job (saves 1–2 minutes per run) or drop the CI run on pushes to `main` when the PR was already up to date. Standard runners are free for public repositories, so the limit goes away once the repository is public.
 
 - **Artifact storage**: with 7-day retention, ~29 CI runs/week at the busier pace (~240 MB) plus 1–2 platform smoke runs/week (~21–43 MB) uses up to **~285 MB**, within the **500 MB** Free storage limit.
+
+## Verification record (2026-12-22): build sandbox
+
+Each run built real documents inside the sandbox with upstream TeX Live, and tried every security test project both untrusted and trusted.
+
+- **macOS:** [run 50980278689](https://github.com/JCR21598/pendulum/actions/runs/50980278689) on `1f456ba`: tests, pdfLaTeX, XeLaTeX, LuaLaTeX and Biber builds, app bundle, launch and desktop QA passed.
+- **Windows:** [run 50979242543](https://github.com/JCR21598/pendulum/actions/runs/50979242543) on `21fc1d2`: the same with an installer, but without Biber, which Windows refuses to start in the sandbox. The runner is an administrator, so granting access to TeX without those rights is not covered.
+- **Linux:** [run 50976459623](https://github.com/JCR21598/pendulum/actions/runs/50976459623) on `af0f0a1`: sandbox and security tests with all three engines and Biber passed. The package and app launch passed in [run 50972314012](https://github.com/JCR21598/pendulum/actions/runs/50972314012) on `db22510`.
 
 ## Verification record (2026-12-21): desktop QA and real TeX
 
