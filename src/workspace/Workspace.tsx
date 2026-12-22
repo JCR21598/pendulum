@@ -785,6 +785,26 @@ export function Workspace() {
     );
   };
 
+  const setBuildTrust = (trusted: boolean) => {
+    const at = project.current;
+    const from = dialogs.current;
+    // The dialog this was chosen in is still the one open.
+    const here = () => project.current === at && dialogs.current === from;
+    setBusy(true);
+    setDialogError(null);
+    platform.setBuildTrust(trusted).then(
+      (info) => {
+        if (project.current === at) applyInfo(info);
+        if (here()) setBusy(false);
+      },
+      (error: unknown) => {
+        if (!here()) return;
+        setBusy(false);
+        setDialogError(`Build trust could not be changed: ${message(error)}`);
+      },
+    );
+  };
+
   /** Check Again: both the settings file and the installation may have been fixed since. */
   const checkAgain = () => {
     setDialogError(null);
@@ -1112,6 +1132,7 @@ export function Workspace() {
           busy={busy}
           error={dialogError}
           onSave={saveCompileSettings}
+          onTrust={setBuildTrust}
           onRecheck={checkAgain}
           onCancel={closeDialog}
         />

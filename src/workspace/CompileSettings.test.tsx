@@ -3,7 +3,7 @@ import userEvent from "@testing-library/user-event";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { SettingsUpdate, ToolchainIssue, ToolchainStatus, WorkspaceInfo } from "../platform/bindings";
 import { PlatformProvider } from "../platform/context";
-import type { Platform } from "../platform/platform";
+import { type Platform, PlatformError } from "../platform/platform";
 import { fakePlatform, sampleToolchain, sampleWorkspace } from "../test/fakePlatform";
 import { fakeProject } from "../test/fakeProject";
 import { contextMenu, editor, editorView, item, openWorkspace, typeInEditor } from "../test/workspace";
@@ -103,7 +103,53 @@ describe("Compile settings", () => {
     expect(cells[5]![1]).toBe("not found");
     expect(within(dialog).getByText("/usr/local/texlive/2026/bin")).toBeTruthy();
     expect(within(dialog).getByText("Everything this project needs is installed.")).toBeTruthy();
-    expect(within(dialog).getByRole("heading", { level: 3 }).textContent).toBe("TeX installation · TeX Live 2026");
+    expect(within(dialog).getByRole("heading", { name: /^TeX installation/ }).textContent).toBe(
+      "TeX installation · TeX Live 2026",
+    );
+  });
+
+  it("trusts the project's build settings at once, keeping unsaved changes in the dialog", async () => {
+    let info = sampleWorkspace();
+    const setBuildTrust = vi.fn(async (buildTrusted: boolean) => (info = { ...info, buildTrusted }));
+    const { platform, updateSettings } = savingPlatform(info, { setBuildTrust });
+    renderWorkspace(platform);
+    const dialog = await openSettings();
+    const trust = within(dialog).getByRole("checkbox", { name: "Trust this project's own build settings" });
+    expect((trust as HTMLInputElement).checked).toBe(false);
+    expect(trust.getAttribute("aria-describedby")).toBeTruthy();
+
+    await choose(dialog, "Engine", "XeLaTeX");
+    await userEvent.click(trust);
+    expect(setBuildTrust).toHaveBeenCalledWith(true);
+    await waitFor(() => expect((trust as HTMLInputElement).checked).toBe(true));
+    expect(field(dialog, "Engine").textContent).toBe("XeLaTeX");
+    expect(updateSettings).not.toHaveBeenCalled();
+
+    await userEvent.click(trust);
+    expect(setBuildTrust).toHaveBeenLastCalledWith(false);
+    await waitFor(() => expect((trust as HTMLInputElement).checked).toBe(false));
+  });
+
+  it("stays untrusted and says why when the choice can't be saved", async () => {
+    const setBuildTrust = vi.fn(async () => {
+      throw new PlatformError("io", "the build trust choice could not be saved");
+    });
+    renderWorkspace(fakePlatform({ setBuildTrust }));
+    const dialog = await openSettings();
+    const trust = within(dialog).getByRole<HTMLInputElement>("checkbox");
+    await userEvent.click(trust);
+    expect((await within(dialog).findByRole("alert")).textContent).toContain("could not be saved");
+    expect(trust.checked).toBe(false);
+    expect(trust.disabled).toBe(false);
+  });
+
+  it("shows a missing sandbox as a problem that blocks builds", async () => {
+    const message = "Builds are blocked because Pendulum can't isolate them on this computer.";
+    const issues: ToolchainIssue[] = [{ severity: "error", setting: null, program: null, message }];
+    renderWorkspace(fakePlatform({ detectToolchain: async () => sampleToolchain([], { isolated: false, issues }) }));
+    const dialog = await openSettings("LaTeX: 1 problem");
+    const problems = within(dialog).getByRole("list", { name: "Build problems" });
+    expect(within(problems).getByText(message).className).toBe("issue-error");
   });
 
   it("says which programs are in another folder", async () => {

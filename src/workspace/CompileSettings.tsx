@@ -136,7 +136,8 @@ function ToolDetails({ tools }: { tools: ToolStatus[] }) {
 
 /**
  * The project's shared compile settings (main file, engine, bibliography), saved in `pendulum.json`,
- * and the local TeX installation they will run on, with what needs fixing before a build.
+ * whether this user trusts the project's own build settings, and the local TeX installation they will
+ * run on, with what needs fixing before a build.
  */
 export function CompileSettingsDialog({
   info,
@@ -145,6 +146,7 @@ export function CompileSettingsDialog({
   busy,
   error,
   onSave,
+  onTrust,
   onRecheck,
   onCancel,
 }: {
@@ -155,6 +157,8 @@ export function CompileSettingsDialog({
   busy: boolean;
   error: string | null;
   onSave(update: SettingsUpdate): void;
+  /** Trust the project's own build settings, or stop. Takes effect at once. */
+  onTrust(trusted: boolean): void;
   onRecheck(): void;
   onCancel(): void;
 }) {
@@ -165,7 +169,7 @@ export function CompileSettingsDialog({
   const engine = edits.engine ?? settings.engine;
   const bibliography = edits.bibliography ?? settings.bibliography;
   const edit = (change: Partial<SettingsUpdate>) => setEdits((prev) => ({ ...prev, ...change }));
-  const ids = { main: useId(), engine: useId(), bib: useId(), hint: useId(), tools: useId() };
+  const ids = { main: useId(), engine: useId(), bib: useId(), hint: useId(), tools: useId(), trust: useId(), trustHint: useId() };
 
   // The files offered as main: the current one and, when a choice is needed, every candidate.
   const mains = [...new Set([settings.mainFile, ...settings.mainCandidates, mainFile].filter((m): m is string => !!m))];
@@ -246,7 +250,28 @@ export function CompileSettingsDialog({
           </ul>
         )}
 
-        <section className="toolchain" aria-labelledby={ids.tools}>
+        <section className="dialog-section" aria-labelledby={ids.trust}>
+          <h3 id={ids.trust} className="section-title">
+            Build trust<span className="section-detail"> · only on this computer</span>
+          </h3>
+          <label className="check-field">
+            <input
+              type="checkbox"
+              checked={info.buildTrusted}
+              disabled={busy}
+              aria-describedby={ids.trustHint}
+              onChange={(event) => onTrust(event.target.checked)}
+            />
+            Trust this project&apos;s own build settings
+          </label>
+          <p id={ids.trustHint} className="dialog-hint">
+            Runs its .latexmkrc and lets LaTeX start other programs (shell escape). Turn this on only if you trust
+            whoever wrote the project. Either way, builds run in a sandbox: they can&apos;t change your files, use the
+            network, or read outside the project, your TeX packages and fonts.
+          </p>
+        </section>
+
+        <section className="dialog-section" aria-labelledby={ids.tools}>
           <div className="toolchain-header">
             <h3 id={ids.tools} className="section-title">
               TeX installation
