@@ -357,6 +357,30 @@ fn an_ordinary_project_builds_with_every_installed_engine() {
     }
 }
 
+/// latexmk decides from its notes about the last build whether there is anything to do.
+#[test]
+fn building_again_after_an_edit_updates_the_pdf() {
+    use fake_latexmk::projects::Engine;
+    let Some(tools) = cached_tex_tools() else { return };
+    let work = tempfile::tempdir().unwrap();
+    let project = work.path().join("project");
+    fs::create_dir(&project).unwrap();
+    fs::write(project.join("main.tex"), "\\documentclass{article}\\begin{document}\\input{part}\\end{document}\n")
+        .unwrap();
+    let folders = BuildFolders::create(&work.path().join("build"), &project);
+    // Also when the user starts trusting the project in between.
+    for (text, trusted) in [("First", false), ("Again", false), ("Third", true), ("Later", true)] {
+        fs::write(project.join("part.tex"), format!("{text} version.\n")).unwrap();
+        let cancel = AtomicBool::new(false);
+        let done = app_build(&project, "main.tex", Engine::Pdflatex, trusted, &folders, &Limits::default(), &cancel);
+        let log = String::from_utf8_lossy(&done.stdout);
+        let pdf = read_pdf_text(&tools.pdftotext, &folders.output.join("main.pdf"));
+        assert!(pdf.contains(text), "the PDF has {pdf:?} instead of {text:?}\n{log}");
+        // Edits a second or more apart, as latexmk compares whole seconds.
+        std::thread::sleep(Duration::from_millis(1100));
+    }
+}
+
 /// Biber as TeX Live ships it unpacks a whole Perl into its cache and runs that.
 #[test]
 fn a_biblatex_project_builds_with_biber() {
