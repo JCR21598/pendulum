@@ -1,8 +1,16 @@
 // Choosing between versions of a file: unsaved text an interrupted session left behind, and files
 // that something else changed while they have unsaved changes here.
-import { type ReactNode, useEffect, useState } from "react";
-import { type Platform, PlatformError, type QaRecoverAction, type Recovery, type RecoveryEdit, type TextFile } from "../platform";
-import { compareTexts, type Excerpt } from "./compare";
+import { type KeyboardEvent, type ReactNode, useEffect, useId, useRef, useState } from "react";
+import {
+  type Platform,
+  PlatformError,
+  type QaRecoverAction,
+  type Recovery,
+  type RecoveryEdit,
+  type StrandedEntry,
+  type TextFile,
+} from "../platform";
+import { compareTexts, type Diff, type DiffLine, firstLines, wholeText } from "./compare";
 import { Modal } from "./dialogs";
 import type { Conflict } from "./documents";
 import { nameOf, parentOf } from "./tree/paths";
@@ -11,188 +19,511 @@ function message(error: unknown) {
   return error instanceof Error ? error.message : String(error);
 }
 
-const when = (time: number) =>
-  new Date(time).toLocaleString(undefined, { dateStyle: "medium", timeStyle: "short" });
+const UNITS = [
+  ["day", 86_400_000],
+  ["hour", 3_600_000],
+  ["minute", 60_000],
+] as const;
 
-function Version({ title, excerpt }: { title: string; excerpt: Excerpt }) {
-  return (
-    <section className="version" aria-label={title}>
-      <h4 className="version-title">{title}</h4>
-      <pre tabIndex={0}>
-        {excerpt.lines.map((line, i) => (
-          <div key={i}>
-            <span className="version-line" aria-hidden="true">
-              {excerpt.firstLine + i}
-            </span>
-            {line}
-          </div>
-        ))}
-        {excerpt.omitted > 0 && <div className="version-omitted">… {excerpt.omitted} more lines</div>}
-      </pre>
-    </section>
-  );
+/** "2 minutes ago", or the date once that says more. */
+function ago(time: number, now: number) {
+  const age = now - time;
+  if (age >= 7 * 86_400_000) return `on ${new Date(time).toLocaleDateString(undefined, { dateStyle: "medium" })}`;
+  const [unit, length] = UNITS.find(([, ms]) => age >= ms) ?? [null, 1];
+  if (unit === null) return "just now";
+  return new Intl.RelativeTimeFormat(undefined, { numeric: "auto" }).format(-Math.floor(age / length), unit);
 }
 
-/** The two versions where they differ, side by side. */
-function Versions({ mine, mineTitle, disk, diskTitle }: { mine: string; mineTitle: string; disk: string; diskTitle: string }) {
-  const [left, right] = compareTexts(mine, disk);
+const exactly = (time: number) => new Date(time).toLocaleString(undefined, { dateStyle: "medium", timeStyle: "short" });
+
+/** Which lines the chosen outcome does away with. */
+type Losing = "mine" | "disk" | null;
+
+/** Lines of a comparison shown at first, and with every "Show More". */
+const LINES = 400;
+
+/** What the lines of a comparison are called: shown beside those on disk, and read out before each. */
+type Names = { gutter: string; mine: string; disk: string };
+
+function Line({ line: { in: whose, number, text, mark }, names }: { line: DiffLine; names: Names | null }) {
   return (
-    <div className="versions">
-      <Version title={mineTitle} excerpt={left} />
-      <Version title={diskTitle} excerpt={right} />
+    <div className="diff-line" data-in={whose}>
+      <span className="diff-number" aria-hidden="true">
+        {whose === "disk" ? names?.gutter : number}
+      </span>
+      <span className="diff-text">
+        {names && whose !== "both" && <span className="visually-hidden">{names[whose]}: </span>}
+        {mark ? (
+          <>
+            {text.slice(0, mark[0])}
+            <mark>{text.slice(...mark)}</mark>
+            {text.slice(mark[1])}
+          </>
+        ) : (
+          text
+        )}
+      </span>
     </div>
   );
 }
 
-/** Loads both versions of an entry's file when shown. */
-function EntryVersions({ platform, edit }: { platform: Platform; edit: RecoveryEdit }) {
-  const [texts, setTexts] = useState<{ mine: string; disk: string } | { error: string } | null>(null);
+/** The user's text where it differs from the one on disk, or all of it when there is none to compare with. */
+function Versions({
+  name,
+  mine,
+  disk,
+  rival = false,
+  losing,
+  note,
+}: {
+  /** The file's name. */
+  name: string;
+  mine: string;
+  disk: string | null;
+  /** The version on disk is somebody else's work, not just what the user started from. */
+  rival?: boolean;
+  losing: Losing;
+  note?: ReactNode;
+}) {
+  const [diff, setDiff] = useState<{ mine: string; disk: string | null; diff: Diff } | null>(null);
+  const [most, setMost] = useState(LINES);
+  let shown = diff;
+  if (shown?.mine !== mine || shown.disk !== disk) {
+    shown = { mine, disk, diff: disk === null ? wholeText(mine) : compareTexts(mine, disk) };
+    setDiff(shown);
+    setMost(LINES);
+  }
+  const { hunks, omitted } = firstLines(shown.diff, most);
+  const names = { mine: "Your edits", ...(rival ? { gutter: "disk", disk: "On disk" } : { gutter: "was", disk: "Before" }) };
+  const label = `Your edits to ${name}${disk === null ? "" : `, compared with the file ${rival ? "on disk" : "before"}`}`;
+  const has = (whose: DiffLine["in"]) => disk !== null && shown.diff.some((hunk) => hunk.some((line) => line.in === whose));
+  return (
+    <section className="versions" data-rival={rival || undefined} aria-label="Your edits">
+      <div className="versions-bar">
+        <span>{note}</span>
+        <span className="versions-key" data-losing={losing ?? undefined}>
+          {has("mine") && <span data-in="mine">{names.mine}</span>}
+          {has("disk") && <span data-in="disk">{names.disk}</span>}
+        </span>
+      </div>
+      <div className="diff" data-whole={disk === null || undefined} data-losing={losing ?? undefined} tabIndex={0} role="group" aria-label={label}>
+        {hunks.map((hunk, i) => (
+          <div key={i} className="diff-hunk">
+            {hunk.map((line, j) => (
+              <Line key={j} line={line} names={disk === null ? null : names} />
+            ))}
+          </div>
+        ))}
+        {hunks.length === 0 && <p className="diff-note">The file on disk already has these edits.</p>}
+        {omitted > 0 && (
+          <p className="diff-note">
+            <button type="button" onClick={() => setMost(most + LINES)}>
+              Show {Math.min(omitted, LINES)} More {omitted === 1 ? "Line" : "Lines"}
+            </button>
+          </p>
+        )}
+      </div>
+    </section>
+  );
+}
+
+/** What the user can have done with one item. */
+type Outcome = QaRecoverAction | "later";
+
+/** Something to settle: a file with unsaved edits, or an entry that never got to the Trash. */
+type Item = { id: string; path: string } & ({ edit: RecoveryEdit } | { edit: null; entry: StrandedEntry });
+
+const isTorn = (item: Item) => item.edit?.disk === "changed" || item.edit?.disk === "unreadable";
+
+/** What happens to an item unless the user says otherwise. It never loses anything. */
+const usual = (item: Item): Outcome => (isTorn(item) ? "keepBoth" : "restore");
+
+/** Names the outcomes there are for an item, the usual one first. */
+function outcomes(item: Item): [Outcome, string][] {
+  if (!item.edit) return [["restore", "Put Back"], ["later", "Later"]];
+  const rest: [Outcome, string][] = [["later", "Later"], ["discard", "Discard"]];
+  if (item.edit.disk === "changed") return [["keepBoth", "Keep Both"], ["restore", "Use My Edits"], ...rest];
+  if (item.edit.disk === "unreadable") return [["keepBoth", "Keep Both"], ...rest];
+  return [["restore", "Restore"], ...rest];
+}
+
+/** The outcomes to pick from, if that takes more than the dialog's own buttons. */
+function choicesFor(item: Item, alone: boolean) {
+  if (!alone) return outcomes(item);
+  return isTorn(item) ? outcomes(item).filter(([outcome]) => outcome !== "later") : [];
+}
+
+const labelOf = (item: Item, outcome: Outcome) => outcomes(item).find(([o]) => o === outcome)![1];
+
+/** What is unusual about an item, for its row in the list. */
+function stateOf(item: Item) {
+  if (!item.edit) return "Didn't reach the Trash";
+  if (item.edit.disk === "changed") return "Changed on disk too";
+  if (item.edit.disk === "unreadable") return "Not text on disk now";
+  if (item.edit.disk === "missing") return "Gone from the project";
+  return null;
+}
+
+/** A name for the copy Keep Both makes, if it is free. */
+const copyName = (path: string) => nameOf(path).replace(/(?=\.[^.]*$)|$/, "-recovered");
+
+/** What an outcome does, in a sentence or two. */
+function explain(item: Item, outcome: Outcome): ReactNode {
+  if (!item.edit) {
+    const kind = item.entry.kind;
+    return (
+      <>
+        Pendulum closed while moving this {kind} to the Trash. It&apos;s safe, but hidden from your project
+        {outcome === "later" ? " until you put it back." : <>. <strong>Put Back</strong> returns it to where it was. You can then move it to the Trash again.</>}
+      </>
+    );
+  }
+  const { disk } = item.edit;
+  if (outcome === "later") {
+    return (
+      <>
+        Your edits are kept. To come back to them, click <strong>Recover…</strong> at the bottom of the window.
+      </>
+    );
+  }
+  if (outcome === "discard") {
+    return (
+      <>
+        <strong className="recovery-deletes">Deletes your unsaved edits for good.</strong>
+        {disk !== "missing" && " The file on disk stays as it is."}
+      </>
+    );
+  }
+  if (disk === "missing") return "The file is gone from the project. This puts it back, with your edits.";
+  if (disk === "unchanged") return "Opens the file with your edits back in it.";
+  if (outcome === "restore") return "This file changed on disk too. Your edits replace that version. You can undo this until you close the file.";
+  return (
+    <>
+      {disk === "changed" ? "This file changed on disk too." : "The file on disk isn't text any more."} Your edits go in a new file
+      next to it, like <strong>{copyName(item.path)}.</strong>
+    </>
+  );
+}
+
+/** Reads an edit's text, and the one on disk where there is one to compare with. */
+function EditText({ platform, edit, losing, now }: { platform: Platform; edit: RecoveryEdit; losing: Losing; now: number }) {
+  const [texts, setTexts] = useState<{ mine: string; disk: string | null } | { error: string } | null>(null);
+  const { id, path } = edit;
+  const compare = edit.disk === "unchanged" || edit.disk === "changed";
   useEffect(() => {
     let cancelled = false;
-    Promise.all([platform.readRecovery(edit.id), platform.readText(edit.path)]).then(
-      ([mine, disk]) => !cancelled && setTexts({ mine: mine.text, disk: disk.text }),
+    Promise.all([platform.readRecovery(id), compare ? platform.readText(path) : null]).then(
+      ([mine, disk]) => !cancelled && setTexts({ mine: mine.text, disk: disk?.text ?? null }),
       (error: unknown) => !cancelled && setTexts({ error: message(error) }),
     );
     return () => {
       cancelled = true;
     };
-  }, [platform, edit]);
-  if (texts === null) return <p role="status">Loading both versions…</p>;
-  if ("error" in texts) return <p className="dialog-error">The versions can't be shown: {texts.error}</p>;
-  return <Versions mine={texts.mine} mineTitle="Unsaved edits" disk={texts.disk} diskTitle="On disk now" />;
+  }, [platform, id, path, compare, edit.diskVersion]);
+  if (texts === null) return <p className="diff-note" role="status">Reading your edits…</p>;
+  if ("error" in texts) return <p className="dialog-error">Your edits can't be shown: {texts.error}</p>;
+  return (
+    <Versions
+      name={nameOf(path)}
+      mine={texts.mine}
+      disk={texts.disk}
+      rival={edit.disk === "changed"}
+      losing={losing}
+      note={<time title={exactly(edit.savedAt)}>Typed {ago(edit.savedAt, now)}</time>}
+    />
+  );
 }
 
-const DISK_NOTES: Record<RecoveryEdit["disk"], (edit: RecoveryEdit) => string> = {
-  unchanged: () => "The file on disk hasn't changed since.",
-  changed: ({ diskSavedAt }) =>
-    `The file on disk was changed by something else since${diskSavedAt === null ? "" : `, last on ${when(diskSavedAt)}`}. Both versions are still here.`,
-  missing: () => "The file is no longer in the project.",
-  unreadable: () => "The file on disk can't be read as text now.",
-};
-
-function EditItem({
+function ItemDetail({
   platform,
-  edit,
+  item,
+  outcome,
+  alone,
   busy,
-  onRecover,
+  error,
+  now,
+  onChoose,
 }: {
   platform: Platform;
-  edit: RecoveryEdit;
+  item: Item;
+  outcome: Outcome;
+  /** The only item: the dialog's own buttons leave it for later, or discard it. */
+  alone: boolean;
   busy: boolean;
-  onRecover(id: string, action: QaRecoverAction): void;
+  error: string | undefined;
+  now: number;
+  onChoose(outcome: Outcome): void;
 }) {
-  const [comparing, setComparing] = useState(false);
-  const [discarding, setDiscarding] = useState(false);
-  const button = (text: string, action: QaRecoverAction, className?: string) => (
-    <button
-      type="button"
-      className={className}
-      disabled={busy}
-      aria-label={`${text}: ${edit.path}`}
-      onClick={() => onRecover(edit.id, action)}
-    >
-      {text}
-    </button>
-  );
+  const name = useId();
+  const choices = choicesFor(item, alone);
+  const folder = parentOf(item.path);
+  const losing = outcome === "discard" ? "mine" : outcome === "restore" ? "disk" : null;
   return (
-    <li className="recovery-item">
-      <h3>{edit.path}</h3>
-      <p>
-        Unsaved edits from {when(edit.savedAt)}. {DISK_NOTES[edit.disk](edit)}
+    <section className="recovery-detail" aria-label={item.path}>
+      <div className="recovery-choice">
+        <h3 title={item.path}>
+          {folder !== "" && <span className="recovery-folder">{folder}/</span>}
+          <span>{nameOf(item.path)}</span>
+        </h3>
+        {choices.length > 1 && (
+          <div role="radiogroup" className="segments" aria-label={`What to do with ${item.path}`}>
+            {choices.map(([choice, label]) => (
+              <label key={choice} data-outcome={choice}>
+                <input
+                  type="radio"
+                  name={name}
+                  checked={choice === outcome}
+                  disabled={busy}
+                  onChange={() => onChoose(choice)}
+                />
+                <span>{label}</span>
+              </label>
+            ))}
+          </div>
+        )}
+      </div>
+      <p className="recovery-explain" aria-live="polite">
+        {explain(item, outcome)}
       </p>
-      {comparing && <EntryVersions platform={platform} edit={edit} />}
-      {discarding ? (
-        <div className="recovery-actions">
-          <span>Delete these edits for good?</span>
-          <button type="button" onClick={() => setDiscarding(false)}>
-            Keep Them
-          </button>
-          {button("Delete Edits", "discard", "danger")}
-        </div>
-      ) : (
-        <div className="recovery-actions">
-          {edit.disk === "unchanged" && button("Restore", "restore", "primary")}
-          {edit.disk === "missing" && button("Restore File", "restore", "primary")}
-          {(edit.disk === "changed" || edit.disk === "unreadable") && button("Keep Both", "keepBoth", "primary")}
-          {edit.disk === "changed" && button("Use Unsaved Edits", "restore")}
-          {edit.disk === "changed" && (
-            <button type="button" aria-expanded={comparing} onClick={() => setComparing((on) => !on)}>
-              {comparing ? "Hide Versions" : "Compare"}
-            </button>
-          )}
-          <button type="button" disabled={busy} aria-label={`Discard: ${edit.path}`} onClick={() => setDiscarding(true)}>
-            Discard…
-          </button>
-        </div>
+      {error && (
+        <p className="recovery-error" role="alert">
+          That didn&apos;t work: {error}. {item.edit ? "Your edits are still kept." : "It is still safe."}
+        </p>
       )}
-    </li>
+      {item.edit && <EditText key={item.id} platform={platform} edit={item.edit} losing={losing} now={now} />}
+    </section>
   );
+}
+
+const Badge = ({ warn }: { warn: boolean }) => (
+  <svg className="recovery-badge" data-warn={warn || undefined} viewBox="0 0 24 24" aria-hidden="true">
+    <path d={warn ? "M12 6v7.5M12 17.5v.01" : "M6.5 12.5l3.5 3.5 7.5-8"} />
+  </svg>
+);
+
+const files = (n: number) => (n === 1 ? "1 file" : `${n} files`);
+
+/** One entry of a plan: what to do with an item. */
+export interface RecoverStep {
+  id: string;
+  action: QaRecoverAction;
 }
 
 /**
- * What the last session couldn't finish. Every item is settled on its own; the others, and items
- * left for later, stay as they are.
+ * What the last session couldn't finish. Every item starts out with what loses nothing, so one
+ * button settles them all; until it is pressed, choices only change the plan. Items left for later
+ * stay as they are.
  */
 export function RecoveryDialog({
   platform,
   recovery: { edits, stranded },
   busy,
-  error,
   onRecover,
   onLater,
 }: {
   platform: Platform;
   recovery: Recovery;
   busy: boolean;
-  error: string | null;
-  onRecover(id: string, action: QaRecoverAction): void;
+  /** Does the steps in order. Resolves to why steps failed, by id. */
+  onRecover(steps: RecoverStep[]): Promise<ReadonlyMap<string, string>>;
   onLater(): void;
 }) {
+  const [now] = useState(() => Date.now());
+  const items: Item[] = [
+    ...edits.map((edit) => ({ id: edit.id, path: edit.path, edit })),
+    ...stranded.map((entry) => ({ id: entry.id, path: entry.path ?? entry.name, edit: null, entry })),
+  ];
+  const torn = items.filter(isTorn);
+  const plain = items.filter((item) => !isTorn(item));
+  const ordered = [...torn, ...plain];
+
+  // A choice is about the version on disk it was made for: when that changes, it is void.
+  const [chosen, setChosen] = useState<ReadonlyMap<string, Outcome>>(new Map());
+  const keyOf = (item: Item) => `${item.id} ${item.edit?.disk} ${item.edit?.diskVersion}`;
+  const outcomeOf = (item: Item) => chosen.get(keyOf(item)) ?? usual(item);
+  /** What was tried in vain for items, and why it failed, until the user chooses something else for them. */
+  const [errors, setErrors] = useState<ReadonlyMap<string, { outcome: Outcome; why: string }>>(new Map());
+  /** How the last press of the button went. Said for as long as there are errors from it. */
+  const [tried, setTried] = useState<{ all: number; done: number } | null>(null);
+  const choose = (some: Item[], outcome: Outcome) => {
+    setChosen((before) => new Map([...before, ...some.map((item) => [keyOf(item), outcome] as const)]));
+    setErrors((before) => new Map([...before].filter(([id]) => !some.some((item) => item.id === id))));
+  };
+
+  const [selectedId, setSelectedId] = useState<string | null>(null);
+  const selected = ordered.find((item) => item.id === selectedId) ?? ordered[0];
+  const list = useRef<HTMLDivElement>(null);
+  if (!selected) return null;
+
+  const alone = items.length === 1;
+  const settling = ordered.filter((item) => !["later", "discard"].includes(outcomeOf(item)));
+  const discarding = ordered.filter((item) => outcomeOf(item) === "discard");
+  /** Not even one file's edits are restored: the button is a warning. */
+  const discardsAll = discarding.length > 0 && !settling.some((item) => item.edit);
+  const nothing = settling.length + discarding.length === 0;
+
+  /** The button in the corner goes back to the usual choices, rather than discarding everything. */
+  const undoes = items.some((item) => outcomeOf(item) !== usual(item));
+
+  const retrying = settling.length > 0 && settling.every((item) => errors.get(item.id)?.outcome === outcomeOf(item)) && discarding.length === 0;
+
+  const verb = settling.some((item) => item.edit) ? "Restore" : "Put Back";
+  let action = `${verb} All`;
+  if (busy) action = discardsAll ? "Discarding…" : "Restoring…";
+  else if (nothing) action = "Done";
+  else if (discardsAll && settling.length > 0) action = `Discard ${discarding.length}, Put Back ${settling.length}`;
+  else if (discardsAll) action = discarding.length === 1 ? "Discard Edits" : `Discard Edits to ${discarding.length} Files`;
+  else if (retrying) action = alone ? "Try Again" : `Retry ${settling.length} ${settling.length === 1 ? "File" : "Files"}`;
+  else if (alone) action = labelOf(selected, outcomeOf(selected));
+  else if (discarding.length > 0) action = `Restore ${settling.length}, Discard ${discarding.length}`;
+  else if (settling.length < items.length) action = `${verb} ${settling.length} of ${items.length}`;
+
+  const apply = () => {
+    if (busy) return;
+    if (nothing) return onLater();
+    // The file on screen comes last, so it is the one in front afterwards. Nothing is discarded before then.
+    const last = settling.filter((item) => item !== selected);
+    if (settling.includes(selected)) last.push(selected);
+    const steps = [...last, ...discarding].map((item) => ({ id: item.id, action: outcomeOf(item) as QaRecoverAction }));
+    setErrors(new Map());
+    setTried(null);
+    void onRecover(steps).then((failed) => {
+      setErrors(new Map([...failed].map(([id, why]) => [id, { outcome: steps.find((step) => step.id === id)!.action, why }])));
+      if (failed.size > 0) setTried({ all: steps.length, done: steps.length - failed.size });
+      const first = ordered.find((item) => failed.has(item.id));
+      if (first) setSelectedId(first.id);
+    });
+  };
+
+  const onListKey = (event: KeyboardEvent) => {
+    const at = ordered.indexOf(selected);
+    const to = { ArrowDown: at + 1, ArrowUp: at - 1, Home: 0, End: ordered.length - 1 }[event.key];
+    if (to === undefined) return;
+    event.preventDefault();
+    const next = Math.min(Math.max(to, 0), ordered.length - 1);
+    setSelectedId(ordered[next]!.id);
+    list.current?.querySelectorAll<HTMLElement>("[role=option]")[next]?.focus();
+  };
+
+  const row = (item: Item) => {
+    const outcome = outcomeOf(item);
+    const note = errors.has(item.id) ? "Didn't work" : stateOf(item);
+    const folder = parentOf(item.path);
+    return (
+      <div
+        key={item.id}
+        role="option"
+        aria-selected={item === selected}
+        aria-label={[item.path, note, labelOf(item, outcome)].filter(Boolean).join(", ")}
+        tabIndex={item === selected ? 0 : -1}
+        className="recovery-row"
+        data-outcome={outcome}
+        data-failed={errors.has(item.id) || undefined}
+        title={item.path}
+        onClick={() => setSelectedId(item.id)}
+      >
+        <span className="recovery-name">{nameOf(item.path)}</span>
+        <span className="recovery-outcome">{labelOf(item, outcome)}</span>
+        <span className="recovery-where">
+          {(folder !== "" || !note) && <span className="recovery-path">{folder || "Top folder"}</span>}
+          {note && (
+            <span className="recovery-state" data-torn={isTorn(item) || undefined}>
+              {note}
+            </span>
+          )}
+        </span>
+      </div>
+    );
+  };
+  const group = (title: string, some: Item[]) =>
+    some.length > 0 && (
+      <div role="group" aria-label={title}>
+        {torn.length > 0 && plain.length > 0 && <div className="recovery-group" aria-hidden="true">{title}</div>}
+        {some.map(row)}
+      </div>
+    );
+
+  const kinds = new Set(stranded.map((entry) => entry.kind));
+  const strandedKind = kinds.size > 1 ? "item" : kinds.has("folder") ? "folder" : "file";
+  const stillKept = `${errors.size} didn't work, and ${errors.size === 1 ? "is" : "are"} still kept.`;
+  const detail = errors.size > 0
+    ? [tried && tried.done > 0 ? `${tried.done} of ${tried.all} done. ${stillKept}` : alone ? "That didn't work, but nothing is lost." : stillKept]
+    : [
+        edits.length > 0 && `${files(edits.length)} ${edits.length === 1 ? "has" : "have"} edits that weren't saved.`,
+        stranded.length > 0 && `${stranded.length} ${strandedKind}${stranded.length === 1 ? "" : "s"} didn't reach the Trash.`,
+        edits.length > 0 && "Nothing is deleted unless you choose to.",
+      ];
   return (
-    <Modal title="Recover your work" wide onCancel={onLater}>
-      <div className="dialog-body">
-        {edits.length > 0 && <p>These edits were never saved.</p>}
-        {edits.some((edit) => edit.disk === "changed") && (
-          <p>
-            <strong>Keep Both</strong> writes the unsaved edits to a new file next to the one on disk.
-          </p>
+    <Modal
+      title={edits.length > 0 ? "Your unsaved work is safe" : "Your files are safe"}
+      className={alone ? "recovery recovery-alone" : "recovery"}
+      icon={<Badge warn={errors.size > 0} />}
+      detail={detail.filter(Boolean).join(" ")}
+      onCancel={() => !busy && onLater()}
+    >
+      <div className="recovery-body">
+        {!alone && (
+          <div ref={list} role="listbox" aria-label="Files to recover" className="recovery-list" onKeyDown={onListKey}>
+            {group("Two versions", torn)}
+            {group("Ready to restore", plain)}
+          </div>
         )}
-        <ul className="recovery-items">
-          {edits.map((edit) => (
-            <EditItem key={edit.id} platform={platform} edit={edit} busy={busy} onRecover={onRecover} />
-          ))}
-          {stranded.map(({ id, name, path, kind }) => (
-            <li key={id} className="recovery-item">
-              <h3>{path ?? name}</h3>
-              <p>
-                Pendulum closed while moving this {kind === "folder" ? "folder" : "file"} to the Trash. It is safe, but it
-                is hidden until you put it back.
-              </p>
-              <div className="recovery-actions">
-                <button
-                  type="button"
-                  className="primary"
-                  disabled={busy}
-                  aria-label={`Put Back: ${path ?? name}`}
-                  onClick={() => onRecover(id, "restore")}
-                >
-                  Put Back
-                </button>
-              </div>
-            </li>
-          ))}
-        </ul>
-        {error && (
-          <p className="dialog-error" role="alert">
-            {error}
-          </p>
-        )}
+        <ItemDetail
+          platform={platform}
+          item={selected}
+          outcome={outcomeOf(selected)}
+          alone={alone}
+          busy={busy}
+          error={errors.get(selected.id)?.why}
+          now={now}
+          onChoose={(outcome) => choose([selected], outcome)}
+        />
       </div>
-      <div className="dialog-actions">
-        <button type="button" data-autofocus onClick={onLater}>
-          Decide Later
+      <footer className="recovery-footer">
+        {discarding.length > 0 && !alone && (
+          <p className="recovery-warning" role="status">
+            <span>Edits to&nbsp;</span>
+            {discarding.length === 1 ? (
+              <span className="recovery-warned" title={discarding[0]!.path}>
+                {nameOf(discarding[0]!.path)}
+              </span>
+            ) : (
+              <span>{files(discarding.length)}</span>
+            )}
+            <span>&nbsp;will be deleted.</span>
+          </p>
+        )}
+        {edits.length > 0 && !(alone && isTorn(selected)) && (
+          <button
+            type="button"
+            className="link-button"
+            data-undo={undoes || undefined}
+            disabled={busy}
+            onClick={() => {
+              if (!undoes) return choose(items.filter((item) => item.edit), "discard");
+              setChosen(new Map());
+              setErrors(new Map());
+            }}
+          >
+            {alone ? (undoes ? "Keep Edits" : "Discard Edits") : undoes ? "Reset Choices" : "Discard All Edits"}
+          </button>
+        )}
+        <span className="recovery-space" />
+        {!nothing && (
+          <button type="button" disabled={busy} onClick={onLater}>
+            Decide Later
+          </button>
+        )}
+        <button
+          type="button"
+          data-autofocus
+          className={discardsAll ? "danger" : "primary"}
+          aria-disabled={busy || undefined}
+          onClick={apply}
+        >
+          {action}
         </button>
-      </div>
+      </footer>
     </Modal>
   );
 }
@@ -288,7 +619,7 @@ export function ConflictDialog({
           Something else changed {path} on disk while it had unsaved edits here. <strong>Keep Both</strong> writes your
           version to a new file {parentOf(path) === "" ? "next to it" : `in ${parentOf(path)}`} and shows the one on disk.
         </p>
-        <Versions mine={mine} mineTitle="Your version" disk={disk.file.text} diskTitle="On disk now" />
+        <Versions name={name} mine={mine} disk={disk.file.text} rival losing={null} />
       </>
     );
     actions = (

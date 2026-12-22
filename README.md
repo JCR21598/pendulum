@@ -55,9 +55,11 @@ A project is an ordinary folder of LaTeX sources; Pendulum never moves its files
 - **Unsaved text is also kept outside the project**, in the `recovery` folder of the app's data folder, within about
   half a second of an edit (longer for very large files). It goes away once the file is saved, or when you choose
   not to save it.
-- **After a crash or force-quit**, opening the project lists what was unsaved, with its time and whether the file on
-  disk has changed since. Each file is settled on its own: restore the edits into the editor, keep both versions, or
-  discard the edits. "Decide Later" keeps everything; Recover… in the status bar brings the list back.
+- **After a crash or force-quit**, opening the project shows what was unsaved, against the file on disk. One button
+  restores it all, without losing anything: a file that changed on disk in the meantime keeps both versions. For each
+  file you can choose something else first: put your edits over the newer version, leave it for later, or discard the
+  edits. Nothing happens until you press the button. "Decide Later" keeps everything; Recover… in the status bar
+  brings it back.
 - **A file changed by another program is never overwritten.** Each save checks that the file on disk is still the
   version you started from. If it isn't, autosave stops for that file and a banner lets you compare the versions,
   keep both (yours becomes `<name>-recovered.tex`), or choose one. A file deleted or moved elsewhere isn't brought

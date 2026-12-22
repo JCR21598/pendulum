@@ -22,7 +22,8 @@ import { hasMod, isMac, modLabel } from "./keys";
 import { PdfPane, type PdfHandle, type PdfTimings } from "./PdfPane";
 import { ProjectMenu } from "./ProjectMenu";
 import { workspaceQaTarget } from "./qaTarget";
-import { ConflictDialog, Conflicts, RecoveryDialog, type Resolution } from "./recovery";
+import { endOfChange } from "./compare";
+import { ConflictDialog, Conflicts, type RecoverStep, RecoveryDialog, type Resolution } from "./recovery";
 import { FileTree, type TreeCommand, type TreeHandle } from "./tree/FileTree";
 import { isWithin, joinPath, nameOf, parentOf, rebase } from "./tree/paths";
 import { useProjectTree } from "./tree/useProjectTree";
@@ -54,6 +55,9 @@ type LoadState = { status: "loading" } | { status: "error"; message: string } | 
 
 /** How far the PDF preview got: `ready` once its first page is on screen. */
 export type PdfProgress = { status: "loading" | "ready" } | { status: "missing" | "error"; message: string };
+
+/** What recovering something did. `inPlace`: the file is where it was, with the edits in it. */
+type Recovered = { inPlace: boolean; text: string };
 
 /** A message for the status bar: what an operation did, or why it failed. */
 type Notice = { tone: "info" | "error"; text: string };
@@ -306,6 +310,8 @@ export function Workspace({ timings = AUTOSAVE_TIMINGS }: { timings?: AutosaveTi
   const [switching, setSwitching] = useState(false);
   /** The recovery dialog is on screen. */
   const [recovering, setRecovering] = useState(false);
+  /** What the recovery dialog shows while its choices are being carried out: what was chosen from. */
+  const [restoring, setRestoring] = useState<Recovery | null>(null);
   const treeRef = useRef<TreeHandle>(null);
   /** Counts finished renames, moves and trashes, so reads that straddle one can be dropped. */
   const moves = useRef(0);
@@ -625,7 +631,7 @@ export function Workspace({ timings = AUTOSAVE_TIMINGS }: { timings?: AutosaveTi
     if (countRecovery(recovery) === 0) setRecovering(false);
   }, [platform, openDocuments, patchLoaded]);
 
-  const recoverLatest = useRef<(id: string, action: QaRecoverAction) => Promise<void>>(async () => {});
+  const recoverLatest = useRef<(id: string, action: QaRecoverAction) => Promise<unknown>>(async () => {});
 
   const onPdfReady = useCallback(
     (pdf: PdfTimings) => {
@@ -654,7 +660,7 @@ export function Workspace({ timings = AUTOSAVE_TIMINGS }: { timings?: AutosaveTi
           const documents = openDocuments();
           return !!documents && saveDocument(documents, path, projectWriter());
         },
-        recover: (id, action) => recoverLatest.current(id, action),
+        recover: async (id, action) => void (await recoverLatest.current(id, action)),
         reload: () => {
           project.current++;
           live.current = { load: { status: "loading" }, pdf: { status: "loading" }, activePath: null };
@@ -1040,7 +1046,12 @@ export function Workspace({ timings = AUTOSAVE_TIMINGS }: { timings?: AutosaveTi
     if (saved && documents?.has(path) && !documents.isDirty(path)) dropTab(path);
   };
 
-  const recover = async (id: string, action: QaRecoverAction) => {
+  /** Settle one thing an interrupted session left behind. Resolves to what was done, for the status bar. */
+  const recover = async (id: string, action: QaRecoverAction): Promise<Recovered | null> => {
+    const tell = (done: Recovered) => {
+      setNotice({ tone: "info", text: done.text });
+      return done;
+    };
     const { edits, stranded } = loaded?.recovery ?? NOTHING_TO_RECOVER;
     const edit = edits.find((e) => e.id === id);
     if (!documents || (!edit && !stranded.some((e) => e.id === id))) {
@@ -1052,41 +1063,59 @@ export function Workspace({ timings = AUTOSAVE_TIMINGS }: { timings?: AutosaveTi
         void refreshInfo(); // it may have been the main file
         tree.reveal(path);
         void tree.refresh();
-        setNotice({ tone: "info", text: `Put back ${path}.` });
-      } else if (action === "discard") {
-        await platform.discardRecovery(id);
-      } else {
-        const { path, text } = await platform.readRecovery(id);
-        if (action === "keepBoth" || edit.disk === "missing") {
-          const copy = await platform.writeCopy(path, text);
-          tree.reveal(copy.path);
-          void tree.refresh();
-          setNotice({ tone: "info", text: `The unsaved edits to ${path} are in ${copy.path}.` });
-          void openFile(copy.path);
-        } else {
-          const opened = await openFile(path);
-          if (opened === null) throw new Error(`${path} could not be opened`);
-          // The text replaces what the user was told is on disk, and nothing newer: the next save
-          // will take whatever version the buffer is based on as seen.
-          const disk = await platform.readText(opened);
-          if (disk.version !== edit.diskVersion) {
-            throw new Error(`${opened} was changed on disk just now. Look at the versions again`);
-          }
-          if (!documents.has(opened) || documents.isDirty(opened)) {
-            throw new Error(`${opened} has other unsaved changes in the editor. Save or close it first`);
-          }
-          documents.reload(opened, disk.text, disk.version);
-          const { state } = documents.state(opened).update({
-            changes: { from: 0, to: documents.state(opened).doc.length, insert: text },
-            userEvent: "recover", // a step of its own to undo
-          });
-          documents.replace(opened, state);
-          setNotice({ tone: "info", text: `Restored the unsaved edits to ${opened}. Undo goes back to the file on disk.` });
-          // The old entry goes only once this session keeps the text itself, or it is on disk.
-          if (documents.isDirty(opened) && !(await autosave.current?.keepNow(opened)) && documents.isDirty(opened)) return;
-        }
-        await platform.discardRecovery(id);
+        return tell({ inPlace: false, text: `Put back ${path}.` });
       }
+      if (action === "discard") {
+        await platform.discardRecovery(id);
+        return null;
+      }
+      const { path, text } = await platform.readRecovery(id);
+      let done: Recovered;
+      if (action === "keepBoth" || edit.disk === "missing") {
+        const copy = await platform.writeCopy(path, text);
+        tree.reveal(copy.path);
+        void tree.refresh();
+        done = tell(
+          copy.path === path
+            ? { inPlace: true, text: `Put back ${path}, with your unsaved edits.` }
+            : { inPlace: false, text: `Your unsaved edits to ${path} are in ${copy.path}.` },
+        );
+        const opened = await openFile(copy.path);
+        if (opened !== null && documents.has(opened) && !documents.isDirty(opened)) {
+          // To go on from where the edits end: what differs from the file they were for, if it is text.
+          const disk = edit.disk === "changed" ? await platform.readText(path).catch(() => null) : null;
+          const state = documents.state(opened);
+          const now = state.doc.toString();
+          const anchor = disk ? endOfChange(state.toText(disk.text).toString(), now) : now.length;
+          documents.replace(opened, state.update({ selection: { anchor } }).state);
+        }
+      } else {
+        const opened = await openFile(path);
+        if (opened === null) throw new Error(`${path} could not be opened`);
+        // The text replaces what the user was told is on disk, and nothing newer: the next save
+        // will take whatever version the buffer is based on as seen.
+        const disk = await platform.readText(opened);
+        if (disk.version !== edit.diskVersion) {
+          throw new Error(`${opened} was changed on disk just now. Look at the versions again`);
+        }
+        if (!documents.has(opened) || documents.isDirty(opened)) {
+          throw new Error(`${opened} has other unsaved changes in the editor. Save or close it first`);
+        }
+        documents.reload(opened, disk.text, disk.version);
+        const before = documents.state(opened);
+        const insert = before.toText(text);
+        const { state } = before.update({
+          changes: { from: 0, to: before.doc.length, insert },
+          selection: { anchor: endOfChange(before.doc.toString(), insert.toString()) }, // to go on from
+          userEvent: "recover", // a step of its own to undo
+        });
+        documents.replace(opened, state);
+        done = tell({ inPlace: true, text: `Restored your unsaved edits to ${opened}. Undo goes back to the file on disk, until you close it.` });
+        // The old entry goes only once this session keeps the text itself, or it is on disk.
+        if (documents.isDirty(opened) && !(await autosave.current?.keepNow(opened)) && documents.isDirty(opened)) return done;
+      }
+      await platform.discardRecovery(id);
+      return done;
     } finally {
       await refreshRecovery().catch(() => {});
     }
@@ -1095,12 +1124,35 @@ export function Workspace({ timings = AUTOSAVE_TIMINGS }: { timings?: AutosaveTi
     recoverLatest.current = recover;
   });
 
-  const recoverFromDialog = (id: string, action: QaRecoverAction) => {
-    setBusy(true);
-    setDialogError(null);
-    recover(id, action)
-      .catch((error: unknown) => setDialogError(`That didn't work: ${message(error)}.`))
-      .finally(() => setBusy(false));
+  /**
+   * Do what the user chose in the recovery dialog, one step after another; one that fails doesn't
+   * stop the rest. Every step is about the versions they were shown (this render's), even if the
+   * list has been read again since. Resolves to why steps failed, by id.
+   */
+  const recoverAll = async (steps: RecoverStep[]) => {
+    const at = project.current;
+    const failed = new Map<string, string>();
+    const done: Recovered[] = [];
+    setRestoring(loaded?.recovery ?? null);
+    for (const { id, action } of steps) {
+      if (project.current !== at) break;
+      try {
+        const result = await recover(id, action);
+        if (result) done.push(result);
+      } catch (error) {
+        failed.set(id, message(error));
+      }
+    }
+    if (project.current === at && done.length > 1) {
+      // Files that are as the user left them only need counting; where a copy went doesn't show.
+      const inPlace = done.filter((result) => result.inPlace);
+      const rest = done.filter((result) => !result.inPlace);
+      const counted = inPlace.length > 1 ? [`Restored your unsaved edits to ${inPlace.length} files.`] : inPlace.map((r) => r.text);
+      setNotice({ tone: "info", text: [...counted, ...rest.map((r) => r.text)].join(" ") });
+    }
+    if (project.current === at && failed.size === 0) setRecovering(false); // what is left, the user wants to leave for later
+    setRestoring(null);
+    return failed;
   };
 
   /** Settle a file that something else changed (`disk`) or removed (`null`) under unsaved edits. */
@@ -1161,7 +1213,15 @@ export function Workspace({ timings = AUTOSAVE_TIMINGS }: { timings?: AutosaveTi
     autosave.current?.hold(switching ? "all" : asking ? "saves" : "none");
   }, [switching, asking]);
   const recovery = loaded?.recovery ?? NOTHING_TO_RECOVER;
-  const showRecovery = recovering && dialog === null && quit.closing === null && countRecovery(recovery) > 0;
+  const showRecovery =
+    dialog === null && quit.closing === null && (restoring !== null || (recovering && countRecovery(recovery) > 0));
+
+  // Once recovery is out of the way, the user can go on writing where the edits end.
+  const recoveryShown = useRef(false);
+  useEffect(() => {
+    if (recoveryShown.current && !showRecovery && dialog === null && quit.closing === null) editorRef.current?.focusCursor();
+    recoveryShown.current = showRecovery;
+  }, [showRecovery, dialog, quit.closing]);
 
   const shownPath = loaded && activePath && loaded.documents.has(activePath) ? activePath : null;
   // The shortcuts act on what is shown now.
@@ -1384,14 +1444,10 @@ export function Workspace({ timings = AUTOSAVE_TIMINGS }: { timings?: AutosaveTi
       {showRecovery && (
         <RecoveryDialog
           platform={platform}
-          recovery={recovery}
-          busy={busy}
-          error={dialogError}
-          onRecover={recoverFromDialog}
-          onLater={() => {
-            setRecovering(false);
-            setDialogError(null);
-          }}
+          recovery={restoring ?? recovery}
+          busy={restoring !== null}
+          onRecover={recoverAll}
+          onLater={() => setRecovering(false)}
         />
       )}
       {dialog?.kind === "compile" && loaded && (

@@ -9,13 +9,16 @@
   --text: #1d2330;
   --text-muted: #5f6878;
   --accent: #2f5fd0;
+  --on-accent: #ffffff;
   --focus: #2f5fd0;
   --active-line: rgba(47, 95, 208, 0.07);
   --ok: #1f7a4d;
-  --warn: #9a5b00;
+  --warn: #8a5000;
   --pdf-bg: #c9ced8;
   --danger: #b3261e;
+  --on-danger: #ffffff;
   --selected: rgba(47, 95, 208, 0.12);
+  --on-disk: rgba(138, 80, 0, 0.12);
   --overlay: rgba(20, 24, 32, 0.35);
   --shadow: 0 8px 28px rgba(0, 0, 0, 0.18);
 }
@@ -29,13 +32,16 @@
     --text: #e2e6ee;
     --text-muted: #98a1b2;
     --accent: #7fa3ff;
+  --on-accent: #10172a;
     --focus: #7fa3ff;
     --active-line: rgba(127, 163, 255, 0.08);
     --ok: #6fd3a0;
     --warn: #f2b84b;
     --pdf-bg: #0e1015;
     --danger: #ff8a80;
+  --on-danger: #2b0b08;
     --selected: rgba(127, 163, 255, 0.16);
+  --on-disk: rgba(242, 184, 75, 0.12);
     --overlay: rgba(0, 0, 0, 0.5);
     --shadow: 0 8px 28px rgba(0, 0, 0, 0.5);
   }
@@ -401,15 +407,21 @@ button:disabled {
 }
 
 button.primary {
-  color: #fff;
+  color: var(--on-accent);
   background: var(--accent);
   border-color: var(--accent);
 }
 
 button.danger {
-  color: #fff;
+  color: var(--on-danger);
   background: var(--danger);
   border-color: var(--danger);
+}
+
+/* Outside the button, whose own colour would hide it. */
+button.primary:focus-visible,
+button.danger:focus-visible {
+  outline-offset: 2px;
 }
 
 .link-button {
@@ -722,69 +734,483 @@ button.danger {
   margin-top: 16px;
 }
 
-/* Choosing between versions of a file. */
-
-.recovery-items {
-  margin: 0;
-  padding: 0;
-  list-style: none;
-}
-
-.recovery-item {
-  padding: 10px 0;
-  border-top: 1px solid var(--border);
-}
-
-.recovery-item h3 {
-  margin: 0 0 4px;
-  font: 600 13px var(--font-mono);
-  overflow-wrap: anywhere;
-}
-
-.recovery-actions {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: 8px;
-}
+/* Choosing between versions of a file: the user's text against the one on disk. */
 
 .versions {
-  display: grid;
-  grid-template-columns: 1fr 1fr;
-  gap: 8px;
-  margin-bottom: 10px;
-}
-
-.version {
-  min-width: 0;
-}
-
-.version-title {
-  margin: 0 0 4px;
-  font-size: 12px;
-  font-weight: 600;
-}
-
-.version pre {
-  max-height: 220px;
-  margin: 0;
-  padding: 6px 8px;
-  overflow: auto;
-  font: 12px var(--font-mono);
-  background: var(--surface-2);
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
   border: 1px solid var(--border);
-  border-radius: 6px;
+  border-radius: 8px;
+  overflow: hidden;
 }
 
-.version-line {
+.versions-bar {
+  display: flex;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 6px 12px;
+  font-size: 12px;
+  color: var(--text-muted);
+  background: var(--surface-2);
+  border-bottom: 1px solid var(--border);
+}
+
+.versions-key {
+  display: flex;
+  gap: 14px;
+}
+
+.versions-key span::before {
+  content: "";
   display: inline-block;
-  min-width: 2.5em;
+  width: 8px;
+  height: 8px;
+  margin-right: 6px;
+  border-radius: 2px;
+  background: var(--accent);
+}
+
+.versions-key span[data-in="disk"]::before {
+  background: var(--text-muted);
+}
+
+.versions[data-rival] span[data-in="disk"]::before {
+  background: var(--warn);
+}
+
+.versions-key[data-losing="mine"] [data-in="mine"],
+.versions-key[data-losing="disk"] [data-in="disk"] {
+  text-decoration: line-through;
+}
+
+.versions .versions-key[data-losing="mine"] [data-in="mine"]::before,
+.versions .versions-key[data-losing="disk"] [data-in="disk"]::before {
+  background: var(--border);
+}
+
+.diff {
+  min-height: 0;
+  max-height: 300px;
+  padding: 6px 0;
+  overflow: auto;
+  font: 12.5px/1.6 var(--font-mono);
+}
+
+.diff-hunk + .diff-hunk {
+  margin-top: 6px;
+  padding-top: 6px;
+  border-top: 1px dashed var(--border);
+}
+
+.diff-line {
+  display: grid;
+  grid-template-columns: 44px 1fr;
+  padding-right: 12px;
+  color: var(--text-muted);
+  border-left: 3px solid transparent;
+}
+
+.diff-number {
+  padding-right: 12px;
+  text-align: right;
+  font-size: 11px;
+  line-height: 20px;
   color: var(--text-muted);
   user-select: none;
 }
 
-.version-omitted {
+.diff-text {
+  min-height: 20px;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.diff-line[data-in="mine"] {
+  color: var(--text);
+}
+
+.diff:not([data-whole]) .diff-line[data-in="mine"] {
+  background: var(--selected);
+  border-left-color: var(--accent);
+}
+
+.diff-line[data-in="disk"] {
+  border-left-color: var(--text-muted);
+}
+
+.versions[data-rival] .diff-line[data-in="disk"] {
+  color: var(--text);
+  background: var(--on-disk);
+  border-left-color: var(--warn);
+}
+
+.diff mark {
+  color: inherit;
+  background: var(--selected);
+  border-radius: 3px;
+  box-shadow: 0 0 0 1px var(--selected);
+}
+
+.diff-line[data-in="disk"] mark {
+  background: none;
+  box-shadow: none;
+}
+
+.versions[data-rival] .diff-line[data-in="disk"] mark {
+  background: var(--on-disk);
+  box-shadow: 0 0 0 1px var(--on-disk);
+}
+
+/* What the choice does away with. */
+.versions .diff[data-losing="mine"] .diff-line[data-in="mine"],
+.versions .diff[data-losing="disk"] .diff-line[data-in="disk"] {
   color: var(--text-muted);
+  background: none;
+  border-left-color: var(--border);
+}
+
+.versions .diff[data-losing="mine"] .diff-line[data-in="mine"] mark,
+.versions .diff[data-losing="disk"] .diff-line[data-in="disk"] mark {
+  background: none;
+  box-shadow: none;
+}
+
+/* What it keeps. */
+.versions .diff[data-losing="mine"] .diff-line[data-in="disk"] {
+  color: var(--text);
+}
+
+.diff[data-losing="mine"] [data-in="mine"] .diff-text,
+.diff[data-losing="disk"] [data-in="disk"] .diff-text {
+  text-decoration: line-through;
+}
+
+.diff-note {
+  margin: 0;
+  padding: 6px 12px;
+  font: 12px var(--font-ui);
+  color: var(--text-muted);
+}
+
+.dialog-header {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+}
+
+.dialog-header .dialog-title {
+  margin: 0;
+  font-size: 16px;
+}
+
+.dialog-header p {
+  margin: 1px 0 0;
+  font-size: 13px;
+  color: var(--text-muted);
+}
+
+/* Recovering what an interrupted session left behind. */
+
+.recovery {
+  display: flex;
+  flex-direction: column;
+  width: min(880px, calc(100vw - 32px));
+  height: min(560px, calc(100vh - 48px));
+  padding: 0;
+  border-radius: 12px;
+  overflow: hidden;
+}
+
+.recovery-alone {
+  width: min(620px, calc(100vw - 32px));
+  height: auto;
+  max-height: calc(100vh - 48px);
+}
+
+.recovery .dialog-header {
+  padding: 18px 20px 16px;
+}
+
+.recovery-badge {
+  flex: none;
+  width: 34px;
+  height: 34px;
+  padding: 6px;
+  fill: none;
+  stroke: var(--ok);
+  stroke-width: 2.25;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+  border-radius: 50%;
+  background: color-mix(in srgb, var(--ok) 15%, transparent);
+}
+
+.recovery-badge[data-warn] {
+  stroke: var(--warn);
+  background: color-mix(in srgb, var(--warn) 15%, transparent);
+}
+
+.recovery-body {
+  display: flex;
+  flex: 1;
+  min-height: 0;
+  border-top: 1px solid var(--border);
+}
+
+.recovery-list {
+  flex: none;
+  width: 256px;
+  padding: 8px;
+  overflow-y: auto;
+  background: var(--surface-2);
+  border-right: 1px solid var(--border);
+}
+
+.recovery-group {
+  padding: 6px 8px 4px;
+  font-size: 11.5px;
+  font-weight: 600;
+  color: var(--text-muted);
+}
+
+[role="group"] + [role="group"] > .recovery-group {
+  margin-top: 8px;
+}
+
+.recovery-row {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  gap: 0 8px;
+  align-items: baseline;
+  padding: 6px 8px;
+  border-radius: 6px;
+  cursor: default;
+}
+
+.recovery-row:hover {
+  background: var(--active-line);
+}
+
+.recovery-row[aria-selected="true"] {
+  background: var(--selected);
+}
+
+.recovery-name,
+.recovery-path,
+.recovery-state {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.recovery-name {
+  font-size: 13px;
+  font-weight: 500;
+}
+
+.recovery-outcome {
+  font-size: 11.5px;
+  color: var(--text-muted);
+}
+
+.recovery-where {
+  display: flex;
+  grid-column: 1 / -1;
+  min-width: 0;
+  font-size: 11.5px;
+  color: var(--text-muted);
+}
+
+.recovery-path + .recovery-state {
+  flex: none;
+}
+
+.recovery-path + .recovery-state::before {
+  content: "\00a0· ";
+  color: var(--text-muted);
+}
+
+.recovery-state[data-torn] {
+  color: var(--warn);
+}
+
+.recovery-row[aria-selected="true"] .recovery-outcome,
+.recovery-row[aria-selected="true"] .recovery-where,
+.recovery-row[aria-selected="true"] .recovery-state::before {
+  color: var(--text);
+}
+
+.recovery-row[data-outcome="discard"] .recovery-name {
+  font-weight: 400;
+  text-decoration: line-through;
+}
+
+.recovery-list .recovery-row[data-outcome="discard"] .recovery-outcome,
+.recovery-list .recovery-row[data-failed] .recovery-state {
+  color: var(--danger);
+}
+
+.recovery-detail {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  min-width: 0;
+  padding: 16px 20px 20px;
+}
+
+.recovery-choice {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 16px;
+}
+
+.recovery-choice h3 {
+  min-width: 0;
+  margin: 0;
+  padding: 5px 0;
+  font: 600 13.5px/1.35 var(--font-mono);
+  overflow-wrap: anywhere;
+}
+
+.recovery-choice h3 .recovery-folder {
+  font-weight: 400;
+  color: var(--text-muted);
+}
+
+.segments {
+  display: flex;
+  flex: none;
+  padding: 2px;
+  background: var(--bg);
+  border: 1px solid var(--border);
+  border-radius: 8px;
+}
+
+.segments label {
+  position: relative;
+}
+
+.segments input {
+  position: absolute;
+  inset: 0;
+  margin: 0;
+  opacity: 0;
+}
+
+.segments span {
+  display: block;
+  padding: 3px 11px;
+  font-size: 12px;
+  color: var(--text-muted);
+  border: 1px solid transparent;
+  border-radius: 6px;
+}
+
+.segments label:hover span {
+  color: var(--text);
+}
+
+.segments input:checked + span {
+  color: var(--text);
+  background: var(--selected);
+  border-color: var(--accent);
+}
+
+.segments [data-outcome="discard"] input:checked + span {
+  color: var(--danger);
+  background: color-mix(in srgb, var(--danger) 12%, transparent);
+  border-color: var(--danger);
+}
+
+.segments input:focus-visible + span {
+  outline: 2px solid var(--focus);
+  outline-offset: 2px;
+}
+
+.recovery-explain {
+  margin: 4px 0 14px;
+  font-size: 13px;
+  color: var(--text-muted);
+}
+
+.recovery-explain strong {
+  display: inline-block; /* a name in one piece, if it fits */
+  max-width: 100%;
+  overflow-wrap: anywhere;
+  font-weight: 600;
+  color: var(--text);
+}
+
+.recovery-explain .recovery-deletes {
+  color: var(--danger);
+}
+
+.recovery-error {
+  margin: 0 0 14px;
+  padding: 8px 12px;
+  font-size: 13px;
+  color: var(--danger);
+  overflow-wrap: anywhere;
+  background: color-mix(in srgb, var(--danger) 10%, transparent);
+  border-radius: 6px;
+}
+
+.recovery .diff {
+  max-height: none;
+}
+
+.recovery-alone .diff {
+  max-height: 320px;
+}
+
+.recovery-footer {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 12px 20px;
+  background: var(--surface-2);
+  border-top: 1px solid var(--border);
+}
+
+.recovery-footer .recovery-warning {
+  display: flex;
+  min-width: 0;
+  white-space: nowrap;
+  margin: 0 4px 0 0;
+  font-size: 13px;
+  color: var(--danger);
+}
+
+.recovery-warned {
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.recovery-space {
+  flex: 1;
+}
+
+.recovery-footer button {
+  flex: none;
+  padding: 6px 14px;
+  font-size: 13px;
+}
+
+.recovery-footer .link-button {
+  padding: 6px 0;
+  color: var(--text-muted);
+}
+
+.recovery-footer .link-button:hover:not(:disabled),
+.recovery-footer .link-button[data-undo] {
+  color: var(--text);
+  text-decoration: underline;
+}
+
+.recovery-footer button.primary {
+  font-weight: 600;
 }
 
 .dialog-actions .dialog-action-start {

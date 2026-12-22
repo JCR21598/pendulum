@@ -154,7 +154,7 @@ describe("autosave", () => {
     await screen.findByText(/Changes to chapters\/intro\.tex that couldn't be saved are kept for recovery/);
     expect(keptTexts(p)).toEqual({ "chapters/intro.tex": "% mine\nIntro\n" });
     await userEvent.click(await screen.findByRole("button", { name: "Recover…" })); // without a restart
-    await userEvent.click(button("Restore File: chapters/intro.tex", await dialog("Recover your work")));
+    await userEvent.click(button("Restore", await dialog("Your unsaved work is safe")));
     await waitFor(() => expect(p.entries.get("intro.tex")).toBe("% mine\nIntro\n"));
   });
 
@@ -263,8 +263,9 @@ describe("a file changed on disk under unsaved edits", () => {
   it("is never overwritten by itself, and the edits are kept for recovery", async () => {
     const { p, alert, box } = await conflict();
     expect(alert.textContent).toMatch(/main\.tex was changed outside Pendulum/);
-    expect((await within(box).findByRole("region", { name: "Your version" })).textContent).toContain("% mine");
-    expect(within(box).getByRole("region", { name: "On disk now" }).textContent).toContain("Theirs");
+    const versions = await within(box).findByRole("region", { name: "Your edits" });
+    expect(versions.textContent).toContain("Your edits: % mine");
+    expect(versions.textContent).toContain("On disk: Theirs");
     await userEvent.keyboard("{Escape}");
     await noDialog();
     await typeInEditor("main.tex", "% more\n");
@@ -346,79 +347,140 @@ describe("a file changed on disk under unsaved edits", () => {
 });
 
 describe("recovery after a crash", () => {
-  it("offers each file's edits, and restoring one leaves the other for later", async () => {
+  const recovery = () => dialog("Your unsaved work is safe");
+  const rows = (box: HTMLElement) => within(box).getAllByRole("option").map((row) => row.getAttribute("title"));
+  /** Choose what happens to a file: select its row, if there is a list, then the outcome. */
+  async function choose(box: HTMLElement, path: string, outcome: string) {
+    if (within(box).queryByRole("listbox")) {
+      await userEvent.click(within(box).getAllByRole("option").find((row) => row.getAttribute("title") === path)!);
+    }
+    const choices = within(box).getByRole("radiogroup", { name: `What to do with ${path}` });
+    await userEvent.click(within(choices).getByRole("radio", { name: outcome }));
+  }
+
+  it("restores everything with one press, and shows the file that was looked at", async () => {
     const p = await restart(await crashed());
-    const box = await dialog("Recover your work");
-    expect(within(box).getAllByRole("heading", { level: 3 }).map((h) => h.textContent).sort()).toEqual([
-      "chapters/intro.tex",
-      "main.tex",
-    ]);
-    expect(document.activeElement).toBe(button("Decide Later", box));
+    const box = await recovery();
+    expect(rows(box).sort()).toEqual(["chapters/intro.tex", "main.tex"]);
+    expect(document.activeElement).toBe(button("Restore All", box));
     expect(p.entries.get("main.tex")).toBe("Main\n"); // nothing happens by itself
-    await userEvent.click(button("Restore: chapters/intro.tex", box));
+    expect(p.journal.size).toBe(2);
+    await userEvent.click(within(box).getByRole("option", { name: /intro\.tex/ }));
+    expect((await within(box).findByRole("region", { name: "Your edits" })).textContent).toContain("% intro");
+    await userEvent.click(button("Restore All", box));
+    await noDialog();
+    expect(tabs()).toEqual(["main.tex, unsaved changes", "intro.tex, unsaved changes"]);
     expect(await text("chapters/intro.tex")).toBe("% intro\nIntro\n");
-    await waitFor(() => expect(screen.queryByRole("button", { name: "Restore: chapters/intro.tex" })).toBeNull());
-    expect(tabs()).toEqual(["main.tex", "intro.tex, unsaved changes"]);
-    // It is unsaved, so this session keeps it now, once; the other entry is as it was.
+    // Ready to write on, right after the recovered edit.
+    expect((await editorView("chapters/intro.tex")).hasFocus).toBe(true);
+    expect((await editorView("chapters/intro.tex")).state.selection.main.head).toBe("% intro\n".length);
+    expect(screen.getByText("Restored your unsaved edits to 2 files.")).toBeTruthy();
+    // They are unsaved, so this session keeps them now, once each.
     expect(keptTexts(p)).toEqual({ "main.tex": "% main\nMain\n", "chapters/intro.tex": "% intro\nIntro\n" });
     expect(p.journal.size).toBe(2);
+  });
 
-    await userEvent.click(button("Decide Later", box));
+  it("leaves what the user puts off for later, also after another crash", async () => {
+    const p = await restart(await crashed());
+    const box = await recovery();
+    await choose(box, "main.tex", "Later");
+    await userEvent.click(button("Restore 1 of 2", box));
     await noDialog();
+    expect(tabs()).toEqual(["main.tex", "intro.tex, unsaved changes"]);
     await userEvent.click(button("Recover…"));
-    const again = await dialog("Recover your work");
-    expect(within(again).getAllByRole("heading", { level: 3 }).map((h) => h.textContent)).toEqual(["main.tex"]);
+    const again = await recovery();
+    expect(within(again).getByRole("heading", { level: 3 }).textContent).toBe("main.tex");
+    expect(button("Restore", again)).toHaveProperty("disabled", false); // the choice doesn't stick
+    await userEvent.click(button("Decide Later", again));
+    await noDialog();
+    expect(p.journal.size).toBe(2);
 
-    // And it survives a second crash.
     const third = await restart(p);
-    await dialog("Recover your work");
+    await recovery();
     expect(third.journal.size).toBe(2);
   });
 
   it("saves restored edits like any others", async () => {
     const p = await crashed();
     cleanup();
-    const files = { ...FILES };
-    const next = await openWorkspace(fakeProject(files, {}, p), QUICK);
-    const box = await dialog("Recover your work");
-    await userEvent.click(button("Restore: main.tex", box));
+    const next = await openWorkspace(fakeProject(FILES, {}, p), QUICK);
+    const box = await recovery();
+    await choose(box, "chapters/intro.tex", "Later");
+    await userEvent.click(button("Restore 1 of 2", box));
     await waitFor(() => expect(next.entries.get("main.tex")).toBe("% main\nMain\n"));
     await waitFor(() => expect(keptTexts(next)).toEqual({ "chapters/intro.tex": "% intro\nIntro\n" }));
   });
 
-  it("discards one entry only after asking, and nothing else", async () => {
+  it("deletes edits only when told to twice, and says whose", async () => {
     const p = await restart(await crashed());
-    const box = await dialog("Recover your work");
-    await userEvent.click(button("Discard: main.tex", box));
+    const box = await recovery();
+    await choose(box, "main.tex", "Discard");
+    expect(within(box).getByText("main.tex", { selector: ".recovery-warned" })).toBeTruthy();
+    await choose(box, "main.tex", "Restore"); // nothing left to reset
+    expect(button("Discard All Edits", box)).toBeTruthy();
+    await choose(box, "main.tex", "Discard");
+    await userEvent.click(button("Reset Choices", box));
+    expect(button("Restore All", box)).toBeTruthy();
+    await choose(box, "main.tex", "Discard");
     expect(p.journal.size).toBe(2);
-    await userEvent.click(button("Keep Them", box));
-    await userEvent.click(button("Discard: main.tex", box));
-    await userEvent.click(button("Delete Edits: main.tex", box));
-    await waitFor(() => expect(keptTexts(p)).toEqual({ "chapters/intro.tex": "% intro\nIntro\n" }));
+    await userEvent.click(button("Restore 1, Discard 1", box));
+    await noDialog();
+    expect(keptTexts(p)).toEqual({ "chapters/intro.tex": "% intro\nIntro\n" });
     expect(p.entries.get("main.tex")).toBe("Main\n");
-    expect(await dialog("Recover your work")).toBeTruthy();
+    expect(await text("chapters/intro.tex")).toBe("% intro\nIntro\n");
+  });
+
+  it("can discard all edits, or those of the only file", async () => {
+    const p = await restart(await crashed());
+    let box = await recovery();
+    await userEvent.click(button("Discard All Edits", box));
+    expect(p.journal.size).toBe(2);
+    await choose(box, "main.tex", "Later");
+    await userEvent.click(button("Discard Edits", box));
+    await noDialog();
+    expect(keptTexts(p)).toEqual({ "main.tex": "% main\nMain\n" });
+
+    await userEvent.click(button("Recover…"));
+    box = await recovery();
+    await userEvent.click(button("Discard Edits", box));
+    expect(p.journal.size).toBe(1);
+    await userEvent.click(button("Keep Edits", box));
+    expect(button("Restore", box)).toBeTruthy();
+    await userEvent.click(button("Discard Edits", box)); // asks
+    await userEvent.click(within(box).getAllByRole("button", { name: "Discard Edits" }).at(-1)!);
+    await noDialog();
+    expect(p.journal.size).toBe(0);
+    expect(p.entries.get("main.tex")).toBe("Main\n");
   });
 
   it("shows both versions when the disk has a newer one, and keeps both", async () => {
     const p = await restart(await crashed(), { "main.tex": "Newer\n" });
-    const box = await dialog("Recover your work");
-    expect(within(box).getByText(/changed by something else since.*Both versions are still here/)).toBeTruthy();
-    await userEvent.click(button("Compare", box));
-    expect((await within(box).findByRole("region", { name: "Unsaved edits" })).textContent).toContain("% main");
-    expect(within(box).getByRole("region", { name: "On disk now" }).textContent).toContain("Newer");
-    await userEvent.click(button("Keep Both: main.tex", box));
-    await waitFor(() => expect(p.entries.get("main-recovered.tex")).toBe("% main\nMain\n"));
+    const box = await recovery();
+    expect(within(box).getByRole("heading", { level: 3 }).textContent).toBe("main.tex"); // it comes first
+    expect(within(box).getByText(/This file changed on disk too/)).toBeTruthy();
+    const versions = await within(box).findByRole("region", { name: "Your edits" });
+    expect(versions.textContent).toContain("Your edits: % main");
+    expect(versions.textContent).toContain("On disk: Newer");
+    await userEvent.click(button("Restore All", box));
+    await noDialog();
+    expect(p.entries.get("main-recovered.tex")).toBe("% main\nMain\n");
+    const copy = await editorView("main-recovered.tex"); // it was on screen
+    expect(copy.hasFocus).toBe(true);
+    expect(copy.state.selection.main.head).toBe("% main\nMain".length);
     expect(p.entries.get("main.tex")).toBe("Newer\n");
-    await waitFor(() => expect(keptTexts(p)).toEqual({ "chapters/intro.tex": "% intro\nIntro\n" }));
+    expect(screen.getByText(/Your unsaved edits to main\.tex are in main-recovered\.tex/)).toBeTruthy();
+    expect(keptTexts(p)).toEqual({ "chapters/intro.tex": "% intro\nIntro\n" });
   });
 
   it("can put the edits over the newer version, which undo brings back", async () => {
     const p = await restart(await crashed(), { "main.tex": "Newer\n" });
-    const box = await dialog("Recover your work");
-    await userEvent.click(button("Use Unsaved Edits: main.tex", box));
-    await waitFor(async () => expect(await text("main.tex")).toBe("% main\nMain\n"));
+    const box = await recovery();
+    await choose(box, "chapters/intro.tex", "Later");
+    await choose(box, "main.tex", "Use My Edits");
+    await userEvent.click(button("Restore 1 of 2", box));
+    await noDialog();
+    expect(await text("main.tex")).toBe("% main\nMain\n");
     expect(p.entries.get("main.tex")).toBe("Newer\n");
-    await userEvent.click(button("Decide Later", box));
     await userEvent.click(button("Save"));
     await waitFor(() => expect(p.entries.get("main.tex")).toBe("% main\nMain\n"));
   });
@@ -428,56 +490,164 @@ describe("recovery after a crash", () => {
     const p = await crashed();
     cleanup();
     const next = await openWorkspace(fakeProject(FILES, {}, p), QUICK);
-    const box = await dialog("Recover your work");
+    const box = await recovery();
+    await choose(box, path, "Restore");
     next.entries.set(path, "Newer\n"); // after it was listed as unchanged
-    await userEvent.click(button(`Restore: ${path}`, box));
+    await userEvent.click(button("Restore All", box));
     expect((await within(box).findByRole("alert")).textContent).toMatch(/was changed on disk just now/);
-    await within(box).findByRole("button", { name: `Keep Both: ${path}` }); // listed as changed now
+    // It is the only one left, and listed as changed now: what was chosen for the old version is void.
+    expect(within(box).getByRole("radio", { name: "Keep Both" })).toHaveProperty("checked", true);
+    await choose(box, path, "Use My Edits");
     next.entries.set(path, "Newest\n");
-    await userEvent.click(button(`Use Unsaved Edits: ${path}`, box));
-    await new Promise((resolve) => setTimeout(resolve, 100));
+    await userEvent.click(button("Use My Edits", box));
+    await waitFor(() => expect(within(box).getByRole("radio", { name: "Keep Both" })).toHaveProperty("checked", true));
+    expect(button("Keep Both", box)).toBeTruthy(); // not "Try Again": it does something else now
     expect(next.entries.get(path)).toBe("Newest\n");
-    expect(next.journal.size).toBe(2);
-    // Now it is what the list says, so choosing the edits is the user's call.
-    await waitFor(() => expect(button(`Use Unsaved Edits: ${path}`, box)).toHaveProperty("disabled", false));
-    await userEvent.click(button(`Use Unsaved Edits: ${path}`, box));
+    expect(Object.keys(keptTexts(next))).toContain(path);
+    // Now it is what the dialog shows, so choosing the edits is the user's call.
+    await choose(box, path, "Use My Edits");
+    await userEvent.click(button("Use My Edits", box));
     await waitFor(() => expect(next.entries.get(path)).toMatch(/^% (intro|main)\n/));
+  });
+
+  it("doesn't take a version that turns up while others are being restored as seen", async () => {
+    const p = await crashed();
+    cleanup();
+    const next = await openWorkspace(fakeProject(FILES, {}, p), QUICK);
+    const box = await recovery();
+    const [first, second] = rows(box) as [string, string];
+    await choose(box, second, "Restore"); // the one on screen comes last
+    const discard = next.platform.discardRecovery;
+    next.platform.discardRecovery = async (id) => {
+      if (next.journal.get(id)?.path === first) next.entries.set(second, "Newer\n");
+      return discard(id);
+    };
+    await userEvent.click(button("Restore All", box));
+    expect((await within(box).findByRole("alert")).textContent).toMatch(/was changed on disk just now/);
+    expect(next.entries.get(second)).toBe("Newer\n");
   });
 
   it("looks at the files again when the list is brought back", async () => {
     const p = await restart(await crashed());
-    await userEvent.click(button("Decide Later", await dialog("Recover your work")));
+    await userEvent.click(button("Decide Later", await recovery()));
     p.entries.set("chapters/intro.tex", "Newer\n");
     await userEvent.click(button("Recover…"));
-    await within(await dialog("Recover your work")).findByRole("button", { name: "Keep Both: chapters/intro.tex" });
+    await within(await recovery()).findByRole("option", { name: "chapters/intro.tex, Changed on disk too, Keep Both" });
   });
 
   it("restores a file that is gone", async () => {
     const p = await restart(await crashed(), { "chapters/intro.tex": null });
-    const box = await dialog("Recover your work");
-    await userEvent.click(button("Restore File: chapters/intro.tex", box));
-    await waitFor(() => expect(p.entries.get("chapters/intro.tex")).toBe("% intro\nIntro\n"));
-    await waitFor(() => expect(keptTexts(p)).toEqual({ "main.tex": "% main\nMain\n" }));
+    const box = await recovery();
+    await choose(box, "main.tex", "Later");
+    await userEvent.click(button("Restore 1 of 2", box));
+    await noDialog();
+    expect(p.entries.get("chapters/intro.tex")).toBe("% intro\nIntro\n");
+    expect(keptTexts(p)).toEqual({ "main.tex": "% main\nMain\n" });
   });
 
-  it("keeps the entry when recovering fails, and says why", async () => {
+  it("keeps what couldn't be recovered, says why, and restores the rest", async () => {
     const p = await crashed();
-    p.readOnly.add("");
     const next = await restart(p, { "main.tex": "Newer\n" }, { writeCopy: () => Promise.reject(new Error("the disk is full")) });
-    const box = await dialog("Recover your work");
-    await userEvent.click(button("Keep Both: main.tex", box));
+    const box = await recovery();
+    await userEvent.click(button("Restore All", box));
     expect((await within(box).findByRole("alert")).textContent).toMatch(/the disk is full/);
-    expect(next.journal.size).toBe(2);
+    expect(within(box).getByRole("heading", { level: 3 }).textContent).toBe("main.tex");
+    expect(button("Try Again", box)).toBeTruthy();
+    expect(tabs()).toEqual(["main.tex", "intro.tex, unsaved changes"]);
+    expect(keptTexts(next)["main.tex"]).toBe("% main\nMain\n");
+    expect(within(box).getByText("1 of 2 done. 1 didn't work, and is still kept.")).toBeTruthy();
+    // Something else isn't trying again.
+    await choose(box, "main.tex", "Use My Edits");
+    expect(within(box).queryByRole("alert")).toBeNull();
+    expect(within(box).getByText("1 file has edits that weren't saved. Nothing is deleted unless you choose to.")).toBeTruthy();
+    await userEvent.click(button("Use My Edits", box));
+    await noDialog();
+    expect(await text("main.tex")).toBe("% main\nMain\n");
+  });
+
+  it("only closes when everything is left for later", async () => {
+    const p = await restart(await crashed());
+    const box = await recovery();
+    await choose(box, "main.tex", "Later");
+    await choose(box, "chapters/intro.tex", "Later");
+    expect(within(box).queryByRole("button", { name: "Decide Later" })).toBeNull();
+    await userEvent.click(button("Done", box));
+    await noDialog();
+    expect(p.journal.size).toBe(2);
+    expect(button("Recover…")).toBeTruthy();
+  });
+
+  it("warns when no edits would be left, even if it puts something back", async () => {
+    const p = await crashed();
+    p.stranded.push({ id: "stage/refs.bib", name: "refs.bib", path: "refs.bib", kind: "file" });
+    await restart(p);
+    const box = await recovery();
+    await userEvent.click(button("Discard All Edits", box));
+    expect(button("Discard 2, Put Back 1", box).className).toBe("danger");
+    await userEvent.click(button("Discard 2, Put Back 1", box));
+    await noDialog();
+    expect(p.journal.size).toBe(0);
+    expect(p.stranded).toEqual([]);
+  });
+
+  it("can be used with the keyboard alone", async () => {
+    await restart(await crashed());
+    const box = await recovery();
+    const options = within(box).getAllByRole("option");
+    await userEvent.tab(); // from the last control round to the first
+    expect(document.activeElement).toBe(options[0]);
+    await userEvent.keyboard("{ArrowDown}");
+    expect(document.activeElement).toBe(options[1]);
+    expect(options[1]!.getAttribute("aria-selected")).toBe("true");
+    await userEvent.keyboard("{Escape}");
+    await noDialog();
+  });
+
+  it("keeps the focus in the dialog, whatever is chosen", async () => {
+    const p = await crashed();
+    for (const [id, entry] of p.journal) if (entry.path !== "main.tex") p.journal.delete(id);
+    await restart(p, { "main.tex": "Newer\n" });
+    const box = await recovery();
+    await choose(box, "main.tex", "Discard");
+    expect(document.activeElement).toBe(within(box).getByRole("radio", { name: "Discard" }));
+    await userEvent.tab({ shift: true });
+    expect(document.activeElement).toBe(button("Discard Edits", box));
+    await userEvent.tab();
+    expect(document.activeElement).toBe(within(box).getByRole("radio", { name: "Discard" }));
+  });
+
+  it("shows a long text a part at a time", async () => {
+    const p = await crashed();
+    const main = [...p.journal.values()].find((entry) => entry.path === "main.tex")!;
+    main.text = Array.from({ length: 1000 }, (_, i) => `line ${i}`).join("\n");
+    await restart(p);
+    const box = await recovery();
+    await choose(box, "main.tex", "Restore");
+    await userEvent.click(await within(box).findByRole("button", { name: "Show 400 More Lines" }));
+    await userEvent.click(button(/^Show \d+ More Lines$/, box));
+    expect(within(box).queryByRole("button", { name: /More/ })).toBeNull();
+    expect(within(box).getByRole("region", { name: "Your edits" }).textContent).toContain("line 999");
   });
 
   it("puts back a file that was on its way to the Trash", async () => {
     const stranded = [{ id: "stage/refs.bib", name: "refs.bib", path: "refs.bib", kind: "file" as const }];
     const p = await openWorkspace(fakeProject(FILES, {}, { stranded }));
-    const box = await dialog("Recover your work");
+    const box = await dialog("Your files are safe");
     expect(box.textContent).toMatch(/closed while moving this file to the Trash/);
-    await userEvent.click(button("Put Back: refs.bib", box));
+    await userEvent.click(button("Put Back", box));
     await noDialog();
     expect(p.entries.has("refs.bib")).toBe(true);
     expect(await item("refs.bib")).toBeTruthy();
+  });
+
+  it("puts back several files at once", async () => {
+    const stranded = ["a.bib", "b.bib"].map((name) => ({ id: `stage/${name}`, name, path: name, kind: "file" as const }));
+    const p = await openWorkspace(fakeProject(FILES, {}, { stranded }));
+    const box = await dialog("Your files are safe");
+    expect(within(box).getByText("2 files didn't reach the Trash.")).toBeTruthy();
+    expect(within(box).queryByRole("button", { name: /Discard/ })).toBeNull();
+    await userEvent.click(button("Put Back All", box));
+    await noDialog();
+    expect([p.entries.has("a.bib"), p.entries.has("b.bib")]).toEqual([true, true]);
   });
 });

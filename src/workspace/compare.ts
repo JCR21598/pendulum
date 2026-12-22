@@ -1,31 +1,134 @@
-/** Lines shown around a difference, and most lines shown of it. */
+/** Unchanged lines shown around a difference. */
 const CONTEXT = 2;
-const MAX_LINES = 40;
+/** Largest table (lines × lines) worth filling to match lines up; beyond it, one block replaces the other. */
+const MAX_CELLS = 4_000_000;
 
-export interface Excerpt {
-  /** 1-based number of the first line shown. */
-  firstLine: number;
-  lines: string[];
-  /** How many lines of the difference are left out at the end. */
-  omitted: number;
+/** A line of a comparison: in both texts, only in the user's, or only in the one on disk. */
+export interface DiffLine {
+  in: "both" | "mine" | "disk";
+  /** Its 1-based number in the text it is from (the user's, when it is in both). */
+  number: number;
+  text: string;
+  /** The part that differs from the line it stands against, when the rest is the same. */
+  mark?: [from: number, to: number];
 }
 
-/**
- * The part where two texts differ, as each has it: everything between the lines they start with in
- * common and those they end with in common, with a little context.
- */
-export function compareTexts(a: string, b: string): [Excerpt, Excerpt] {
-  const [left, right] = [a.split(/\r\n?|\n/), b.split(/\r\n?|\n/)];
-  const shorter = Math.min(left.length, right.length);
+/** Runs of lines around each difference, in order. */
+export type Diff = DiffLine[][];
+
+const split = (text: string) => text.split(/\r\n?|\n/);
+
+/** Where two versions of a line differ, or nothing when they have too little in common to say. */
+function marks(a: string, b: string): { a: [number, number]; b: [number, number] } | null {
+  const shorter = Math.min(a.length, b.length);
   let start = 0;
-  while (start < shorter && left[start] === right[start]) start++;
+  while (start < shorter && a[start] === b[start]) start++;
   let end = 0;
-  while (end < shorter - start && left[left.length - 1 - end] === right[right.length - 1 - end]) end++;
-  const from = Math.max(0, start - CONTEXT);
-  const excerpt = (lines: string[]): Excerpt => {
-    const to = Math.min(lines.length, lines.length - end + CONTEXT);
-    const shown = lines.slice(from, Math.min(to, from + MAX_LINES));
-    return { firstLine: from + 1, lines: shown, omitted: to - from - shown.length };
+  while (end < shorter - start && a[a.length - 1 - end] === b[b.length - 1 - end]) end++;
+  // Whole words read better than parts of them.
+  while (start > 0 && /\w/.test(a[start - 1]!)) start--;
+  while (end > 0 && /\w/.test(a[a.length - end]!)) end--;
+  if (start + end < Math.max(a.length, b.length) * 0.3) return null;
+  return { a: [start, a.length - end], b: [start, b.length - end] };
+}
+
+/** What has to be taken from `disk` and put in from `mine` to get from one to the other, line by line. */
+function lines(mine: string[], disk: string[]): DiffLine[] {
+  const shorter = Math.min(mine.length, disk.length);
+  let start = 0;
+  while (start < shorter && mine[start] === disk[start]) start++;
+  let end = 0;
+  while (end < shorter - start && mine[mine.length - 1 - end] === disk[disk.length - 1 - end]) end++;
+  const both = (i: number): DiffLine => ({ in: "both", number: i + 1, text: mine[i]! });
+  const [n, m] = [mine.length - end - start, disk.length - end - start];
+
+  const result = mine.slice(0, start).map((_, i) => both(i));
+  /** Lines only on disk, then those only in the user's text, since the last line in both. */
+  let block: { mine: DiffLine[]; disk: DiffLine[] } = { mine: [], disk: [] };
+  const flush = () => {
+    block.mine.forEach((line, i) => {
+      const other = block.disk[i];
+      const mark = other && marks(line.text, other.text);
+      if (mark) [line.mark, other.mark] = [mark.a, mark.b];
+    });
+    // One by one: there can be more lines than a call takes arguments.
+    for (const line of block.disk) result.push(line);
+    for (const line of block.mine) result.push(line);
+    block = { mine: [], disk: [] };
   };
-  return [excerpt(left), excerpt(right)];
+  const onlyMine = (i: number) => block.mine.push({ in: "mine", number: start + i + 1, text: mine[start + i]! });
+  const onlyDisk = (j: number) => block.disk.push({ in: "disk", number: start + j + 1, text: disk[start + j]! });
+
+  let [i, j] = [0, 0];
+  if (n * m <= MAX_CELLS) {
+    // common[i][j]: how many lines the texts from i and j on have in common, in order.
+    const width = m + 1;
+    const common = new Uint32Array((n + 1) * width);
+    for (let a = n - 1; a >= 0; a--) {
+      for (let b = m - 1; b >= 0; b--) {
+        common[a * width + b] =
+          mine[start + a] === disk[start + b]
+            ? common[(a + 1) * width + b + 1]! + 1
+            : Math.max(common[(a + 1) * width + b]!, common[a * width + b + 1]!);
+      }
+    }
+    while (i < n && j < m) {
+      if (mine[start + i] === disk[start + j]) {
+        flush();
+        result.push(both(start + i));
+        i++;
+        j++;
+      } else if (common[(i + 1) * width + j]! >= common[i * width + j + 1]!) onlyMine(i++);
+      else onlyDisk(j++);
+    }
+  }
+  while (i < n) onlyMine(i++);
+  while (j < m) onlyDisk(j++);
+  flush();
+  for (let i = mine.length - end; i < mine.length; i++) result.push(both(i));
+  return result;
+}
+
+/** The parts where the user's text and the one on disk differ, with a little around each. */
+export function compareTexts(mine: string, disk: string): Diff {
+  const all = lines(split(mine), split(disk));
+  const hunks: Diff = [];
+  let next = 0; // the first line that isn't in a hunk yet
+  all.forEach((line, at) => {
+    if (line.in === "both") return;
+    const from = Math.max(next, at - CONTEXT);
+    if (from > next || hunks.length === 0) hunks.push([]);
+    let to = Math.max(next, at + 1);
+    while (to <= at + CONTEXT && all[to]?.in === "both") to++;
+    for (let i = from; i < to; i++) hunks.at(-1)!.push(all[i]!);
+    next = to;
+  });
+  return hunks;
+}
+
+/** Where the last difference ends in `after`, compared to `before`. */
+export function endOfChange(before: string, after: string): number {
+  let end = 0;
+  const shorter = Math.min(before.length, after.length);
+  while (end < shorter && before[before.length - 1 - end] === after[after.length - 1 - end]) end++;
+  return after.length - end;
+}
+
+/** A text on its own, in the shape of a comparison. */
+export function wholeText(text: string): Diff {
+  return [split(text).map((line, i): DiffLine => ({ in: "mine", number: i + 1, text: line }))];
+}
+
+/** The first `most` lines of a comparison, and how many that leaves out. */
+export function firstLines(diff: Diff, most: number): { hunks: Diff; omitted: number } {
+  const hunks: Diff = [];
+  let left = most;
+  let omitted = 0;
+  for (const hunk of diff) {
+    const shown = hunk.slice(0, left);
+    if (shown.length > 0) hunks.push(shown);
+    left -= shown.length;
+    omitted += hunk.length - shown.length;
+  }
+  return { hunks, omitted };
 }

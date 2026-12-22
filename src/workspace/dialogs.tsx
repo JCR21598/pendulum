@@ -12,16 +12,26 @@ const FOCUSABLE =
 export function Modal({
   title,
   wide,
+  className,
+  icon,
+  detail,
   onCancel,
   children,
 }: {
   title: string;
   /** Room for a table, e.g. compile settings. */
   wide?: boolean;
+  /** Instead of the usual box: the dialog lays out its own parts. */
+  className?: string;
+  /** Shown before the title. */
+  icon?: ReactNode;
+  /** A line under the title. */
+  detail?: ReactNode;
   onCancel(): void;
   children: ReactNode;
 }) {
   const titleId = useId();
+  const detailId = useId();
   const ref = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
@@ -41,7 +51,12 @@ export function Modal({
       event.stopPropagation();
       onCancel();
     } else if (event.key === "Tab") {
-      const controls = [...(ref.current?.querySelectorAll<HTMLElement>(FOCUSABLE) ?? [])];
+      // Tab stops at a radio group once, at the one that is chosen, so the others don't count.
+      const all = [...(ref.current?.querySelectorAll<HTMLElement>(FOCUSABLE) ?? [])];
+      const chosen = (name: string) => all.some((c) => c instanceof HTMLInputElement && c.name === name && c.checked);
+      const controls = all.filter(
+        (c) => !(c instanceof HTMLInputElement && c.type === "radio" && !c.checked && chosen(c.name)),
+      );
       const [first, last] = [controls[0], controls.at(-1)];
       if (!first || !last) return;
       if (event.shiftKey && document.activeElement === first) {
@@ -61,12 +76,25 @@ export function Modal({
         role="dialog"
         aria-modal="true"
         aria-labelledby={titleId}
-        className={wide ? "dialog dialog-wide" : "dialog"}
+        aria-describedby={detail === undefined ? undefined : detailId}
+        className={`dialog ${className ?? (wide ? "dialog-wide" : "")}`.trim()}
         onKeyDown={onKeyDown}
       >
-        <h2 id={titleId} className="dialog-title">
-          {title}
-        </h2>
+        {detail === undefined ? (
+          <h2 id={titleId} className="dialog-title">
+            {title}
+          </h2>
+        ) : (
+          <header className="dialog-header">
+            {icon}
+            <div>
+              <h2 id={titleId} className="dialog-title">
+                {title}
+              </h2>
+              <p id={detailId}>{detail}</p>
+            </div>
+          </header>
+        )}
         {children}
       </div>
     </div>
