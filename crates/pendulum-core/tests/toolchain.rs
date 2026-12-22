@@ -2,13 +2,16 @@
 //! what stops a project with given settings from building. Installs are faked with small scripts
 //! laid out like TeX Live, MacTeX and MiKTeX.
 
+#[cfg(unix)]
 use pendulum_core::process::Program;
+#[cfg(unix)]
 use pendulum_core::settings::{Bibliography, Engine, ProjectSettings};
 use pendulum_core::toolchain::{DistributionKind, MIN_TEX_LIVE, classify};
 use std::path::Path;
 
 mod support;
 
+#[cfg(unix)]
 fn settings(engine: Engine, bibliography: Bibliography) -> ProjectSettings {
     ProjectSettings {
         file: "pendulum.json".into(),
