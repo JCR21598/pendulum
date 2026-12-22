@@ -633,6 +633,13 @@ export function Workspace({ timings = AUTOSAVE_TIMINGS }: { timings?: AutosaveTi
     if (countRecovery(recovery) === 0) setRecovering(false);
   }, [platform, openDocuments, patchLoaded]);
 
+  /** What there was to recover belongs to a project that is being left. A run under way ends by itself. */
+  const leaveRecovery = useCallback(() => {
+    recoveryRun.current = null;
+    setRestoring(null);
+    setRecovering(false);
+  }, []);
+
   const recoverLatest = useRef<(id: string, action: QaRecoverAction) => Promise<unknown>>(async () => {});
 
   const onPdfReady = useCallback(
@@ -665,14 +672,14 @@ export function Workspace({ timings = AUTOSAVE_TIMINGS }: { timings?: AutosaveTi
         recover: async (id, action) => void (await recoverLatest.current(id, action)),
         reload: () => {
           project.current++;
-          setRestoring(null);
+          leaveRecovery();
           live.current = { load: { status: "loading" }, pdf: { status: "loading" }, activePath: null };
           // Edits that aren't saved are dropped, so they aren't offered for recovery either.
           autosave.current?.hold("all");
           void Promise.resolve(autosave.current?.dropAll()).then(() => setGeneration((g) => g + 1));
         },
       }),
-    [platform, openDocuments, saveDocument, projectWriter, activate],
+    [platform, openDocuments, saveDocument, projectWriter, activate, leaveRecovery],
   );
   useQaBridge(platform, qaTarget);
 
@@ -991,7 +998,7 @@ export function Workspace({ timings = AUTOSAVE_TIMINGS }: { timings?: AutosaveTi
   }, []);
   const onProjectOpened = useCallback(() => {
     project.current++;
-    setRestoring(null);
+    leaveRecovery();
     setNotice(null);
     live.current = { load: { status: "loading" }, pdf: { status: "loading" }, activePath: null };
     const load = () => setGeneration((g) => g + 1);
@@ -999,7 +1006,7 @@ export function Workspace({ timings = AUTOSAVE_TIMINGS }: { timings?: AutosaveTi
     const dropping = autosave.current?.dropAll();
     if (dropping) void dropping.then(load);
     else load();
-  }, []);
+  }, [leaveRecovery]);
   const onProjectError = useCallback((text: string) => setNotice({ tone: "error", text }), []);
 
   /**
@@ -1069,6 +1076,7 @@ export function Workspace({ timings = AUTOSAVE_TIMINGS }: { timings?: AutosaveTi
     const check = () => {
       if (project.current !== at || switchingRef.current) throw new Error(SWITCHING);
     };
+    check();
     const { edits, stranded } = loaded?.recovery ?? NOTHING_TO_RECOVER;
     const edit = edits.find((e) => e.id === id);
     if (!documents || (!edit && !stranded.some((e) => e.id === id))) {
@@ -1180,8 +1188,12 @@ export function Workspace({ timings = AUTOSAVE_TIMINGS }: { timings?: AutosaveTi
     return failed;
   };
   const recoverAll = (steps: RecoverStep[]) => {
-    recoveryRun.current ??= recoverSteps(steps).finally(() => (recoveryRun.current = null)); // once, however often it is pressed
-    return recoveryRun.current;
+    if (recoveryRun.current) return recoveryRun.current; // once, however often it is pressed
+    const run = recoverSteps(steps).finally(() => {
+      if (recoveryRun.current === run) recoveryRun.current = null; // else it is another project's by now
+    });
+    recoveryRun.current = run;
+    return run;
   };
 
   /** Settle a file that something else changed (`disk`) or removed (`null`) under unsaved edits. */
@@ -1238,12 +1250,12 @@ export function Workspace({ timings = AUTOSAVE_TIMINGS }: { timings?: AutosaveTi
   const quit = useClosing(platform, closingWork);
   const recovery = loaded?.recovery ?? NOTHING_TO_RECOVER;
   // It stays while the app asks about quitting: how recovering went is only told there.
-  const showRecovery = loaded !== null && dialog === null && (restoring !== null || (recovering && countRecovery(recovery) > 0));
+  const showRecovery = loaded !== null && dialog === null && !switching && (restoring !== null || (recovering && countRecovery(recovery) > 0));
   // While the user is asked what to do with unsaved changes, or about versions of files, nothing is saved by itself.
   const asking = dialog?.kind === "close" || dialog?.kind === "discard" || dialog?.kind === "conflict" || quit.closing !== null || showRecovery;
   useEffect(() => {
     autosave.current?.hold(switching ? "all" : asking ? "saves" : "none");
-  }, [switching, asking]);
+  }, [switching, asking, openedDocuments, timings]); // those two: every new `Autosave` has to be told
 
   // Once recovery is out of the way, the user can go on writing where the edits end.
   const recoveryShown = useRef(false);

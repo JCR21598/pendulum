@@ -641,6 +641,31 @@ describe("recovery after a crash", () => {
     expect(next.entries.get("main-recovered.tex")).toBe("Older\n");
   });
 
+  it("goes on with older edits to a file once the newest are back, when only the older ones failed", async () => {
+    const p = await crashed();
+    for (const [id, entry] of p.journal) if (entry.path === "main.tex") p.journal.delete(id);
+    for (const id of ["old", "new"]) p.journal.set(id, { id, path: "main.tex", text: `${id}\n`, version: versionOf("Main\n") });
+    const next = fakeProject(FILES, { writeCopy: () => Promise.reject(new Error("the disk is full")) }, p);
+    const list = next.platform.listRecovery;
+    next.platform.listRecovery = async () => {
+      const { edits, stranded } = await list();
+      return { edits: edits.map((e) => ({ ...e, savedAt: Date.now() - (e.id === "old" ? 3 : 1) * 3_600_000 })), stranded };
+    };
+    cleanup();
+    await openWorkspace(next, NEVER_SAVED);
+    const box = await recovery();
+    await choose(box, "chapters/intro.tex", "Later");
+    await userEvent.click(within(box).getByRole("option", { name: /Older edits/ }));
+    await userEvent.click(within(box).getByRole("radio", { name: "Later" }));
+    await userEvent.click(within(box).getByRole("radio", { name: "Keep Both" })); // chosen, not just the usual one
+    await userEvent.click(button("Restore 2 of 3", box));
+    expect((await within(box).findByRole("alert")).textContent).toMatch(/the disk is full/);
+    expect(within(box).getByRole("option", { name: "main.tex, Didn't work, Restore" })).toBeTruthy();
+    expect(within(box).getByRole("option", { name: /intro\.tex, .*Later$/ })).toBeTruthy();
+    expect(next.journal.has("old")).toBe(true);
+    expect(await text("main.tex")).toBe("new\n");
+  });
+
   it("still closes with Escape after a click beside the controls", async () => {
     await restart(await crashed());
     const box = await recovery();
@@ -716,6 +741,61 @@ describe("recovery after a crash", () => {
       cleanup();
       await finish();
       expect(p.journal.size).toBe(2);
+    });
+
+    it("keeps nothing more once the workspace is gone", async () => {
+      const p = await crashed();
+      cleanup();
+      const next = fakeProject(FILES, {}, p);
+      let finish = () => {};
+      const writeRecovery = vi.fn(() => new Promise<void>((resolve) => (finish = resolve)));
+      next.platform.writeRecovery = writeRecovery;
+      await openWorkspace(next, { saveMs: 2 ** 30, keepMs: 2 ** 30 });
+      await userEvent.click(button("Restore All", await recovery()));
+      await waitFor(() => expect(writeRecovery).toHaveBeenCalledOnce());
+      cleanup();
+      await act(async () => finish());
+      expect(writeRecovery).toHaveBeenCalledOnce();
+      expect(next.journal.size).toBe(2);
+    });
+
+    it("starts over when the project is loaded again", async () => {
+      const { p, box, copies, finish } = await midway({ qa: true });
+      await userEvent.click(button("Restore 1, Discard 1", box));
+      await waitFor(() => expect(copies).toHaveLength(1));
+      await waitFor(() => expect(window.__PENDULUM_QA_DRAIN__).toBeTruthy());
+      act(() => {
+        window.__PENDULUM_QA_QUEUE__ = [[1, { command: "reload" }]];
+        window.__PENDULUM_QA_DRAIN__!();
+      });
+      await waitFor(() => expect(box.isConnected).toBe(false));
+      const again = await recovery();
+      // The choices of the run that was left are gone, and the button starts a new one.
+      await userEvent.click(button("Restore All", again));
+      await waitFor(() => expect(copies).toEqual(["main.tex", "main.tex"]));
+      await finish(); // only the new one: the old one never ends
+      await noDialog();
+      expect(p.journal.size).toBe(1); // the restored intro.tex, kept again by this session
+      expect(keptTexts(p)).toEqual({ "chapters/intro.tex": "% intro\nIntro\n" });
+    });
+
+    it("saves nothing by itself behind the dialog, also after loading again", async () => {
+      const p = await crashed();
+      const qaReply = vi.fn(async () => {});
+      cleanup();
+      const next = await openWorkspace(fakeProject(FILES, { qa: true, qaReply }, p), QUICK);
+      const box = await recovery();
+      await waitFor(() => expect(window.__PENDULUM_QA_DRAIN__).toBeTruthy());
+      act(() => {
+        window.__PENDULUM_QA_QUEUE__ = [[1, { command: "reload" }]];
+        window.__PENDULUM_QA_DRAIN__!();
+      });
+      await waitFor(() => expect(qaReply).toHaveBeenCalled()); // it is loaded
+      expect(box.isConnected).toBe(false);
+      await recovery();
+      await typeInEditor("main.tex", "% more\n");
+      await new Promise((resolve) => setTimeout(resolve, 150));
+      expect(next.entries.get("main.tex")).toBe("Main\n");
     });
 
     it("saves nothing by itself behind the dialog", async () => {

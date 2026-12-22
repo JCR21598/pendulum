@@ -418,9 +418,10 @@ button.danger {
   border-color: var(--danger);
 }
 
-/* Outside the button, whose own colour would hide it. */
+/* Outside the button, whose own colour would hide it, or whose text it would touch. */
 button.primary:focus-visible,
-button.danger:focus-visible {
+button.danger:focus-visible,
+.recovery-footer .link-button:focus-visible {
   outline-offset: 2px;
 }
 

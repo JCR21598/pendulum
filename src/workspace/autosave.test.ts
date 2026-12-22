@@ -279,4 +279,18 @@ describe("Autosave", () => {
     expect(kept()).toEqual({ "a.tex": "a", "b.tex": "b" });
     expect(writes).toEqual([]);
   });
+
+  it("starts nothing more once it is stopped, also when it was keeping text just then", async () => {
+    const { edit, work, autosave, stop } = setup();
+    let finish = () => {};
+    vi.mocked(work.keep).mockImplementation(() => new Promise<void>((resolve) => (finish = resolve)));
+    edit("a.tex", "two");
+    const kept = autosave.keepNow("a.tex");
+    stop();
+    finish();
+    expect(await kept).toBe(false);
+    await pass(10_000);
+    expect(work.keep).toHaveBeenCalledOnce();
+    expect(work.save).not.toHaveBeenCalled();
+  });
 });

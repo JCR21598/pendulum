@@ -1,4 +1,4 @@
-import { type FormEvent, type KeyboardEvent, type ReactNode, useEffect, useId, useRef, useState } from "react";
+import { type FormEvent, type KeyboardEvent, type MouseEvent, type ReactNode, useEffect, useId, useRef, useState } from "react";
 import { nameOf } from "./tree/paths";
 import type { Closing } from "./useClosing";
 
@@ -41,7 +41,9 @@ export function Modal({
       box?.querySelector<HTMLElement>("[data-autofocus]:not([disabled])") ?? box?.querySelector<HTMLElement>(FOCUSABLE);
     first?.focus();
     return () => {
-      if (before?.isConnected) before.focus();
+      // Another dialog in front of this one keeps the focus.
+      const front = document.activeElement?.closest("[role=dialog]");
+      if (before?.isConnected && (!front || front === box)) before.focus();
     };
   }, []);
 
@@ -69,9 +71,15 @@ export function Modal({
     }
   };
 
+  /** A click beside the dialog leaves its controls, but not the dialog, where Escape and Tab are handled. */
+  const onMouseDown = (event: MouseEvent<HTMLDivElement>) => {
+    if (event.target !== event.currentTarget) return;
+    event.preventDefault();
+    ref.current?.focus();
+  };
+
   return (
-    // A click beside the controls leaves the focus in the dialog, where Escape and Tab are handled.
-    <div className="overlay" onMouseDown={(event) => event.target === event.currentTarget && event.preventDefault()}>
+    <div className="overlay" onMouseDown={onMouseDown}>
       <div
         ref={ref}
         role="dialog"

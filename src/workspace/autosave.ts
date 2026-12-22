@@ -65,6 +65,7 @@ export class Autosave {
   /** Documents whose entry outlives them; see `leave`. */
   readonly #left = new Set<string>();
   #hold: Hold = "none";
+  #stopped = false;
 
   constructor(documents: Documents, work: AutosaveWork, timings: AutosaveTimings = AUTOSAVE_TIMINGS) {
     this.#documents = documents;
@@ -74,10 +75,12 @@ export class Autosave {
 
   /** Start watching the open files. Returns a function that stops, leaving entries as they are. */
   start(): () => void {
+    this.#stopped = false;
     const stop = this.#documents.watch((id) => this.#look(id));
     for (const id of this.#documents.ids()) this.#look(id);
     return () => {
       stop();
+      this.#stopped = true; // work under way ends without starting more
       for (const file of this.#files.values()) this.#clearTimers(file);
       this.#files.clear();
     };
@@ -128,6 +131,7 @@ export class Autosave {
 
   /** Catch up with a document that changed. */
   #look(id: string) {
+    if (this.#stopped) return;
     const doc = this.#documents.find(id);
     let file = this.#files.get(id);
     if (!doc?.dirty) {

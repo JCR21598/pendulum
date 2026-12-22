@@ -392,7 +392,11 @@ export function RecoveryDialog({
   // A choice is about the version on disk it was made for: when that changes, it is void.
   const [chosen, setChosen] = useState<ReadonlyMap<string, Outcome>>(new Map());
   const keyOf = (item: Item) => `${item.id} ${item.edit?.disk} ${item.edit?.diskVersion}`;
-  const outcomeOf = (item: Item) => chosen.get(keyOf(item)) ?? usual(item);
+  const outcomeOf = (item: Item) => {
+    const choice = chosen.get(keyOf(item));
+    // Once the newest edits to a file are settled, older ones can have other outcomes than before.
+    return choice && outcomes(item).some(([outcome]) => outcome === choice) ? choice : usual(item);
+  };
   /** What was tried in vain for items, and why it failed, until the user chooses something else for them. */
   const [failures, setErrors] = useState<ReadonlyMap<string, { outcome: Outcome; why: string }>>(new Map());
   /** How many the last press of the button did settle. Said for as long as there are errors from it. */
@@ -406,6 +410,9 @@ export function RecoveryDialog({
   const selected = ordered.find((item) => item.id === selectedId) ?? ordered[0];
   const errors = new Map([...failures].filter(([id]) => items.some((item) => item.id === id)));
   const list = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    list.current?.querySelector("[aria-selected=true]")?.scrollIntoView?.({ block: "nearest" });
+  }, [selected?.id]);
   if (!selected) return null;
 
   const alone = items.length === 1;
@@ -428,7 +435,7 @@ export function RecoveryDialog({
   else if (nothing) action = "Done";
   else if (discardsAll && settling.length > 0) action = `Discard ${discarding.length}, Put Back ${settling.length}`;
   else if (discardsAll) action = discardingFiles === 1 ? "Discard Edits" : `Discard Edits to ${discardingFiles} Files`;
-  else if (retrying) action = alone ? "Try Again" : `Retry ${settling.length} ${thing}${settling.length === 1 ? "" : "s"}`;
+  else if (retrying) action = alone ? "Try Again" : `Retry ${pathsOf(settling)} ${thing}${pathsOf(settling) === 1 ? "" : "s"}`;
   else if (alone) action = labelOf(selected, outcomeOf(selected));
   else if (discarding.length > 0) action = `Restore ${settling.length}, Discard ${discarding.length}`;
   else if (settling.length < items.length) action = `${verb} ${settling.length} of ${items.length}`;
@@ -444,7 +451,7 @@ export function RecoveryDialog({
     const steps = [...last, ...discarding].map((item) => ({ id: item.id, action: outcomeOf(item) as QaRecoverAction }));
     setErrors(new Map());
     void onRecover(steps).then((failed) => {
-      setErrors(new Map([...failed].map(([id, why]) => [id, { outcome: steps.find((step) => step.id === id)!.action, why }])));
+      setErrors(new Map(steps.flatMap(({ id, action }) => (failed.has(id) ? [[id, { outcome: action, why: failed.get(id)! }]] : []))));
       setDone(steps.length - failed.size);
       const stuck = ordered.find((item) => failed.has(item.id));
       if (stuck) setSelectedId(stuck.id);

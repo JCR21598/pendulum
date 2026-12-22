@@ -94,4 +94,14 @@ describe("Select", () => {
     expect(document.activeElement).toBe(screen.getByRole("button", { name: "Next" }));
     expect(onChange).not.toHaveBeenCalled();
   });
+
+  it("closes on a click beside the dialog, which keeps the focus", async () => {
+    const { field } = setup();
+    await userEvent.click(field);
+    expect(screen.getByRole("listbox")).toBeTruthy();
+    const box = screen.getByRole("dialog");
+    await userEvent.click(box.parentElement!);
+    expect(screen.queryByRole("listbox")).toBeNull();
+    expect(box.contains(document.activeElement)).toBe(true);
+  });
 });
