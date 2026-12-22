@@ -124,6 +124,7 @@ fn a_build_can_use_its_own_folders() {
         action("list", &bench.project),
         action("write", &bench.output.join("main.pdf")),
         action("rename", &bench.output.join("main.pdf")),
+        action("append", Path::new(if cfg!(windows) { "NUL" } else { "/dev/null" })),
     ];
     let output = bench.run(&actions);
     assert_each(&output, "ok", &actions);
@@ -267,12 +268,13 @@ fn a_build_sees_only_the_environment_it_is_given() {
     job.env.push(("PENDULUM_GIVEN".into(), "yes".into()));
     let done = sandbox::run(&job, &bench.access(), &Limits::default(), &AtomicBool::new(false)).unwrap();
     let output = String::from_utf8_lossy(&done.stdout);
-    eprintln!("{output}");
     let given: Vec<String> = job.env.iter().map(|(k, _)| k.to_string_lossy().to_uppercase()).collect();
     for line in output.lines().filter_map(|l| l.strip_prefix("env ")) {
         let name = line.split('=').next().unwrap().to_uppercase();
-        // Added by the system's own libraries, not passed on.
-        let system = name.starts_with("__CF_USER_TEXT_ENCODING") || (cfg!(windows) && name.is_empty());
+        // Added by the system's own libraries, not passed on. Windows points TEMP at the
+        // container's own folder.
+        let system = name.starts_with("__CF_USER_TEXT_ENCODING")
+            || (cfg!(windows) && (["", "TEMP", "TMP"].contains(&name.as_str())));
         assert!(system || given.contains(&name), "unexpected {line}");
     }
     assert!(output.contains("env PENDULUM_GIVEN=yes"));
@@ -289,10 +291,14 @@ fn wait_for_beats(dir: &Path) {
 }
 
 #[track_caller]
-fn assert_no_beats(dir: &Path) {
+fn assert_no_beats(dir: &Path, done: &Finished) {
     let sizes = || ["child", "escapee"].map(|name| fs::metadata(dir.join(name)).map(|m| m.len()).unwrap_or(0));
     let before = sizes();
-    assert!(before.iter().all(|&size| size > 0), "both processes ran: {before:?}");
+    assert!(
+        before.iter().all(|&size| size > 0),
+        "both processes ran: {before:?} {}",
+        String::from_utf8_lossy(&done.stdout)
+    );
     std::thread::sleep(Duration::from_millis(300));
     assert_eq!(sizes(), before, "a process survived");
 }
@@ -305,7 +311,7 @@ fn timeouts_and_cancelling_stop_every_process() {
     let done = bench.run_with(&actions, &limits, &AtomicBool::new(false));
     assert_eq!(done.end, End::TimedOut);
     assert!(done.elapsed < Duration::from_secs(5), "{:?}", done.elapsed);
-    assert_no_beats(&bench.output);
+    assert_no_beats(&bench.output, &done);
 
     let bench = Bench::new();
     let actions = [action("tree", &bench.output), "sleep=30000".into()];
@@ -317,8 +323,8 @@ fn timeouts_and_cancelling_stop_every_process() {
         });
         let done = bench.run_with(&actions, &Limits::default(), &cancel);
         assert_eq!(done.end, End::Cancelled);
+        assert_no_beats(&bench.output, &done);
     });
-    assert_no_beats(&bench.output);
 }
 
 #[test]
@@ -327,7 +333,7 @@ fn nothing_keeps_running_after_a_normal_exit() {
     let actions = [action("tree", &bench.output), "sleep=1000".into(), "exit=3".into()];
     let done = bench.run_with(&actions, &Limits::default(), &AtomicBool::new(false));
     assert_eq!(done.end, End::Exited(Some(3)));
-    assert_no_beats(&bench.output);
+    assert_no_beats(&bench.output, &done);
 }
 
 #[test]
@@ -341,7 +347,7 @@ fn runaway_memory_and_processes_are_stopped() {
 
     let limits = Limits { processes: 8, time: Duration::from_secs(15), ..Limits::default() };
     let done = bench.run_with(&["crowd=30".into()], &limits, &AtomicBool::new(false));
-    assert_eq!(done.end, End::TooManyProcesses);
+    assert_eq!(done.end, End::TooManyProcesses, "{}", String::from_utf8_lossy(&done.stdout));
 }
 
 #[cfg(unix)]

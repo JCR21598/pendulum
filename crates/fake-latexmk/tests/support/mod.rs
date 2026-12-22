@@ -15,7 +15,9 @@ pub fn tex_installation() -> &'static TexInstallation {
     static TEX: OnceLock<TexInstallation> = OnceLock::new();
     TEX.get_or_init(|| {
         let search = ToolchainSearch::from_environment();
-        TexInstallation::locate(&detect(&search), &search).expect("the TeX installation can be located")
+        let toolchain = detect(&search);
+        TexInstallation::locate(&toolchain, &search)
+            .unwrap_or_else(|e| panic!("the TeX installation can't be located: {e}\n{toolchain:#?}"))
     })
 }
 

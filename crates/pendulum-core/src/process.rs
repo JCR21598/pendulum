@@ -88,8 +88,10 @@ pub const ALLOWLIST: &[(Program, &[&[&str]])] = &[
     (Program::Synctex, &[&["version"]]),
 ];
 
-/// Environment variables passed through to child processes. Everything else is cleared.
-const PASSTHROUGH_ENV: &[&str] = &["HOME", "USERPROFILE", "SystemRoot", "TEMP", "TMP", "TMPDIR", "LANG", "LC_ALL"];
+/// Environment variables passed through to child processes. Everything else is cleared. TeX Live's
+/// script launcher on Windows, which starts latexmk, fails without `windir`.
+const PASSTHROUGH_ENV: &[&str] =
+    &["HOME", "USERPROFILE", "SystemRoot", "windir", "TEMP", "TMP", "TMPDIR", "LANG", "LC_ALL"];
 
 /// Largest stdout the core keeps from a child process.
 const MAX_OUTPUT_BYTES: u64 = 64 * 1024;
