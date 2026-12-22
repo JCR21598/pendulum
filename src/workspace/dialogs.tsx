@@ -53,13 +53,13 @@ export function Modal({
     } else if (event.key === "Tab") {
       // Tab stops at a radio group once, at the one that is chosen, so the others don't count.
       const all = [...(ref.current?.querySelectorAll<HTMLElement>(FOCUSABLE) ?? [])];
-      const chosen = (name: string) => all.some((c) => c instanceof HTMLInputElement && c.name === name && c.checked);
+      const chosen = (name: string) => all.some((c) => c instanceof HTMLInputElement && c.type === "radio" && c.name === name && c.checked);
       const controls = all.filter(
         (c) => !(c instanceof HTMLInputElement && c.type === "radio" && !c.checked && chosen(c.name)),
       );
       const [first, last] = [controls[0], controls.at(-1)];
       if (!first || !last) return;
-      if (event.shiftKey && document.activeElement === first) {
+      if (event.shiftKey && (document.activeElement === first || document.activeElement === ref.current)) {
         event.preventDefault();
         last.focus();
       } else if (!event.shiftKey && document.activeElement === last) {
@@ -70,10 +70,12 @@ export function Modal({
   };
 
   return (
-    <div className="overlay">
+    // A click beside the controls leaves the focus in the dialog, where Escape and Tab are handled.
+    <div className="overlay" onMouseDown={(event) => event.target === event.currentTarget && event.preventDefault()}>
       <div
         ref={ref}
         role="dialog"
+        tabIndex={-1}
         aria-modal="true"
         aria-labelledby={titleId}
         aria-describedby={detail === undefined ? undefined : detailId}

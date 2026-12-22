@@ -248,7 +248,6 @@ describe("QA mode", () => {
         const shown = await command("state", { text: true });
         assert.equal(shown.openFiles.find((file) => file.path === "chapters/one.tex").text, `${mine("one")}\nend\n`);
         assert.deepEqual(shown.recovery.edits.map((edit) => edit.path).sort(), ["chapters/two.tex", "main.tex"]);
-        await until("the restored edit is autosaved", () => read("chapters/one.tex") === `${mine("one")}\nend\n`);
 
         await command("recover", { id: edits["main.tex"].id, action: "keepBoth" });
         assert.equal(read("main.tex"), "changed by something else\n");
@@ -260,6 +259,8 @@ describe("QA mode", () => {
         const after = await command("recover", { id: state.recovery.stranded[0].id, action: "restore" });
         assert.equal(read("refs.bib"), "@book{a}\n");
         assert.deepEqual(after.recovery, { edits: [], stranded: [] });
+        // Autosave waits while the recovery dialog is open, which it was until now.
+        await until("the restored edit is autosaved", () => read("chapters/one.tex") === `${mine("one")}\nend\n`);
         await until("nothing is kept any more", () => kept().length === 0);
       } finally {
         chmodSync(chapters, 0o755);

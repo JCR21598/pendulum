@@ -23,7 +23,7 @@ import { PdfPane, type PdfHandle, type PdfTimings } from "./PdfPane";
 import { ProjectMenu } from "./ProjectMenu";
 import { workspaceQaTarget } from "./qaTarget";
 import { endOfChange } from "./compare";
-import { ConflictDialog, Conflicts, type RecoverStep, RecoveryDialog, type Resolution } from "./recovery";
+import { ConflictDialog, Conflicts, countOf, type RecoverStep, RecoveryDialog, type Resolution } from "./recovery";
 import { FileTree, type TreeCommand, type TreeHandle } from "./tree/FileTree";
 import { isWithin, joinPath, nameOf, parentOf, rebase } from "./tree/paths";
 import { useProjectTree } from "./tree/useProjectTree";
@@ -312,6 +312,8 @@ export function Workspace({ timings = AUTOSAVE_TIMINGS }: { timings?: AutosaveTi
   const [recovering, setRecovering] = useState(false);
   /** What the recovery dialog shows while its choices are being carried out: what was chosen from. */
   const [restoring, setRestoring] = useState<Recovery | null>(null);
+  /** The recovery dialog's choices being carried out: quitting and switching wait for it. */
+  const recoveryRun = useRef<Promise<ReadonlyMap<string, string>> | null>(null);
   const treeRef = useRef<TreeHandle>(null);
   /** Counts finished renames, moves and trashes, so reads that straddle one can be dropped. */
   const moves = useRef(0);
@@ -663,6 +665,7 @@ export function Workspace({ timings = AUTOSAVE_TIMINGS }: { timings?: AutosaveTi
         recover: async (id, action) => void (await recoverLatest.current(id, action)),
         reload: () => {
           project.current++;
+          setRestoring(null);
           live.current = { load: { status: "loading" }, pdf: { status: "loading" }, activePath: null };
           // Edits that aren't saved are dropped, so they aren't offered for recovery either.
           autosave.current?.hold("all");
@@ -672,6 +675,14 @@ export function Workspace({ timings = AUTOSAVE_TIMINGS }: { timings?: AutosaveTi
     [platform, openDocuments, saveDocument, projectWriter, activate],
   );
   useQaBridge(platform, qaTarget);
+
+  // Whatever is still under way when the workspace goes away stops at its next step.
+  useEffect(
+    () => () => {
+      project.current++;
+    },
+    [],
+  );
 
   const documents = loaded?.documents ?? null;
   const { paths: openPaths, dirty, conflicts } = useOpenFiles(documents);
@@ -953,9 +964,9 @@ export function Workspace({ timings = AUTOSAVE_TIMINGS }: { timings?: AutosaveTi
     }
   };
 
-  /** Saves and recovery entries being written. `null` when there are none. */
+  /** Saves, recovery entries being written and recovering itself. `null` when there are none. */
   const settling = (): Promise<void> | null => {
-    const work = [documents?.settling(), autosave.current?.settling()].filter((promise) => promise != null);
+    const work = [documents?.settling(), autosave.current?.settling(), recoveryRun.current].filter((promise) => promise != null);
     return work.length === 0 ? null : Promise.all(work).then(() => {});
   };
 
@@ -980,6 +991,7 @@ export function Workspace({ timings = AUTOSAVE_TIMINGS }: { timings?: AutosaveTi
   }, []);
   const onProjectOpened = useCallback(() => {
     project.current++;
+    setRestoring(null);
     setNotice(null);
     live.current = { load: { status: "loading" }, pdf: { status: "loading" }, activePath: null };
     const load = () => setGeneration((g) => g + 1);
@@ -1052,6 +1064,11 @@ export function Workspace({ timings = AUTOSAVE_TIMINGS }: { timings?: AutosaveTi
       setNotice({ tone: "info", text: done.text });
       return done;
     };
+    const at = project.current;
+    /** After every wait: nothing of this project may be written into another one. */
+    const check = () => {
+      if (project.current !== at || switchingRef.current) throw new Error(SWITCHING);
+    };
     const { edits, stranded } = loaded?.recovery ?? NOTHING_TO_RECOVER;
     const edit = edits.find((e) => e.id === id);
     if (!documents || (!edit && !stranded.some((e) => e.id === id))) {
@@ -1060,6 +1077,7 @@ export function Workspace({ timings = AUTOSAVE_TIMINGS }: { timings?: AutosaveTi
     try {
       if (!edit) {
         const path = await platform.putBack(id);
+        check();
         void refreshInfo(); // it may have been the main file
         tree.reveal(path);
         void tree.refresh();
@@ -1070,9 +1088,11 @@ export function Workspace({ timings = AUTOSAVE_TIMINGS }: { timings?: AutosaveTi
         return null;
       }
       const { path, text } = await platform.readRecovery(id);
+      check();
       let done: Recovered;
       if (action === "keepBoth" || edit.disk === "missing") {
         const copy = await platform.writeCopy(path, text);
+        check();
         tree.reveal(copy.path);
         void tree.refresh();
         done = tell(
@@ -1081,9 +1101,11 @@ export function Workspace({ timings = AUTOSAVE_TIMINGS }: { timings?: AutosaveTi
             : { inPlace: false, text: `Your unsaved edits to ${path} are in ${copy.path}.` },
         );
         const opened = await openFile(copy.path);
+        // To go on from where the edits end: what differs from the file they were for, if it is text.
+        const disk = edit.disk === "changed" ? await platform.readText(path).catch(() => null) : null;
+        check();
         if (opened !== null && documents.has(opened) && !documents.isDirty(opened)) {
-          // To go on from where the edits end: what differs from the file they were for, if it is text.
-          const disk = edit.disk === "changed" ? await platform.readText(path).catch(() => null) : null;
+          documents.reload(opened, text, copy.version); // it can have been open from before it was gone
           const state = documents.state(opened);
           const now = state.doc.toString();
           const anchor = disk ? endOfChange(state.toText(disk.text).toString(), now) : now.length;
@@ -1095,6 +1117,7 @@ export function Workspace({ timings = AUTOSAVE_TIMINGS }: { timings?: AutosaveTi
         // The text replaces what the user was told is on disk, and nothing newer: the next save
         // will take whatever version the buffer is based on as seen.
         const disk = await platform.readText(opened);
+        check();
         if (disk.version !== edit.diskVersion) {
           throw new Error(`${opened} was changed on disk just now. Look at the versions again`);
         }
@@ -1114,6 +1137,7 @@ export function Workspace({ timings = AUTOSAVE_TIMINGS }: { timings?: AutosaveTi
         // The old entry goes only once this session keeps the text itself, or it is on disk.
         if (documents.isDirty(opened) && !(await autosave.current?.keepNow(opened)) && documents.isDirty(opened)) return done;
       }
+      check();
       await platform.discardRecovery(id);
       return done;
     } finally {
@@ -1129,7 +1153,7 @@ export function Workspace({ timings = AUTOSAVE_TIMINGS }: { timings?: AutosaveTi
    * stop the rest. Every step is about the versions they were shown (this render's), even if the
    * list has been read again since. Resolves to why steps failed, by id.
    */
-  const recoverAll = async (steps: RecoverStep[]) => {
+  const recoverSteps = async (steps: RecoverStep[]) => {
     const at = project.current;
     const failed = new Map<string, string>();
     const done: Recovered[] = [];
@@ -1143,16 +1167,21 @@ export function Workspace({ timings = AUTOSAVE_TIMINGS }: { timings?: AutosaveTi
         failed.set(id, message(error));
       }
     }
-    if (project.current === at && done.length > 1) {
+    if (project.current !== at) return failed;
+    if (done.length > 1) {
       // Files that are as the user left them only need counting; where a copy went doesn't show.
       const inPlace = done.filter((result) => result.inPlace);
       const rest = done.filter((result) => !result.inPlace);
       const counted = inPlace.length > 1 ? [`Restored your unsaved edits to ${inPlace.length} files.`] : inPlace.map((r) => r.text);
       setNotice({ tone: "info", text: [...counted, ...rest.map((r) => r.text)].join(" ") });
     }
-    if (project.current === at && failed.size === 0) setRecovering(false); // what is left, the user wants to leave for later
+    if (failed.size === 0) setRecovering(false); // what is left, the user wants to leave for later
     setRestoring(null);
     return failed;
+  };
+  const recoverAll = (steps: RecoverStep[]) => {
+    recoveryRun.current ??= recoverSteps(steps).finally(() => (recoveryRun.current = null)); // once, however often it is pressed
+    return recoveryRun.current;
   };
 
   /** Settle a file that something else changed (`disk`) or removed (`null`) under unsaved edits. */
@@ -1207,14 +1236,14 @@ export function Workspace({ timings = AUTOSAVE_TIMINGS }: { timings?: AutosaveTi
     };
   });
   const quit = useClosing(platform, closingWork);
-  // While the user is asked what to do with unsaved changes, they stay unsaved.
-  const asking = dialog?.kind === "close" || dialog?.kind === "discard" || dialog?.kind === "conflict" || quit.closing !== null;
+  const recovery = loaded?.recovery ?? NOTHING_TO_RECOVER;
+  // It stays while the app asks about quitting: how recovering went is only told there.
+  const showRecovery = loaded !== null && dialog === null && (restoring !== null || (recovering && countRecovery(recovery) > 0));
+  // While the user is asked what to do with unsaved changes, or about versions of files, nothing is saved by itself.
+  const asking = dialog?.kind === "close" || dialog?.kind === "discard" || dialog?.kind === "conflict" || quit.closing !== null || showRecovery;
   useEffect(() => {
     autosave.current?.hold(switching ? "all" : asking ? "saves" : "none");
   }, [switching, asking]);
-  const recovery = loaded?.recovery ?? NOTHING_TO_RECOVER;
-  const showRecovery =
-    dialog === null && quit.closing === null && (restoring !== null || (recovering && countRecovery(recovery) > 0));
 
   // Once recovery is out of the way, the user can go on writing where the edits end.
   const recoveryShown = useRef(false);
@@ -1361,7 +1390,11 @@ export function Workspace({ timings = AUTOSAVE_TIMINGS }: { timings?: AutosaveTi
       <footer className="status-bar">
         {countRecovery(recovery) > 0 && !recovering && (
           <p className="notice">
-            <span>Unsaved work is waiting to be recovered.</span>
+            <span>
+              {recovery.edits.length > 0
+                ? "Unsaved work is waiting to be recovered."
+                : `${countOf(recovery.stranded)} didn't reach the Trash, and ${recovery.stranded.length === 1 ? "is" : "are"} hidden.`}
+            </span>
             <button
               type="button"
               className="link-button"
@@ -1444,6 +1477,7 @@ export function Workspace({ timings = AUTOSAVE_TIMINGS }: { timings?: AutosaveTi
       {showRecovery && (
         <RecoveryDialog
           platform={platform}
+          key={generation}
           recovery={restoring ?? recovery}
           busy={restoring !== null}
           onRecover={recoverAll}

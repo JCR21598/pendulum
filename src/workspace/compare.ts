@@ -18,16 +18,24 @@ export type Diff = DiffLine[][];
 
 const split = (text: string) => text.split(/\r\n?|\n/);
 
+const WORD = /[\p{L}\p{N}_]/u;
+/** Whether the first of these characters, or either of the next, is in the middle of a word. */
+const within = (kept: string | undefined, ...next: (string | undefined)[]) =>
+  WORD.test(kept ?? "") && next.some((c) => WORD.test(c ?? ""));
+
 /** Where two versions of a line differ, or nothing when they have too little in common to say. */
 function marks(a: string, b: string): { a: [number, number]; b: [number, number] } | null {
+  if (a === b) return null;
   const shorter = Math.min(a.length, b.length);
   let start = 0;
   while (start < shorter && a[start] === b[start]) start++;
   let end = 0;
   while (end < shorter - start && a[a.length - 1 - end] === b[b.length - 1 - end]) end++;
   // Whole words read better than parts of them.
-  while (start > 0 && /\w/.test(a[start - 1]!)) start--;
-  while (end > 0 && /\w/.test(a[a.length - end]!)) end--;
+  if (within(a[start - 1], a[start], b[start])) while (start > 0 && WORD.test(a[start - 1]!)) start--;
+  if (within(a[a.length - end], a[a.length - end - 1], b[b.length - end - 1])) {
+    while (end > 0 && WORD.test(a[a.length - end]!)) end--;
+  }
   if (start + end < Math.max(a.length, b.length) * 0.3) return null;
   return { a: [start, a.length - end], b: [start, b.length - end] };
 }
@@ -60,7 +68,7 @@ function lines(mine: string[], disk: string[]): DiffLine[] {
   const onlyDisk = (j: number) => block.disk.push({ in: "disk", number: start + j + 1, text: disk[start + j]! });
 
   let [i, j] = [0, 0];
-  if (n * m <= MAX_CELLS) {
+  if (n > 0 && m > 0 && (n + 1) * (m + 1) <= MAX_CELLS) {
     // common[i][j]: how many lines the texts from i and j on have in common, in order.
     const width = m + 1;
     const common = new Uint32Array((n + 1) * width);

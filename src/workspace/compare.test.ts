@@ -36,6 +36,18 @@ describe("compareTexts", () => {
     expect(compareTexts("abc", "xyz")[0]![0]!.mark).toBeUndefined();
   });
 
+  it("marks whole words, and none that are the same", () => {
+    const marked = (mine: string, disk: string) =>
+      compareTexts(mine, disk)[0]!.map((line) => (line.mark ? line.text.slice(...line.mark) : null));
+    expect(marked("hello foo", "hello foo bar")).toEqual([" bar", ""]);
+    expect(marked("a longer time", "a long time")).toEqual(["long", "longer"]);
+    expect(marked("déjà vue ici", "déjà vu ici")).toEqual(["vu", "vue"]);
+    // Too long to line up: the same line can stand on both sides, with nothing marked in it.
+    const long = (end: string) => [`first ${end}`, ...lines(3000, "the same"), `last ${end}`].join("\n");
+    const both = compareTexts(long("a"), long("b")).flat().filter((line) => line.text === "the same 7");
+    expect(both.map((line) => line.mark)).toEqual([undefined, undefined]);
+  });
+
   it("copes with empty and equal texts, and repeated lines", () => {
     expect(show(compareTexts("", "a"))).toEqual([["-1 a", "+1 "]]);
     expect(compareTexts("a\nb", "a\nb")).toEqual([]);

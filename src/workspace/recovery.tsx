@@ -1,6 +1,7 @@
 // Choosing between versions of a file: unsaved text an interrupted session left behind, and files
 // that something else changed while they have unsaved changes here.
 import { type KeyboardEvent, type ReactNode, useEffect, useId, useRef, useState } from "react";
+import { flushSync } from "react-dom";
 import {
   type Platform,
   PlatformError,
@@ -53,7 +54,7 @@ function Line({ line: { in: whose, number, text, mark }, names }: { line: DiffLi
       </span>
       <span className="diff-text">
         {names && whose !== "both" && <span className="visually-hidden">{names[whose]}: </span>}
-        {mark ? (
+        {mark && mark[0] < mark[1] ? (
           <>
             {text.slice(0, mark[0])}
             <mark>{text.slice(...mark)}</mark>
@@ -87,6 +88,14 @@ function Versions({
 }) {
   const [diff, setDiff] = useState<{ mine: string; disk: string | null; diff: Diff } | null>(null);
   const [most, setMost] = useState(LINES);
+  const box = useRef<HTMLDivElement>(null);
+  const showMore = () => {
+    flushSync(() => setMost(most + LINES));
+    // The button may be gone now, and what it brought is what to read next.
+    const next = box.current?.querySelectorAll<HTMLElement>(".diff-line")[most];
+    next?.setAttribute("tabindex", "-1");
+    next?.focus();
+  };
   let shown = diff;
   if (shown?.mine !== mine || shown.disk !== disk) {
     shown = { mine, disk, diff: disk === null ? wholeText(mine) : compareTexts(mine, disk) };
@@ -106,7 +115,7 @@ function Versions({
           {has("disk") && <span data-in="disk">{names.disk}</span>}
         </span>
       </div>
-      <div className="diff" data-whole={disk === null || undefined} data-losing={losing ?? undefined} tabIndex={0} role="group" aria-label={label}>
+      <div ref={box} className="diff" data-whole={disk === null || undefined} data-losing={losing ?? undefined} tabIndex={0} role="group" aria-label={label}>
         {hunks.map((hunk, i) => (
           <div key={i} className="diff-hunk">
             {hunk.map((line, j) => (
@@ -117,7 +126,7 @@ function Versions({
         {hunks.length === 0 && <p className="diff-note">The file on disk already has these edits.</p>}
         {omitted > 0 && (
           <p className="diff-note">
-            <button type="button" onClick={() => setMost(most + LINES)}>
+            <button type="button" onClick={showMore}>
               Show {Math.min(omitted, LINES)} More {omitted === 1 ? "Line" : "Lines"}
             </button>
           </p>
@@ -131,17 +140,41 @@ function Versions({
 type Outcome = QaRecoverAction | "later";
 
 /** Something to settle: a file with unsaved edits, or an entry that never got to the Trash. */
-type Item = { id: string; path: string } & ({ edit: RecoveryEdit } | { edit: null; entry: StrandedEntry });
+type Item = { id: string; path: string } & (
+  | {
+      edit: RecoveryEdit;
+      /** There are other edits to the same file, from another session. Only the newest can go back into it. */
+      among: "newest" | "older" | null;
+    }
+  | { edit: null; entry: StrandedEntry }
+);
+
+/** What there is to settle. Edits to one file stand together, the newest first. */
+function itemsOf({ edits, stranded }: Recovery): Item[] {
+  const byPath = new Map<string, RecoveryEdit[]>();
+  for (const edit of edits) byPath.set(edit.path, [...(byPath.get(edit.path) ?? []), edit]);
+  return [
+    ...[...byPath.values()].flatMap((same) =>
+      same
+        .sort((a, b) => b.savedAt - a.savedAt)
+        .map((edit, i): Item => ({ id: edit.id, path: edit.path, edit, among: same.length === 1 ? null : i === 0 ? "newest" : "older" })),
+    ),
+    ...stranded.map((entry): Item => ({ id: entry.id, path: entry.path ?? entry.name, edit: null, entry })),
+  ];
+}
+
+const isOlder = (item: Item) => item.edit !== null && item.among === "older";
 
 const isTorn = (item: Item) => item.edit?.disk === "changed" || item.edit?.disk === "unreadable";
 
 /** What happens to an item unless the user says otherwise. It never loses anything. */
-const usual = (item: Item): Outcome => (isTorn(item) ? "keepBoth" : "restore");
+const usual = (item: Item): Outcome => (isTorn(item) || isOlder(item) ? "keepBoth" : "restore");
 
 /** Names the outcomes there are for an item, the usual one first. */
 function outcomes(item: Item): [Outcome, string][] {
   if (!item.edit) return [["restore", "Put Back"], ["later", "Later"]];
   const rest: [Outcome, string][] = [["later", "Later"], ["discard", "Discard"]];
+  if (isOlder(item)) return [["keepBoth", "Keep Both"], ...rest];
   if (item.edit.disk === "changed") return [["keepBoth", "Keep Both"], ["restore", "Use My Edits"], ...rest];
   if (item.edit.disk === "unreadable") return [["keepBoth", "Keep Both"], ...rest];
   return [["restore", "Restore"], ...rest];
@@ -156,8 +189,9 @@ function choicesFor(item: Item, alone: boolean) {
 const labelOf = (item: Item, outcome: Outcome) => outcomes(item).find(([o]) => o === outcome)![1];
 
 /** What is unusual about an item, for its row in the list. */
-function stateOf(item: Item) {
+function stateOf(item: Item, now: number) {
   if (!item.edit) return "Didn't reach the Trash";
+  if (item.among) return `${item.among === "older" ? "Older" : "Newest"} edits, ${ago(item.edit.savedAt, now)}`;
   if (item.edit.disk === "changed") return "Changed on disk too";
   if (item.edit.disk === "unreadable") return "Not text on disk now";
   if (item.edit.disk === "missing") return "Gone from the project";
@@ -174,7 +208,11 @@ function explain(item: Item, outcome: Outcome): ReactNode {
     return (
       <>
         Pendulum closed while moving this {kind} to the Trash. It&apos;s safe, but hidden from your project
-        {outcome === "later" ? " until you put it back." : <>. <strong>Put Back</strong> returns it to where it was. You can then move it to the Trash again.</>}
+        {outcome === "later" ? (
+          <>
+            . To put it back later, click <strong>Recover…</strong> at the bottom of the window.
+          </>
+        ) : <>. <strong>Put Back</strong> returns it to where it was. You can then move it to the Trash again.</>}
       </>
     );
   }
@@ -194,12 +232,17 @@ function explain(item: Item, outcome: Outcome): ReactNode {
       </>
     );
   }
-  if (disk === "missing") return "The file is gone from the project. This puts it back, with your edits.";
-  if (disk === "unchanged") return "Opens the file with your edits back in it.";
-  if (outcome === "restore") return "This file changed on disk too. Your edits replace that version. You can undo this until you close the file.";
+  if (disk === "missing" && !isOlder(item)) return "The file is gone from the project. This puts it back, with your edits.";
+  if (disk === "unchanged" && !isOlder(item)) return "Opens the file with your edits back in it.";
+  if (outcome === "restore") return "Your edits replace the newer version on disk. You can undo this until you close the file.";
   return (
     <>
-      {disk === "changed" ? "This file changed on disk too." : "The file on disk isn't text any more."} Your edits go in a new file
+      {isOlder(item)
+        ? "You have newer edits to this file as well."
+        : disk === "changed"
+          ? "This file changed on disk too."
+          : "The file on disk isn't text any more."}{" "}
+      {isOlder(item) ? "These" : "Your edits"} go in a new file
       next to it, like <strong>{copyName(item.path)}.</strong>
     </>
   );
@@ -212,7 +255,7 @@ function EditText({ platform, edit, losing, now }: { platform: Platform; edit: R
   const compare = edit.disk === "unchanged" || edit.disk === "changed";
   useEffect(() => {
     let cancelled = false;
-    Promise.all([platform.readRecovery(id), compare ? platform.readText(path) : null]).then(
+    Promise.all([platform.readRecovery(id), compare ? platform.readText(path).catch(() => null) : null]).then(
       ([mine, disk]) => !cancelled && setTexts({ mine: mine.text, disk: disk?.text ?? null }),
       (error: unknown) => !cancelled && setTexts({ error: message(error) }),
     );
@@ -229,7 +272,7 @@ function EditText({ platform, edit, losing, now }: { platform: Platform; edit: R
       disk={texts.disk}
       rival={edit.disk === "changed"}
       losing={losing}
-      note={<time title={exactly(edit.savedAt)}>Typed {ago(edit.savedAt, now)}</time>}
+      note={<time title={exactly(edit.savedAt)}>Kept {ago(edit.savedAt, now)}</time>}
     />
   );
 }
@@ -301,6 +344,15 @@ const Badge = ({ warn }: { warn: boolean }) => (
   </svg>
 );
 
+/** "1 file", "2 folders" or, for some of each, "3 items". */
+export function countOf(stranded: StrandedEntry[]) {
+  const kinds = new Set(stranded.map((entry) => entry.kind));
+  const kind = kinds.size > 1 ? "item" : kinds.has("folder") ? "folder" : "file";
+  return `${stranded.length} ${kind}${stranded.length === 1 ? "" : "s"}`;
+}
+
+const pathsOf = (items: { path: string }[]) => new Set(items.map((item) => item.path)).size;
+
 const files = (n: number) => (n === 1 ? "1 file" : `${n} files`);
 
 /** One entry of a plan: what to do with an item. */
@@ -316,7 +368,7 @@ export interface RecoverStep {
  */
 export function RecoveryDialog({
   platform,
-  recovery: { edits, stranded },
+  recovery,
   busy,
   onRecover,
   onLater,
@@ -329,12 +381,12 @@ export function RecoveryDialog({
   onLater(): void;
 }) {
   const [now] = useState(() => Date.now());
-  const items: Item[] = [
-    ...edits.map((edit) => ({ id: edit.id, path: edit.path, edit })),
-    ...stranded.map((entry) => ({ id: entry.id, path: entry.path ?? entry.name, edit: null, entry })),
-  ];
-  const torn = items.filter(isTorn);
-  const plain = items.filter((item) => !isTorn(item));
+  const { edits, stranded } = recovery;
+  const items = itemsOf(recovery);
+  // Older edits never come before the newest ones to their file.
+  const first = (item: Item) => isTorn(item) && !isOlder(item);
+  const torn = items.filter(first);
+  const plain = items.filter((item) => !first(item));
   const ordered = [...torn, ...plain];
 
   // A choice is about the version on disk it was made for: when that changes, it is void.
@@ -342,9 +394,9 @@ export function RecoveryDialog({
   const keyOf = (item: Item) => `${item.id} ${item.edit?.disk} ${item.edit?.diskVersion}`;
   const outcomeOf = (item: Item) => chosen.get(keyOf(item)) ?? usual(item);
   /** What was tried in vain for items, and why it failed, until the user chooses something else for them. */
-  const [errors, setErrors] = useState<ReadonlyMap<string, { outcome: Outcome; why: string }>>(new Map());
-  /** How the last press of the button went. Said for as long as there are errors from it. */
-  const [tried, setTried] = useState<{ all: number; done: number } | null>(null);
+  const [failures, setErrors] = useState<ReadonlyMap<string, { outcome: Outcome; why: string }>>(new Map());
+  /** How many the last press of the button did settle. Said for as long as there are errors from it. */
+  const [done, setDone] = useState(0);
   const choose = (some: Item[], outcome: Outcome) => {
     setChosen((before) => new Map([...before, ...some.map((item) => [keyOf(item), outcome] as const)]));
     setErrors((before) => new Map([...before].filter(([id]) => !some.some((item) => item.id === id))));
@@ -352,12 +404,14 @@ export function RecoveryDialog({
 
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const selected = ordered.find((item) => item.id === selectedId) ?? ordered[0];
+  const errors = new Map([...failures].filter(([id]) => items.some((item) => item.id === id)));
   const list = useRef<HTMLDivElement>(null);
   if (!selected) return null;
 
   const alone = items.length === 1;
   const settling = ordered.filter((item) => !["later", "discard"].includes(outcomeOf(item)));
   const discarding = ordered.filter((item) => outcomeOf(item) === "discard");
+  const discardingFiles = pathsOf(discarding);
   /** Not even one file's edits are restored: the button is a warning. */
   const discardsAll = discarding.length > 0 && !settling.some((item) => item.edit);
   const nothing = settling.length + discarding.length === 0;
@@ -367,13 +421,14 @@ export function RecoveryDialog({
 
   const retrying = settling.length > 0 && settling.every((item) => errors.get(item.id)?.outcome === outcomeOf(item)) && discarding.length === 0;
 
+  const thing = settling.some((item) => !item.edit && item.entry.kind === "folder") ? "Item" : "File";
   const verb = settling.some((item) => item.edit) ? "Restore" : "Put Back";
   let action = `${verb} All`;
   if (busy) action = discardsAll ? "Discarding…" : "Restoring…";
   else if (nothing) action = "Done";
   else if (discardsAll && settling.length > 0) action = `Discard ${discarding.length}, Put Back ${settling.length}`;
-  else if (discardsAll) action = discarding.length === 1 ? "Discard Edits" : `Discard Edits to ${discarding.length} Files`;
-  else if (retrying) action = alone ? "Try Again" : `Retry ${settling.length} ${settling.length === 1 ? "File" : "Files"}`;
+  else if (discardsAll) action = discardingFiles === 1 ? "Discard Edits" : `Discard Edits to ${discardingFiles} Files`;
+  else if (retrying) action = alone ? "Try Again" : `Retry ${settling.length} ${thing}${settling.length === 1 ? "" : "s"}`;
   else if (alone) action = labelOf(selected, outcomeOf(selected));
   else if (discarding.length > 0) action = `Restore ${settling.length}, Discard ${discarding.length}`;
   else if (settling.length < items.length) action = `${verb} ${settling.length} of ${items.length}`;
@@ -384,14 +439,15 @@ export function RecoveryDialog({
     // The file on screen comes last, so it is the one in front afterwards. Nothing is discarded before then.
     const last = settling.filter((item) => item !== selected);
     if (settling.includes(selected)) last.push(selected);
+    // A file that is gone comes back with its newest edits: older ones must not take its name first.
+    last.sort((a, b) => Number(isOlder(a) && a.edit?.disk === "missing") - Number(isOlder(b) && b.edit?.disk === "missing"));
     const steps = [...last, ...discarding].map((item) => ({ id: item.id, action: outcomeOf(item) as QaRecoverAction }));
     setErrors(new Map());
-    setTried(null);
     void onRecover(steps).then((failed) => {
       setErrors(new Map([...failed].map(([id, why]) => [id, { outcome: steps.find((step) => step.id === id)!.action, why }])));
-      if (failed.size > 0) setTried({ all: steps.length, done: steps.length - failed.size });
-      const first = ordered.find((item) => failed.has(item.id));
-      if (first) setSelectedId(first.id);
+      setDone(steps.length - failed.size);
+      const stuck = ordered.find((item) => failed.has(item.id));
+      if (stuck) setSelectedId(stuck.id);
     });
   };
 
@@ -407,7 +463,7 @@ export function RecoveryDialog({
 
   const row = (item: Item) => {
     const outcome = outcomeOf(item);
-    const note = errors.has(item.id) ? "Didn't work" : stateOf(item);
+    const note = errors.has(item.id) ? "Didn't work" : stateOf(item, now);
     const folder = parentOf(item.path);
     return (
       <div
@@ -443,14 +499,13 @@ export function RecoveryDialog({
       </div>
     );
 
-  const kinds = new Set(stranded.map((entry) => entry.kind));
-  const strandedKind = kinds.size > 1 ? "item" : kinds.has("folder") ? "folder" : "file";
   const stillKept = `${errors.size} didn't work, and ${errors.size === 1 ? "is" : "are"} still kept.`;
-  const detail = errors.size > 0
-    ? [tried && tried.done > 0 ? `${tried.done} of ${tried.all} done. ${stillKept}` : alone ? "That didn't work, but nothing is lost." : stillKept]
+  // For a single file, the message beside it says it all.
+  const detail = errors.size > 0 && !(alone && done === 0)
+    ? [done > 0 && `${done} done.`, stillKept]
     : [
-        edits.length > 0 && `${files(edits.length)} ${edits.length === 1 ? "has" : "have"} edits that weren't saved.`,
-        stranded.length > 0 && `${stranded.length} ${strandedKind}${stranded.length === 1 ? "" : "s"} didn't reach the Trash.`,
+        edits.length > 0 && `${files(pathsOf(edits))} ${pathsOf(edits) === 1 ? "has" : "have"} edits that weren't saved.`,
+        stranded.length > 0 && `${countOf(stranded)} didn't reach the Trash.`,
         edits.length > 0 && "Nothing is deleted unless you choose to.",
       ];
   return (
@@ -465,7 +520,7 @@ export function RecoveryDialog({
         {!alone && (
           <div ref={list} role="listbox" aria-label="Files to recover" className="recovery-list" onKeyDown={onListKey}>
             {group("Two versions", torn)}
-            {group("Ready to restore", plain)}
+            {group(stranded.some((entry) => entry.kind === "folder") ? "Other items" : "Other files", plain)}
           </div>
         )}
         <ItemDetail
@@ -483,12 +538,12 @@ export function RecoveryDialog({
         {discarding.length > 0 && !alone && (
           <p className="recovery-warning" role="status">
             <span>Edits to&nbsp;</span>
-            {discarding.length === 1 ? (
+            {discardingFiles === 1 ? (
               <span className="recovery-warned" title={discarding[0]!.path}>
                 {nameOf(discarding[0]!.path)}
               </span>
             ) : (
-              <span>{files(discarding.length)}</span>
+              <span>{files(discardingFiles)}</span>
             )}
             <span>&nbsp;will be deleted.</span>
           </p>

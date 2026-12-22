@@ -1,5 +1,5 @@
 // Autosave, conflicts with the disk and recovery after a crash, through the whole workspace.
-import { act, cleanup, screen, waitFor, within } from "@testing-library/react";
+import { act, cleanup, fireEvent, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { type Platform, PlatformError } from "../platform";
@@ -555,7 +555,7 @@ describe("recovery after a crash", () => {
     expect(button("Try Again", box)).toBeTruthy();
     expect(tabs()).toEqual(["main.tex", "intro.tex, unsaved changes"]);
     expect(keptTexts(next)["main.tex"]).toBe("% main\nMain\n");
-    expect(within(box).getByText("1 of 2 done. 1 didn't work, and is still kept.")).toBeTruthy();
+    expect(within(box).getByText("1 done. 1 didn't work, and is still kept.")).toBeTruthy();
     // Something else isn't trying again.
     await choose(box, "main.tex", "Use My Edits");
     expect(within(box).queryByRole("alert")).toBeNull();
@@ -616,6 +616,136 @@ describe("recovery after a crash", () => {
     expect(document.activeElement).toBe(within(box).getByRole("radio", { name: "Discard" }));
   });
 
+  it("tells edits to one file from different sessions apart, and keeps them all", async () => {
+    const p = await crashed();
+    p.journal.clear();
+    const kept = (id: string, text: string) => p.journal.set(id, { id, path: "main.tex", text, version: versionOf("Main\n") });
+    kept("old", "Older\n");
+    kept("new", "Newest\n");
+    const next = fakeProject(FILES, {}, p);
+    const list = next.platform.listRecovery;
+    const hour = 3_600_000;
+    next.platform.listRecovery = async () => {
+      const { edits, stranded } = await list();
+      return { edits: edits.map((e) => ({ ...e, savedAt: Date.now() - (e.id === "old" ? 3 : 1) * hour })), stranded };
+    };
+    cleanup();
+    await openWorkspace(next, NEVER_SAVED);
+    const box = await recovery();
+    expect(within(box).getByRole("option", { name: "main.tex, Older edits, 3 hours ago, Keep Both" })).toBeTruthy();
+    expect(within(box).getByRole("option", { name: "main.tex, Newest edits, 1 hour ago, Restore" })).toBeTruthy();
+    expect(within(box).getByText(/^1 file has edits/)).toBeTruthy();
+    await userEvent.click(button("Restore All", box));
+    await noDialog();
+    expect(await text("main.tex")).toBe("Newest\n");
+    expect(next.entries.get("main-recovered.tex")).toBe("Older\n");
+  });
+
+  it("still closes with Escape after a click beside the controls", async () => {
+    await restart(await crashed());
+    const box = await recovery();
+    await userEvent.click(within(box).getByRole("heading", { level: 2 }));
+    expect(box.contains(document.activeElement)).toBe(true);
+    await userEvent.click(box.parentElement!);
+    expect(box.contains(document.activeElement)).toBe(true);
+    await userEvent.keyboard("{Escape}");
+    await noDialog();
+  });
+
+  describe("while it is under way", () => {
+    /** A crash with a newer main.tex on disk, whose copy waits to be written until `finish`. */
+    async function midway(overrides: Partial<Platform> = {}) {
+      const p = await crashed();
+      cleanup();
+      const next = fakeProject({ ...FILES, "main.tex": "Newer\n" }, overrides, p);
+      const writeCopy = next.platform.writeCopy;
+      const copies: string[] = [];
+      let finish: (error?: Error) => void = () => {};
+      next.platform.writeCopy = async (path, contents) => {
+        copies.push(path);
+        await new Promise<void>((resolve, reject) => (finish = (error) => (error ? reject(error) : resolve())));
+        return writeCopy(path, contents);
+      };
+      await openWorkspace(next, NEVER_SAVED);
+      const box = await recovery();
+      await choose(box, "chapters/intro.tex", "Discard");
+      return { p: next, box, copies, finish: (error?: Error) => act(async () => finish(error)) };
+    }
+
+    it("runs once, however often the button is pressed", async () => {
+      const { p, box, copies, finish } = await midway();
+      const press = button("Restore 1, Discard 1", box);
+      act(() => {
+        fireEvent.click(press);
+        fireEvent.click(press);
+      });
+      await waitFor(() => expect(copies).toEqual(["main.tex"]));
+      fireEvent.click(press);
+      await finish();
+      await noDialog();
+      expect(copies).toEqual(["main.tex"]);
+      expect(p.journal.size).toBe(0);
+    });
+
+    it("finishes before the app quits, and still says what failed", async () => {
+      let quit = () => {};
+      const confirmClose = vi.fn(async () => {});
+      const { box, copies, finish } = await midway({
+        onCloseRequested: (handler) => {
+          quit = handler;
+          return () => {};
+        },
+        confirmClose,
+        discardRecovery: () => Promise.reject(new Error("it is locked")),
+      });
+      await userEvent.click(button("Restore 1, Discard 1", box));
+      await waitFor(() => expect(copies).toHaveLength(1));
+      await act(async () => quit());
+      expect(confirmClose).not.toHaveBeenCalled();
+      await userEvent.click(button("Cancel"));
+      await finish(new Error("the disk is full"));
+      expect((await within(box).findByRole("alert")).textContent).toMatch(/the disk is full/);
+      expect(within(box).getByText("2 didn't work, and are still kept.")).toBeTruthy();
+      expect(confirmClose).not.toHaveBeenCalled();
+    });
+
+    it("touches nothing more once the workspace is gone", async () => {
+      const { p, box, copies, finish } = await midway();
+      await userEvent.click(button("Restore 1, Discard 1", box));
+      await waitFor(() => expect(copies).toHaveLength(1));
+      cleanup();
+      await finish();
+      expect(p.journal.size).toBe(2);
+    });
+
+    it("saves nothing by itself behind the dialog", async () => {
+      const p = await crashed();
+      cleanup();
+      const next = await openWorkspace(fakeProject(FILES, {}, p), QUICK);
+      const box = await recovery();
+      await typeInEditor("main.tex", "% more\n");
+      await new Promise((resolve) => setTimeout(resolve, 150));
+      expect(next.entries.get("main.tex")).toBe("Main\n");
+      await userEvent.click(button("Decide Later", box));
+      await waitFor(() => expect(next.entries.get("main.tex")).toBe("% more\nMain\n"));
+    });
+  });
+
+  it("shows the recovered text of a file that is gone, but still open", async () => {
+    const p = await restart(await crashed());
+    await userEvent.click(button("Decide Later", await recovery())); // main.tex is open, without the edits
+    p.entries.delete("main.tex");
+    await userEvent.click(button("Recover…"));
+    const box = await recovery();
+    await within(box).findByRole("option", { name: "main.tex, Gone from the project, Restore" });
+    await userEvent.click(button("Restore All", box));
+    await noDialog();
+    expect(p.entries.get("main.tex")).toBe("% main\nMain\n");
+    await userEvent.click(screen.getByRole("tab", { name: /^main\.tex/ }));
+    expect(await text("main.tex")).toBe("% main\nMain\n");
+    expect(screen.queryByRole("alert")).toBeNull();
+  });
+
   it("shows a long text a part at a time", async () => {
     const p = await crashed();
     const main = [...p.journal.values()].find((entry) => entry.path === "main.tex")!;
@@ -626,6 +756,7 @@ describe("recovery after a crash", () => {
     await userEvent.click(await within(box).findByRole("button", { name: "Show 400 More Lines" }));
     await userEvent.click(button(/^Show \d+ More Lines$/, box));
     expect(within(box).queryByRole("button", { name: /More/ })).toBeNull();
+    expect(document.activeElement?.textContent).toContain("line 798");
     expect(within(box).getByRole("region", { name: "Your edits" }).textContent).toContain("line 999");
   });
 
@@ -638,6 +769,13 @@ describe("recovery after a crash", () => {
     await noDialog();
     expect(p.entries.has("refs.bib")).toBe(true);
     expect(await item("refs.bib")).toBeTruthy();
+  });
+
+  it("says what is hidden when a Trash item is left for later", async () => {
+    const stranded = [{ id: "stage/old", name: "old", path: "old", kind: "folder" as const }];
+    await openWorkspace(fakeProject(FILES, {}, { stranded }));
+    await userEvent.click(button("Decide Later", await dialog("Your files are safe")));
+    expect(await screen.findByText("1 folder didn't reach the Trash, and is hidden.")).toBeTruthy();
   });
 
   it("puts back several files at once", async () => {
