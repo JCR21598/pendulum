@@ -240,10 +240,15 @@ If any part can't be set up, the build is blocked and the message says which pro
 unsandboxed fallback. The app checks this when it looks for TeX, by trying to read a forbidden file from inside the
 sandbox.
 
-Known limits: a build can learn whether a path outside its folders exists (Linux), and can change timestamps of files
-it may read (Linux). Memory is measured several times a second rather than capped by the kernel on macOS and Linux. On
-Windows the app adds read permission for the sandbox to the project and TeX folders; if the TeX folder needs an
-administrator for that, the message gives the exact command.
+Known limits:
+
+- **Linux:** a build can learn whether a path outside its folders exists, and can change the timestamps of files it may
+  read. Changing a file's permissions silently does nothing.
+- **macOS and Linux:** memory is measured several times a second rather than capped by the kernel.
+- **Windows:** the app adds an entry for its builds to the access lists of the project and TeX folders, and lets them
+  see the names (not the contents) of what is in the folders above the TeX installation, which TeX's programs need to
+  start. If one of these changes needs an administrator, the message gives the exact command. There is no limit on the
+  size of a file, and builds can't open the `NUL` device.
 
 ## Platform status
 
