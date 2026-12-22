@@ -17,18 +17,21 @@ A project is an ordinary folder of LaTeX sources; Pendulum never moves its files
 - **Nothing is overwritten.** Creating, renaming or moving onto a name that is taken fails with a message instead.
   New names must work on macOS, Windows and Linux (no `\ / : * ? " < > |`, no trailing dot or space, no reserved
   Windows names such as `CON`).
-- **Deleting moves to the operating system's Trash**, after a confirmation that lists any unsaved changes it would
-  lose, so it can be restored from there. (The item is staged in a hidden folder at the project's top level on its
-  way, so the Trash's "Put Back" may not know its original folder; drag it back instead.)
+- **Deleting moves to the operating system's Trash**, after a confirmation, so it can be restored from there. Unsaved
+  changes are saved first; any that can't be are kept for recovery. (The item is staged in a hidden folder at the
+  project's top level on its way, so the Trash's "Put Back" may not know its original folder; drag it back instead.)
 - Folders are shown at their own location only: a symlink to a folder shows as unavailable, so every file has one
   path in the tree. A main file named in `pendulum.json` through such a link is opened at its real location.
 - **One file, one tab.** A link to a file inside the project, or its name in other letter case on a disk that ignores
   case, opens the file itself: one tab, one set of unsaved changes, saved at its real path. (Hard links are separate
   files, since saving replaces the file.)
 - Open files follow renames and moves, keeping unsaved changes and undo history.
+- **Files save themselves** a second after you stop typing. Every save, automatic or not, writes a complete new file
+  and then swaps it in, so a crash leaves either the old file or the new one, never half of one. The bundled sample
+  is saved only when you ask. See [Autosave and recovery](#autosave-and-recovery).
 - **Unsaved changes are never dropped silently.** Closing a tab, closing the window or quitting asks whether to save,
   discard or cancel. The app closes only once every write has finished; if one fails, it stays open and says why.
-  Force-quitting, or a crash, still loses what isn't saved.
+  After a force-quit or a crash, the next launch offers to recover them.
 - **Recent projects** are kept on this machine, in the app's data folder (`recent-projects.json`), never in the
   project. The app reopens the most recent project on launch.
 - **Shared settings** live in `pendulum.json` at the project root, so they travel with the project:
@@ -46,6 +49,29 @@ A project is an ordinary folder of LaTeX sources; Pendulum never moves its files
   (default `auto`: latexmk runs what the document needs). Missing or invalid values fall back to the defaults and are
   listed under the header. A file Pendulum can't fully read (invalid JSON, or a newer `version`) is never rewritten.
   Unknown keys are kept when the app updates the file. Moving the main file updates `mainFile`.
+
+## Autosave and recovery
+
+- **Unsaved text is also kept outside the project**, in the `recovery` folder of the app's data folder, within about
+  half a second of an edit (longer for very large files). It goes away once the file is saved, or when you choose
+  not to save it.
+- **After a crash or force-quit**, opening the project lists what was unsaved, with its time and whether the file on
+  disk has changed since. Each file is settled on its own: restore the edits into the editor, keep both versions, or
+  discard the edits. "Decide Later" keeps everything; Recover… in the status bar brings the list back.
+- **A file changed by another program is never overwritten.** Each save checks that the file on disk is still the
+  version you started from. If it isn't, autosave stops for that file and a banner lets you compare the versions,
+  keep both (yours becomes `<name>-recovered.tex`), or choose one. A file deleted or moved elsewhere isn't brought
+  back unless you ask. The check happens on saving, so another program writing in the instant between the check and
+  the swap can still be missed.
+- **Interrupted moves to the Trash** are listed too. The file is still in the project's hidden staging folder, and
+  Put Back returns it to where it was. Nothing in there is deleted automatically.
+- **Limits.** Recovery data is kept for 90 days, up to 500 files and 256 MiB across all projects. Beyond
+  that the oldest entries of earlier sessions go first, and only after the newer one is safely written. Entries of a
+  running app are never removed to make room; if there is no space left, the app says that edits aren't being kept.
+- Recovery data is plain text, readable only by your user account on macOS and Linux. Entries belong to the project's
+  folder, so they aren't offered after the folder is moved or renamed outside Pendulum.
+- A crash in the middle of a save can leave a hidden `.<name>.pendulum-….tmp` file next to the original. It is safe to
+  delete.
 
 ## Keyboard shortcuts
 
@@ -124,9 +150,12 @@ npm run qa:stop
 | `edit` | `<file> <line> <text>` | The state after the edit. Opens and shows the file first. |
 | `save` | `[<file>]` | The state after saving. Without a file, saves every file with unsaved changes. |
 | `open` | `<dir>`, `--main <file>` (default: the project's `pendulum.json`, else the one file that starts a document, `main.tex` or the only top-level `.tex` file) | The state once the project is on screen. Unsaved edits are dropped. |
+| `recover` | `<id> <restore\|keepBoth\|discard>` | The state after settling that entry of `recovery`. An interrupted move to the Trash is put back by any action. |
 | `close` | `--via window\|quit` (default `window`; `quit` is macOS only) | `{ asked }`. Closes the window, or quits, as the user would, so the app asks first when there are unsaved changes. |
 | `screenshot` | `--out <file.png>` | `{ path, width, height }`. |
 | `ping` | | `{ pid, branch, title, window, runDir, appDataDir }`. |
+| `kill` | | `{ killed, pid, runDir }`. Kills the app outright, as a crash would, and keeps its run folder. |
+| `start --resume` | as `start` | Starts again in the last run's folder, with the same project and app data. |
 | `stop` (`npm run qa:stop`) | | `{ stopped, pid }`, plus a `reason` when it left the process running. |
 
 Each reply is JSON on stdout. Errors are `{ "error": { "code", "message" } }` on stderr with exit code 1; the codes
@@ -134,8 +163,8 @@ are the core's (`notFound`, `pathRejected`, …) plus `timeout`, `notRendering`,
 The app runs commands one at a time, and `open` fails with `busy` while an edit, save or reload that timed out may
 still be writing to the current project.
 
-The state has `ready`, `workspace`, `error`, `activeFile`, `openFiles` (path, line count, `dirty`, and the text with
-`--text`), `unsavedChanges`, `compile.status`, `diagnostics`, `pdf` (status, file, page count, current page) and
+The state has `ready`, `workspace`, `error`, `activeFile`, `openFiles` (path, line count, `dirty`, `conflict`, and the
+text with `--text`), `unsavedChanges`, `recovery` (`edits` and `stranded`, each with the `id` that `recover` takes), `compile.status`, `diagnostics`, `pdf` (status, file, page count, current page) and
 `window` (`visible`, `rendering`). The app can't compile yet, so `compile.status` is always `notCompiled` and
 `diagnostics` is empty for now. The types are `QaState` in `src/platform/bindings.ts`, generated from
 `crates/pendulum-core/src/qa.rs`.
@@ -188,12 +217,16 @@ sends every request as one typed IPC command, `core_call`, carrying `{ command, 
 - **confines file access** to the project folder (sources) and the build output folder (PDFs). Paths must be plain
   `/`-separated relative paths; absolute paths, `..`, `.git` and symlinks that lead outside are rejected, for
   listing, create, move and trash as for reads, and listing, create, move and trash also refuse paths through a
-  symlinked folder. Saving replaces an existing source file atomically. Renaming or trashing a symlink acts on the
+  symlinked folder. Saving replaces an existing source file atomically,
+  and only while it still has the version (a hash of its contents) that the UI sends along. Renaming or trashing a symlink acts on the
   link, never on what it points to. The Trash only takes paths, so an entry is first moved through the checked
   folder handle into a fresh staging folder at the project's top level, and only that path is handed over;
 
 - **opens only folders the user picked**: `project.choose` shows the native folder picker from Rust, and
   `project.openRecent` accepts only a path already in the recent list, so the UI can't name a folder itself;
+- **keeps unsaved text** for the UI (`recovery.write`) in the app's data folder, one entry per open document. Each
+  running app holds a lock on its session, so another one never offers or removes entries still in use. See
+  `crates/pendulum-core/src/recovery.rs`;
 - **asks the UI before closing**: on a quit or a closed window the host keeps the app open and sends the page an event;
   the page answers with `app.close` once nothing is left to save. If the page doesn't react within five seconds, a
   native dialog offers to close anyway or keep waiting. See `src-tauri/src/closing.rs`;
