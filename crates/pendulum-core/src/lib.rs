@@ -5,6 +5,7 @@
 //! ([`process`]) policies. Nothing here depends on Tauri, so other transports can reuse it.
 
 pub mod artifacts;
+mod atomic;
 pub mod contract;
 pub mod dispatch;
 pub mod error;

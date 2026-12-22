@@ -4,11 +4,11 @@
 //! The UI can only reopen folders listed here: a path it sends must match an entry exactly, so it
 //! can't open a folder the user never picked.
 
+use crate::atomic;
 use crate::error::{CoreError, ErrorCode};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use std::fs;
-use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
 use ts_rs::TS;
@@ -106,17 +106,9 @@ impl RecentStore {
     /// Write the whole list through a temporary file, so it is never left half-written.
     fn write(&self, projects: Vec<StoredProject>) -> Result<(), CoreError> {
         let io = |_| CoreError::new(ErrorCode::Io, "the recent projects list could not be saved");
-        fs::create_dir_all(&self.dir).map_err(io)?;
         let stored = Stored { version: RECENT_VERSION, projects };
         let text = serde_json::to_vec_pretty(&stored)
             .map_err(|_| CoreError::new(ErrorCode::Io, "recent projects did not serialize"))?;
-        let temp = self.dir.join(format!(".{RECENT_FILE}.{}.tmp", std::process::id()));
-        let written = fs::File::create(&temp)
-            .and_then(|mut f| f.write_all(&text).and_then(|()| f.sync_all()))
-            .and_then(|()| fs::rename(&temp, self.file()));
-        if written.is_err() {
-            let _ = fs::remove_file(&temp);
-        }
-        written.map_err(io)
+        atomic::write(&self.file(), &text).map_err(io)
     }
 }
