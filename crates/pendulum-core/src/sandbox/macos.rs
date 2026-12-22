@@ -16,7 +16,32 @@ const SANDBOX_EXEC: &str = "/usr/bin/sandbox-exec";
 /// Runtime libraries, programs and fonts every build may read. `/System`, `/usr/lib` and
 /// `/usr/share` come with the imported base profile.
 const SYSTEM_PROGRAMS: &[&str] = &["/bin", "/sbin", "/usr/bin", "/usr/sbin", "/usr/libexec", "/Library/Perl"];
-const SYSTEM_DATA: &[&str] = &["/Library/Fonts", "/private/etc/localtime", "/private/etc/ssl/openssl.cnf"];
+const SYSTEM_DATA: &[&str] = &[
+    "/Library/Fonts",
+    // Whether Xcode's license was accepted. Its tools check.
+    "/Library/Preferences/com.apple.dt.Xcode.plist",
+    "/private/etc/localtime",
+    "/private/etc/ssl/openssl.cnf",
+    "/private/var/select",
+];
+
+/// Apple's command line tools, if they are installed: the folder itself and the one to give access to.
+/// TeX Live's Biber takes itself apart with `lipo`, which `/usr/bin` only forwards to these.
+fn developer_tools() -> Option<(PathBuf, PathBuf)> {
+    let small = PathBuf::from("/Library/Developer/CommandLineTools");
+    if small.join("usr/bin/lipo").is_file() {
+        return Some((small.clone(), small));
+    }
+    let chosen = std::fs::read_link("/var/db/xcode_select_link").ok();
+    let dir =
+        chosen.into_iter().chain([PathBuf::from("/Applications/Xcode.app/Contents/Developer")]).find_map(|dir| {
+            let dir = std::fs::canonicalize(dir).ok()?;
+            dir.ends_with("Contents/Developer").then_some(dir)
+        })?;
+    // Xcode's tools use libraries from the rest of the app.
+    let app = dir.parent()?.to_path_buf();
+    Some((dir, app))
+}
 
 /// The profile up to the per-build folders. Later rules win.
 ///
@@ -207,6 +232,9 @@ fn profile(access: &Access, marker: &Marker) -> (String, Vec<(String, OsString)>
     for dir in SYSTEM_PROGRAMS {
         allow(&format!("{READ}|{RUN}"), Path::new(dir));
     }
+    if let Some((_, dir)) = developer_tools() {
+        allow(&format!("{READ}|{RUN}"), &dir);
+    }
     for path in SYSTEM_DATA {
         allow(READ, Path::new(path));
     }
@@ -246,7 +274,7 @@ pub fn print_files(given: &Path, secret: &Path) -> (PathBuf, Vec<OsString>) {
 }
 
 pub fn base_env() -> Vec<(OsString, OsString)> {
-    vec![]
+    developer_tools().map(|(dir, _)| ("DEVELOPER_DIR".into(), dir.into())).into_iter().collect()
 }
 
 pub fn system_dirs() -> Vec<PathBuf> {

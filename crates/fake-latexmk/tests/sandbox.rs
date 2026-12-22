@@ -200,6 +200,28 @@ fn a_build_cannot_change_anything_outside_its_writable_folders() {
     }
 }
 
+/// TeX Live's Biber for macOS runs these to unpack itself.
+#[cfg(target_os = "macos")]
+#[test]
+fn a_build_can_use_apples_command_line_tools() {
+    let tools = std::process::Command::new("/usr/bin/xcode-select").arg("-p").output().unwrap();
+    if !tools.status.success() {
+        println!("NOT INSTALLED command line tools");
+        return;
+    }
+    let bench = Bench::new();
+    let thin = bench.output.join("thin");
+    let script = "/usr/bin/xcode-select -p && /usr/bin/lipo /usr/bin/true -thin x86_64 -output \"$OUT\"";
+    let mut env = sandbox::base_env();
+    env.push(("OUT".into(), thin.clone().into()));
+    env.push(("TMPDIR".into(), bench.output.clone().into()));
+    let job =
+        Job { program: "/bin/sh".into(), args: vec!["-c".into(), script.into()], cwd: bench.project.clone(), env };
+    let done = sandbox::run(&job, &bench.access(), &Limits::default(), &AtomicBool::new(false)).unwrap();
+    assert_eq!(done.end, End::Exited(Some(0)), "{}", String::from_utf8_lossy(&done.stderr));
+    assert!(thin.is_file());
+}
+
 /// Otherwise the next build would be allowed to write wherever the link points.
 #[test]
 fn a_build_cannot_swap_its_output_folder_for_a_link() {
