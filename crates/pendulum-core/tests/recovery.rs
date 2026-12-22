@@ -15,7 +15,7 @@ use std::fs;
 use std::io::{BufRead, BufReader, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
-use std::time::{Duration, SystemTime};
+use std::time::{Duration, Instant, SystemTime};
 
 const ROLE: &str = "PENDULUM_TEST_APP_ROLE";
 const DIR: &str = "PENDULUM_TEST_APP_DIR";
@@ -171,26 +171,28 @@ fn killing_the_app_during_a_save_leaves_the_old_or_the_new_file_whole() {
     let old = "old\n".repeat(BIG / 4);
     let machine = Machine::new(&[("main.tex", &old)]);
     let whole = [old.clone(), "a".repeat(BIG), "b".repeat(BIG)];
+    let others = || -> Vec<PathBuf> {
+        let files = fs::read_dir(machine.root.path().join("project")).unwrap();
+        files.map(|f| f.unwrap().path()).filter(|f| !f.ends_with("main.tex")).collect()
+    };
     let mut interrupted = 0;
-    // Go on until some kills are known to have come in the middle of a write.
-    for round in 0..200 {
+    for round in 0..20 {
         let child = machine.start("save");
-        std::thread::sleep(Duration::from_micros(500 + round * 1300 % 40_000));
+        // The new contents go to a file next to the old one: kill once it is there, a little later each round.
+        let started = Instant::now();
+        while others().is_empty() && started.elapsed() < Duration::from_secs(30) {}
+        let writing = started.elapsed() < Duration::from_secs(30);
+        std::thread::sleep(Duration::from_micros(round * 250));
         kill(child);
+        assert!(writing, "round {round}: nothing was written");
         let text = machine.text("main.tex");
         assert!(whole.contains(&text), "round {round}: {} bytes of a mix", text.len());
-        for file in fs::read_dir(machine.root.path().join("project")).unwrap() {
-            let file = file.unwrap();
-            if file.file_name() != "main.tex" {
-                interrupted += 1;
-                fs::remove_file(file.path()).unwrap();
-            }
-        }
-        if interrupted >= 5 {
-            return;
+        for file in others() {
+            interrupted += 1;
+            fs::remove_file(file).unwrap();
         }
     }
-    panic!("only {interrupted} kills came during a write");
+    assert!(interrupted >= 5, "only {interrupted} kills came during a write");
 }
 
 #[test]
