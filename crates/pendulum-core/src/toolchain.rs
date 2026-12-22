@@ -5,6 +5,7 @@
 //! else: no document is read or built. Executables are kept as absolute [`PathBuf`]s found in
 //! known folders, and the UI only ever sees them as text to show.
 
+use crate::biber;
 use crate::build::{BIBER_BLOCKED, TexInstallation};
 use crate::error::CoreError;
 use crate::process::{Program, ToolchainSearch, authorize, find_program, parse_version, run_at};
@@ -263,7 +264,7 @@ impl Toolchain {
         let engine = engine_program(settings.engine);
         let installation = self.installation(engine);
         let tools = Program::ALL.into_iter().map(|p| self.tool_status(p)).collect();
-        let mut issues = self.issues(settings, engine, installation.as_ref());
+        let mut issues = self.issues(settings, engine, installation.as_ref(), isolation.is_ok());
         if let Err(problem) = isolation {
             let message = problem.message.clone();
             issues.push(ToolchainIssue { severity: Severity::Error, setting: None, program: None, message });
@@ -278,6 +279,7 @@ impl Toolchain {
         settings: &ProjectSettings,
         engine: Program,
         installation: Option<&(Program, Distribution)>,
+        isolated: bool,
     ) -> Vec<ToolchainIssue> {
         let kind = installation.map(|(_, d)| d.kind);
         let mut issues = Vec::new();
@@ -360,9 +362,9 @@ impl Toolchain {
         }
 
         let bibtex = self.ready(Program::Bibtex);
-        let biber = self.ready(Program::Biber);
+        let biber_ready = self.ready(Program::Biber);
         let chosen = match settings.bibliography {
-            Bibliography::Bibtex => Some((Program::Bibtex, "BibTeX", "Biber", biber)),
+            Bibliography::Bibtex => Some((Program::Bibtex, "BibTeX", "Biber", biber_ready)),
             Bibliography::Biber => Some((Program::Biber, "Biber", "BibTeX", bibtex)),
             Bibliography::Auto | Bibliography::None => None,
         };
@@ -381,11 +383,10 @@ impl Toolchain {
                 format!("{problem} {}{instead}.", package_hint(kind, program).trim_end_matches('.')),
             );
         }
-        // Checking the isolation prepared it, if that is possible.
-        #[cfg(windows)]
-        let blocked = self.path(Program::Biber).is_some_and(|path| !crate::biber::can_build(path));
-        #[cfg(not(windows))]
-        let blocked = false;
+        // Checking the isolation prepares Biber for it, so only a check that passed says anything.
+        let blocked = isolated
+            && self.ready(Program::Latexmk)
+            && self.path(Program::Biber).is_some_and(|path| !biber::can_build(path));
         if blocked {
             let way_out = "If the document uses biblatex, give it the option backend=bibtex";
             match settings.bibliography {
@@ -405,7 +406,7 @@ impl Toolchain {
             }
         }
         if settings.bibliography == Bibliography::Auto {
-            match (bibtex, biber) {
+            match (bibtex, biber_ready) {
                 (false, false) => add(
                     Severity::Warning,
                     Some("bibliography"),

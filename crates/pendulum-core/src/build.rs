@@ -355,4 +355,34 @@ mod tests {
         assert!(!build(true).args(&tex).contains(&"-norc".into()));
         assert_eq!(shell_escape(&build(true)), "t");
     }
+
+    #[test]
+    fn latexmk_starts_the_prepared_biber() {
+        let build = Build {
+            project: "/p".into(),
+            main_file: "main.tex".into(),
+            engine: Engine::Pdflatex,
+            bibliography: Bibliography::Auto,
+            trust_settings: true,
+            output: "/w/out".into(),
+            cache: "/w/cache".into(),
+        };
+        let tex = |biber| TexInstallation {
+            latexmk: "/t/latexmk".into(),
+            bins: vec![],
+            folders: vec![],
+            home_tree: None,
+            biber,
+        };
+        let command = |tex: &TexInstallation| {
+            build.env(tex, Path::new("/tmp/x")).into_iter().find(|(key, _)| key == "PENDULUM_BIBER")
+        };
+        let prepared = tex(Biber::Prepared("/a b".into()));
+        assert!(build.args(&prepared).contains(&r"$biber=~s/\Abiber\b/$ENV{PENDULUM_BIBER}/".into()));
+        let (_, value) = command(&prepared).unwrap();
+        assert!(value.to_string_lossy().starts_with("\"/a b"), "{value:?}");
+        let installed = tex(Biber::Installed);
+        assert!(!build.args(&installed).contains(&"-e".into()));
+        assert_eq!(command(&installed), None);
+    }
 }

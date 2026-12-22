@@ -116,6 +116,12 @@ fn starter(perl: &[u8], library: &str) -> Option<Vec<u8>> {
 #[cfg(windows)]
 pub use windows::{can_build, prepare};
 
+/// Whether builds can use this Biber. Other sandboxes run it as it is.
+#[cfg(not(windows))]
+pub fn can_build(_biber: &Path) -> bool {
+    true
+}
+
 #[cfg(windows)]
 mod windows {
     use super::*;
@@ -133,7 +139,12 @@ mod windows {
 
     /// Whether builds can use this Biber: as it is, or since [`prepare`] made a copy that works.
     pub fn can_build(biber: &Path) -> bool {
-        sandbox::can_run(biber) || folder_for(biber).is_some_and(|dir| dir.is_dir())
+        sandbox::can_run(biber) || folder_for(biber).is_some_and(|dir| is_complete(&dir))
+    }
+
+    /// Not when a virus scanner or a cleaner took its programs away: then it is made again.
+    fn is_complete(dir: &Path) -> bool {
+        [STARTER, SCRIPT].iter().all(|name| dir.join(name).is_file())
     }
 
     /// Where the prepared copy of this Biber belongs: a folder for where it is installed, and one in
@@ -157,9 +168,15 @@ mod windows {
         static ONE_AT_A_TIME: Mutex<()> = Mutex::new(());
         let _guard = ONE_AT_A_TIME.lock().unwrap_or_else(|e| e.into_inner());
         let dir = folder_for(biber).ok_or("there is no folder to unpack it to")?;
-        if dir.is_dir() {
+        if is_complete(&dir) {
             return Ok(dir);
         }
+        // Another copy of the app may have made it meanwhile, which can get in the way here.
+        make(biber, &dir).or_else(|why| if is_complete(&dir) { Ok(()) } else { Err(why) })?;
+        Ok(dir)
+    }
+
+    fn make(biber: &Path, dir: &Path) -> Result<(), String> {
         let place = dir.parent().ok_or("there is no folder to unpack it to")?;
         fs::create_dir_all(place).map_err(|e| format!("{} can't be created: {e}", place.display()))?;
         let work = TempDir::new(place).map_err(|e| format!("a folder in {} can't be created: {e}", place.display()))?;
@@ -171,15 +188,14 @@ mod windows {
         fill(biber, work.path(), &ready)?;
         try_out(&ready)?;
 
-        // Copies of earlier versions.
+        // Copies of earlier versions, and what is left of a damaged one. `work` goes away at the end.
         for old in fs::read_dir(place).into_iter().flatten().flatten().filter(|old| old.path() != work.path()) {
             let _ = fs::rename(old.path(), work.path().join(old.file_name()));
         }
         // A virus scanner may still be reading the new files.
         for _ in 0..50 {
-            match fs::rename(&ready, &dir) {
-                Ok(()) => return Ok(dir),
-                Err(_) if dir.is_dir() => return Ok(dir), // from another copy of the app
+            match fs::rename(&ready, dir) {
+                Ok(()) => return Ok(()),
                 Err(_) => std::thread::sleep(Duration::from_millis(100)),
             }
         }

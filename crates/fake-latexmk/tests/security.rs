@@ -382,6 +382,40 @@ fn building_again_after_an_edit_updates_the_pdf() {
     }
 }
 
+/// Every project's builds run the Biber that was prepared for the sandbox, so no build may change it.
+#[cfg(windows)]
+#[test]
+fn a_trusted_build_cannot_change_the_prepared_biber() {
+    use fake_latexmk::projects::Engine;
+    if cached_tex_tools().is_none() {
+        return;
+    }
+    let Biber::Prepared(dir) = &support::tex_installation().biber else {
+        assert_ne!(std::env::var("PENDULUM_REQUIRE_BIBER").as_deref(), Ok("1"), "no prepared Biber");
+        return;
+    };
+    let work = tempfile::tempdir().unwrap();
+    let project = work.path().join("project");
+    fs::create_dir(&project).unwrap();
+    fs::write(project.join("main.tex"), "\\documentclass{article}\\begin{document}x\\end{document}\n").unwrap();
+    let rc = r#"
+        my ($dir) = $ENV{PENDULUM_BIBER} =~ /"(.+?)[\\\/]biber\.exe"/ or die;
+        print -r "$dir/biber.pl" ? "READ\n" : "NOT READ\n";
+        print open(my $new, '>', "$dir/lib/planted.pm") ? "CHANGED\n" : "KEPT\n";
+        print open(my $old, '>>', "$dir/biber.pl") ? "CHANGED\n" : "KEPT\n";
+        print unlink("$dir/biber.exe") ? "CHANGED\n" : "KEPT\n";
+        print rename($dir, "$dir-old") ? "CHANGED\n" : "KEPT\n";
+    "#;
+    fs::write(project.join(".latexmkrc"), rc).unwrap();
+    let folders = BuildFolders::create(&work.path().join("build"), &project);
+    let cancel = AtomicBool::new(false);
+    let done = app_build(&project, "main.tex", Engine::Pdflatex, true, &folders, &Limits::default(), &cancel);
+    let log = String::from_utf8_lossy(&done.stdout);
+    assert!(log.contains("READ") && !log.contains("NOT READ"), "{log}");
+    assert_eq!((log.matches("KEPT").count(), log.matches("CHANGED").count()), (4, 0), "{log}");
+    assert!(dir.join("biber.exe").is_file() && !dir.join("lib/planted.pm").exists());
+}
+
 /// Biber as TeX Live ships it unpacks a whole Perl into its cache and runs that.
 #[test]
 fn a_biblatex_project_builds_with_biber() {
@@ -393,9 +427,9 @@ fn a_biblatex_project_builds_with_biber() {
         return;
     }
     let work = tempfile::tempdir().unwrap();
-    let project = work.path().join("project");
+    let project = work.path().join("My Thèse");
     fs::create_dir(&project).unwrap();
-    fs::write(project.join("refs.bib"), "@book{a, title={Unpacked and Run}, author={Biber, B.}, date={2026}}\n")
+    fs::write(project.join("refs.bib"), "@book{a, title={Unpacked and Run}, author={Bibér, Zoë}, date={2026}}\n")
         .unwrap();
     let source = "\\documentclass{article}\n\\usepackage[backend=biber]{biblatex}\n\\addbibresource{refs.bib}\n\\addbibresource{biblatex-examples.bib}\n\\begin{document}\n\\cite{a,knuth:ct}\n\\printbibliography\n\\end{document}\n";
     fs::write(project.join("main.tex"), source).unwrap();
@@ -491,4 +525,13 @@ fn check_stopping(program: &str, source: &str, by_timeout: bool) {
     assert!(*seen.lock().unwrap(), "{program} never ran\n{log}");
     assert_eq!(done.end, if by_timeout { End::TimedOut } else { End::Cancelled }, "{program}\n{log}");
     assert_eq!(processes_mentioning(&job), Vec::<String>::new(), "{program} is still running");
+}
+
+#[cfg(windows)]
+#[test]
+fn temporary_a_biblatex_2025() {
+    let biber = Path::new(r"C:\texlive\2025\bin\windows\biber.exe");
+    let started = std::time::Instant::now();
+    println!("2025: {:?} in {:.1?}", pendulum_core::biber::prepare(biber), started.elapsed());
+    assert!(pendulum_core::biber::can_build(biber));
 }
