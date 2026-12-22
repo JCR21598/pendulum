@@ -296,7 +296,7 @@ jobs:
         run: cargo test --workspace --locked
 
       - name: Run build sandbox tests
-        if: false # TEMPORARY
+        if: inputs.scope == 'sandbox' # otherwise part of the Rust tests above
         run: cargo test -p fake-latexmk --test sandbox --locked -- --nocapture
 
       # TeX Live, as tug.org ships it. Git for Windows brings pdftotext.
@@ -312,8 +312,6 @@ jobs:
           cp -r "$RUNNER_TEMP/tex/TinyTeX" /c/texlive/2026
           BIN=/c/texlive/2026/bin/windows
           "$BIN/tlmgr.bat" --repository "$TEXLIVE" install biber biblatex
-          mkdir /c/texlive/2025 # TEMPORARY
-          for p in biber tlperl; do curl -fsSL -o "$RUNNER_TEMP/$p.tar.xz" https://texlive.info/tlnet-archive/2025/12/04/tlnet/archive/$p.windows.tar.xz; (cd /c/texlive/2025 && 7z x -so "$(cygpath -w "$RUNNER_TEMP/$p.tar.xz")" | tar -xf -); done
           cygpath -w "$BIN" >> "$GITHUB_PATH"
           cygpath -w /mingw64/bin >> "$GITHUB_PATH"
 
@@ -322,7 +320,7 @@ jobs:
         env:
           PENDULUM_REQUIRE_TEX: "1"
           PENDULUM_REQUIRE_BIBER: "1"
-        run: cargo test -p fake-latexmk --test security --locked -- --nocapture --include-ignored bib
+        run: cargo test -p fake-latexmk --test security --locked -- --nocapture --include-ignored
 
       - name: Build Windows NSIS installer
         if: inputs.scope != 'sandbox'

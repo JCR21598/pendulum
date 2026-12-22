@@ -548,13 +548,3 @@ fn check_stopping(program: &str, source: &str, by_timeout: bool) {
     assert_eq!(done.end, if by_timeout { End::TimedOut } else { End::Cancelled }, "{program}\n{log}");
     assert_eq!(processes_mentioning(&job), Vec::<String>::new(), "{program} is still running");
 }
-
-#[cfg(windows)]
-#[test]
-fn temporary_a_biblatex_2025() {
-    let biber = Path::new(r"C:\texlive\2025\bin\windows\biber.exe");
-    let started = std::time::Instant::now();
-    println!("2025: {:?} in {:.1?}", pendulum_core::biber::prepare(biber), started.elapsed());
-    println!("2025: {:?} {:?}", pendulum_core::biber::prepared_version(biber), started.elapsed());
-    assert!(pendulum_core::biber::can_build(biber));
-}
