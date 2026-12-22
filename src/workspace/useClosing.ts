@@ -9,6 +9,8 @@ export interface ClosingWork {
   unsaved(): string[];
   /** Save `paths` and tell the user how it went. Resolves whether everything was written. */
   save(paths: string[]): Promise<boolean>;
+  /** The user chose to lose the unsaved changes: don't offer to recover them. */
+  discard(): Promise<void> | null;
   /** The app could not be closed. */
   failed(error: unknown): void;
 }
@@ -77,5 +79,12 @@ export function useClosing(platform: Platform, work: { readonly current: Closing
     else stop();
   }, [work, proceed, stop]);
 
-  return { closing, save, discard: close, cancel: stop };
+  /** Close without saving, or without waiting for writes under way. */
+  const discard = useCallback(async () => {
+    // What is still being written may fail, so then its recovery copy stays.
+    if (closing?.phase === "asking") await work.current.discard();
+    await close();
+  }, [closing, work, close]);
+
+  return { closing, save, discard, cancel: stop };
 }

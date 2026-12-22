@@ -14,6 +14,7 @@ pub mod names;
 pub mod process;
 pub mod qa;
 pub mod recent;
+pub mod recovery;
 pub mod scope;
 pub mod settings;
 pub mod toolchain;

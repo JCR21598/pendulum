@@ -3,6 +3,7 @@ import { act, cleanup, fireEvent, screen, waitFor, within } from "@testing-libra
 import userEvent from "@testing-library/user-event";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { Platform } from "../platform";
+import { versionOf } from "../test/fakePlatform";
 import { type FakeProject, fakeProject } from "../test/fakeProject";
 import { editor, editorView, expandPath, item, openWorkspace, typeInEditor } from "../test/workspace";
 
@@ -56,12 +57,12 @@ async function editBoth() {
 function deferredWrites(project: () => FakeProject) {
   const pending: Array<{ finish(): Promise<void>; fail(error: Error): Promise<void> }> = [];
   const writeText = (path: string, text: string) =>
-    new Promise<void>((resolve, reject) =>
+    new Promise<string>((resolve, reject) =>
       pending.push({
         finish: () =>
           act(async () => {
             project().entries.set(path, text);
-            resolve();
+            resolve(versionOf(text));
           }),
         fail: (error) => act(async () => reject(error)),
       }),

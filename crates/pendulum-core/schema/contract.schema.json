@@ -53,6 +53,23 @@
         }
       ]
     },
+    "CopyArgs": {
+      "additionalProperties": false,
+      "properties": {
+        "path": {
+          "description": "Where the file should go, project-relative.",
+          "type": "string"
+        },
+        "text": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "path",
+        "text"
+      ],
+      "type": "object"
+    },
     "CoreError": {
       "additionalProperties": false,
       "properties": {
@@ -91,6 +108,31 @@
         "metrics"
       ],
       "type": "object"
+    },
+    "DiskState": {
+      "description": "How the file on disk compares with the version an entry's text was edited from.",
+      "oneOf": [
+        {
+          "const": "unchanged",
+          "description": "Still that version: recovering replaces nothing newer.",
+          "type": "string"
+        },
+        {
+          "const": "changed",
+          "description": "Something else wrote it since, so there are two versions.",
+          "type": "string"
+        },
+        {
+          "const": "missing",
+          "description": "There is no file at that path any more.",
+          "type": "string"
+        },
+        {
+          "const": "unreadable",
+          "description": "It can't be read as text.",
+          "type": "string"
+        }
+      ]
     },
     "Distribution": {
       "properties": {
@@ -182,6 +224,11 @@
         {
           "const": "fileTooLarge",
           "description": "The file is over the size limit for its kind.",
+          "type": "string"
+        },
+        {
+          "const": "changedOnDisk",
+          "description": "The file's contents are not the ones the editor last read or saved: something else wrote it.",
           "type": "string"
         },
         {
@@ -286,6 +333,19 @@
         "path",
         "entries",
         "truncated"
+      ],
+      "type": "object"
+    },
+    "IdArgs": {
+      "additionalProperties": false,
+      "properties": {
+        "id": {
+          "description": "An id from `recovery.list`.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "id"
       ],
       "type": "object"
     },
@@ -466,6 +526,10 @@
     "QaOpenFile": {
       "additionalProperties": false,
       "properties": {
+        "conflict": {
+          "description": "Something else wrote or removed the file on disk, so saving waits for the user to choose.",
+          "type": "boolean"
+        },
         "dirty": {
           "description": "The editor's copy differs from the file on disk as last read or saved.",
           "type": "boolean"
@@ -490,7 +554,8 @@
       "required": [
         "path",
         "lines",
-        "dirty"
+        "dirty",
+        "conflict"
       ],
       "type": "object"
     },
@@ -542,6 +607,42 @@
         "error"
       ],
       "type": "string"
+    },
+    "QaRecoverAction": {
+      "oneOf": [
+        {
+          "const": "restore",
+          "description": "Open unsaved text in the editor, or put back an entry that was on its way to the Trash.",
+          "type": "string"
+        },
+        {
+          "const": "keepBoth",
+          "description": "Write unsaved text to a new file and leave the one on disk alone.",
+          "type": "string"
+        },
+        {
+          "const": "discard",
+          "description": "Delete unsaved text.",
+          "type": "string"
+        }
+      ]
+    },
+    "QaRecoverArgs": {
+      "additionalProperties": false,
+      "properties": {
+        "action": {
+          "$ref": "#/$defs/QaRecoverAction"
+        },
+        "id": {
+          "description": "An id from the state's `recovery`.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "id",
+        "action"
+      ],
+      "type": "object"
     },
     "QaReply": {
       "additionalProperties": false,
@@ -640,6 +741,10 @@
           "description": "The workspace has loaded: the source is in the editor and the PDF has settled (its first\npage is on screen, or it is missing or failed).",
           "type": "boolean"
         },
+        "recovery": {
+          "$ref": "#/$defs/Recovery",
+          "description": "What the recovery dialog offers."
+        },
         "unsavedChanges": {
           "description": "Some open file has changes that are not saved.",
           "type": "boolean"
@@ -663,6 +768,7 @@
         "ready",
         "openFiles",
         "unsavedChanges",
+        "recovery",
         "compile",
         "diagnostics",
         "pdf",
@@ -738,6 +844,23 @@
           "type": "object"
         },
         {
+          "description": "Settle one thing an interrupted session left behind, as the recovery dialog does.",
+          "properties": {
+            "args": {
+              "$ref": "#/$defs/QaRecoverArgs"
+            },
+            "command": {
+              "const": "recover",
+              "type": "string"
+            }
+          },
+          "required": [
+            "command",
+            "args"
+          ],
+          "type": "object"
+        },
+        {
           "description": "Load the workspace again from the core, dropping unsaved changes, and answer once it is\nready. The host sends this after switching the core to another project.",
           "properties": {
             "command": {
@@ -790,6 +913,90 @@
         "path",
         "name",
         "available"
+      ],
+      "type": "object"
+    },
+    "Recovery": {
+      "description": "What an interrupted session left behind in a project.",
+      "properties": {
+        "edits": {
+          "items": {
+            "$ref": "#/$defs/RecoveryEdit"
+          },
+          "type": "array"
+        },
+        "stranded": {
+          "items": {
+            "$ref": "#/$defs/StrandedEntry"
+          },
+          "type": "array"
+        }
+      },
+      "required": [
+        "edits",
+        "stranded"
+      ],
+      "type": "object"
+    },
+    "RecoveryEdit": {
+      "description": "Unsaved text an earlier session left behind.",
+      "properties": {
+        "disk": {
+          "$ref": "#/$defs/DiskState"
+        },
+        "diskSavedAt": {
+          "description": "When the file on disk was last written, in Unix milliseconds, if known.",
+          "format": "double",
+          "type": [
+            "number",
+            "null"
+          ]
+        },
+        "id": {
+          "type": "string"
+        },
+        "path": {
+          "type": "string"
+        },
+        "savedAt": {
+          "description": "When the text was last kept, in Unix milliseconds.",
+          "format": "double",
+          "type": "number"
+        }
+      },
+      "required": [
+        "id",
+        "path",
+        "savedAt",
+        "disk"
+      ],
+      "type": "object"
+    },
+    "RecoveryWrite": {
+      "additionalProperties": false,
+      "description": "Unsaved text to keep, as the UI sends it.",
+      "properties": {
+        "id": {
+          "description": "The entry to create or replace: 32 lowercase hex digits, chosen by the UI per open file.",
+          "type": "string"
+        },
+        "path": {
+          "description": "The file's project-relative path.",
+          "type": "string"
+        },
+        "text": {
+          "type": "string"
+        },
+        "version": {
+          "description": "The version of the file on disk that the text was edited from.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "id",
+        "path",
+        "text",
+        "version"
       ],
       "type": "object"
     },
@@ -848,13 +1055,31 @@
         },
         {
           "additionalProperties": false,
-          "description": "Replace the contents of an existing UTF-8 source file in the project folder.",
+          "description": "Replace the contents of an existing UTF-8 source file in the project folder. Fails with\n`changedOnDisk` unless the file still is the `version` the text was edited from.",
           "properties": {
             "args": {
               "$ref": "#/$defs/TextFile"
             },
             "command": {
               "const": "file.writeText",
+              "type": "string"
+            }
+          },
+          "required": [
+            "command",
+            "args"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "Write text to a new file at the path or, if that is taken or its folder is gone, near it.\nNever replaces an existing entry. The reply says where it went.",
+          "properties": {
+            "args": {
+              "$ref": "#/$defs/CopyArgs"
+            },
+            "command": {
+              "const": "file.writeCopy",
               "type": "string"
             }
           },
@@ -945,6 +1170,92 @@
             },
             "command": {
               "const": "entry.trash",
+              "type": "string"
+            }
+          },
+          "required": [
+            "command",
+            "args"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "Put back an entry whose move to the Trash was interrupted, as `recovery.list` names it.\nNever replaces an existing entry. The reply says where it went.",
+          "properties": {
+            "args": {
+              "$ref": "#/$defs/IdArgs"
+            },
+            "command": {
+              "const": "entry.putBack",
+              "type": "string"
+            }
+          },
+          "required": [
+            "command",
+            "args"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "List what an interrupted session left behind in this project: unsaved text, and entries on\ntheir way to the Trash. Entries the UI itself is keeping (`recovery.write`) are listed too.",
+          "properties": {
+            "command": {
+              "const": "recovery.list",
+              "type": "string"
+            }
+          },
+          "required": [
+            "command"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "Read the unsaved text of one entry; `version` is the one on disk it was edited from.",
+          "properties": {
+            "args": {
+              "$ref": "#/$defs/IdArgs"
+            },
+            "command": {
+              "const": "recovery.read",
+              "type": "string"
+            }
+          },
+          "required": [
+            "command",
+            "args"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "Keep a file's unsaved text in the app's data folder until it is saved or discarded.",
+          "properties": {
+            "args": {
+              "$ref": "#/$defs/RecoveryWrite"
+            },
+            "command": {
+              "const": "recovery.write",
+              "type": "string"
+            }
+          },
+          "required": [
+            "command",
+            "args"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "Delete one entry of unsaved text.",
+          "properties": {
+            "args": {
+              "$ref": "#/$defs/IdArgs"
+            },
+            "command": {
+              "const": "recovery.discard",
               "type": "string"
             }
           },
@@ -1142,6 +1453,39 @@
           "type": "object"
         },
         {
+          "description": "A file was written.",
+          "properties": {
+            "data": {
+              "$ref": "#/$defs/WrittenFile"
+            },
+            "kind": {
+              "const": "written",
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind",
+            "data"
+          ],
+          "type": "object"
+        },
+        {
+          "properties": {
+            "data": {
+              "$ref": "#/$defs/Recovery"
+            },
+            "kind": {
+              "const": "recovery",
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind",
+            "data"
+          ],
+          "type": "object"
+        },
+        {
           "properties": {
             "data": {
               "$ref": "#/$defs/ToolchainStatus"
@@ -1287,6 +1631,34 @@
         }
       ]
     },
+    "StrandedEntry": {
+      "description": "An entry that was on its way to the Trash when the app was interrupted: see\n[`Scope::trash_entry`].",
+      "properties": {
+        "id": {
+          "description": "Names the entry for [`Scope::put_back`].",
+          "type": "string"
+        },
+        "kind": {
+          "$ref": "#/$defs/EntryKind"
+        },
+        "name": {
+          "type": "string"
+        },
+        "path": {
+          "description": "Where it was, project-relative, if that was recorded.",
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "id",
+        "name",
+        "kind"
+      ],
+      "type": "object"
+    },
     "TextFile": {
       "additionalProperties": false,
       "properties": {
@@ -1296,11 +1668,16 @@
         },
         "text": {
           "type": "string"
+        },
+        "version": {
+          "description": "Names the contents on disk ([`crate::files::version_of`]): those read, or, in a write, those\nthe text was edited from.",
+          "type": "string"
         }
       },
       "required": [
         "path",
-        "text"
+        "text",
+        "version"
       ],
       "type": "object"
     },
@@ -1435,6 +1812,10 @@
     },
     "WorkspaceInfo": {
       "properties": {
+        "autosave": {
+          "description": "Whether edits are saved by themselves. Not in the bundled sample, which is part of the app.",
+          "type": "boolean"
+        },
         "location": {
           "description": "The project folder's absolute path as it was opened (as the recent list records it), to show\nthe user where the project lives.",
           "type": "string"
@@ -1463,7 +1844,27 @@
       "required": [
         "name",
         "location",
-        "settings"
+        "settings",
+        "autosave"
+      ],
+      "type": "object"
+    },
+    "WrittenFile": {
+      "properties": {
+        "path": {
+          "description": "Project-relative.",
+          "type": "string"
+        },
+        "version": {
+          "description": "The version now on disk; `null` for an entry that was put back.",
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "path"
       ],
       "type": "object"
     }

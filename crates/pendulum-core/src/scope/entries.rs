@@ -44,6 +44,30 @@ pub struct Listing {
     pub truncated: bool,
 }
 
+/// An entry that was on its way to the Trash when the app was interrupted: see
+/// [`Scope::trash_entry`].
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct StrandedEntry {
+    /// Names the entry for [`Scope::put_back`].
+    pub id: String,
+    pub name: String,
+    /// Where it was, project-relative, if that was recorded.
+    pub path: Option<String>,
+    pub kind: EntryKind,
+}
+
+/// Staging folders for the Trash, directly inside the root.
+const STAGE_PREFIX: &str = ".pendulum-trash-";
+/// Says, inside a staging folder, where its entry came from. The app holds a lock on it while it
+/// is working on the entry, so another one can tell an interrupted move from one under way.
+const ORIGIN_FILE: &str = ".pendulum-origin.json";
+
+#[derive(Serialize, Deserialize)]
+struct Origin {
+    path: String,
+}
+
 /// An entry's place: its parent folder, opened beneath the root, and its name in it.
 struct Located {
     dir: Dir,
@@ -117,6 +141,39 @@ impl Scope {
         written.map_err(changed(rel, "created"))
     }
 
+    /// Create a file holding `contents` without replacing anything: at `rel` if that is free, else
+    /// next to it under a name like `intro-recovered.tex`. If its folder is gone, the nearest one
+    /// above it that exists takes its place. Returns the path used.
+    pub fn create_copy(&self, rel: &str, contents: &[u8]) -> Result<String, CoreError> {
+        self.at_free_path(rel, |path| self.create_file_with(path, contents))
+    }
+
+    /// Run `create` for `rel`, then for other names near it, until one isn't taken.
+    fn at_free_path(&self, rel: &str, create: impl Fn(&str) -> Result<(), CoreError>) -> Result<String, CoreError> {
+        let mut folders = check_relative(rel)?;
+        let name = folders.pop().expect("check_relative returns at least one segment");
+        while !self.is_folder(&folders.join("/")) {
+            folders.pop();
+        }
+        let (stem, extension) = match name.rfind('.') {
+            Some(dot) if dot > 0 => name.split_at(dot),
+            _ => (name, ""),
+        };
+        for n in 0..1000 {
+            let name = match n {
+                0 => name.to_string(),
+                1 => format!("{stem}-recovered{extension}"),
+                n => format!("{stem}-recovered-{n}{extension}"),
+            };
+            let path = folders.iter().copied().chain([name.as_str()]).collect::<Vec<_>>().join("/");
+            match create(&path) {
+                Err(e) if e.code == ErrorCode::AlreadyExists => continue,
+                result => return result.map(|()| path),
+            }
+        }
+        Err(CoreError::new(ErrorCode::AlreadyExists, format!("no free name was found for {rel}")))
+    }
+
     /// Create an empty folder. Fails if anything already exists at `rel`.
     pub fn create_folder(&self, rel: &str) -> Result<(), CoreError> {
         let at = self.locate(rel)?;
@@ -163,6 +220,92 @@ impl Scope {
         })
     }
 
+    /// Entries left in staging folders by a move to the Trash that was interrupted, e.g. because the
+    /// app was killed. They are only looked at: nothing here deletes them. A staging folder with
+    /// nothing in it but the app's own record is removed.
+    pub fn stranded_entries(&self) -> Vec<StrandedEntry> {
+        let Ok(entries) = self.dir.entries() else { return Vec::new() };
+        let mut found = Vec::new();
+        for entry in entries.flatten() {
+            let Ok(stage_name) = entry.file_name().into_string() else { continue };
+            if !stage_name.starts_with(STAGE_PREFIX) {
+                continue;
+            }
+            let Ok(stage) = self.dir.open_dir_nofollow(&stage_name) else { continue };
+            let (recorded, path) = match stage.open(ORIGIN_FILE).map(|f| f.into_std()) {
+                Ok(origin) if matches!(origin.try_lock(), Err(std::fs::TryLockError::WouldBlock)) => continue,
+                Ok(origin) => (true, serde_json::from_reader::<_, Origin>(origin).ok().map(|o| o.path)),
+                Err(_) => (false, None),
+            };
+            let Ok(inside) = stage.entries() else { continue };
+            let mut empty = true;
+            for entry in inside {
+                let Ok(entry) = entry else {
+                    empty = false;
+                    continue;
+                };
+                if entry.file_name() == ORIGIN_FILE {
+                    continue;
+                }
+                empty = false;
+                let Ok(name) = entry.file_name().into_string() else { continue };
+                let kind = match entry.file_type() {
+                    Ok(t) if t.is_dir() => EntryKind::Folder,
+                    _ => EntryKind::File,
+                };
+                let path = path.clone().filter(|path| check_relative(path).is_ok());
+                found.push(StrandedEntry { id: format!("{stage_name}/{name}"), name, path, kind });
+            }
+            if empty && recorded {
+                self.remove_stage(&stage_name, stage);
+            }
+        }
+        found.sort_by(|a, b| a.id.cmp(&b.id));
+        found
+    }
+
+    /// Move an entry [`Scope::stranded_entries`] found back to where it was, or near it if
+    /// something else is there now: nothing is replaced. Returns its path.
+    pub fn put_back(&self, id: &str) -> Result<String, CoreError> {
+        let entry = self
+            .stranded_entries()
+            .into_iter()
+            .find(|e| e.id == id)
+            .ok_or_else(|| CoreError::new(ErrorCode::NotFound, "that item is no longer waiting to be put back"))?;
+        let (stage_name, _) = id.split_once('/').expect("ids are made with one");
+        let stage = self.dir.open_dir_nofollow(stage_name).map_err(opened(&entry.name))?;
+        let path = self.at_free_path(entry.path.as_deref().unwrap_or(&entry.name), |path| {
+            let to = self.locate(path)?;
+            rename_noreplace(&stage, &entry.name, &to.dir, &to.name).map_err(changed(path, "put back"))
+        })?;
+        self.remove_stage(stage_name, stage);
+        Ok(path)
+    }
+
+    /// Remove a staging folder, unless something besides the app's own record is in it.
+    fn remove_stage(&self, name: &str, stage: Dir) {
+        let only_record =
+            stage.entries().is_ok_and(|mut entries| entries.all(|e| e.is_ok_and(|e| e.file_name() == ORIGIN_FILE)));
+        if only_record {
+            let _ = stage.remove_file(ORIGIN_FILE);
+            drop(stage); // Windows can't remove a folder that is still open.
+            let _ = self.dir.remove_dir(name);
+        }
+    }
+
+    /// Record in a staging folder where its entry comes from, and hold on to the record. Best effort:
+    /// a full disk must not keep the user from making room on it.
+    fn record_origin(&self, stage: &Dir, at: &Located) -> Option<std::fs::File> {
+        let parent = at.parent.to_str()?.replace(std::path::MAIN_SEPARATOR, "/");
+        let path = if parent.is_empty() { at.name.clone() } else { format!("{parent}/{}", at.name) };
+        let mut options = OpenOptions::new();
+        options.write(true).create_new(true).follow(FollowSymlinks::No);
+        let mut file = stage.open_with(ORIGIN_FILE, &options).ok()?.into_std();
+        let _ = file.try_lock();
+        let _ = file.write_all(&serde_json::to_vec(&Origin { path }).ok()?).and_then(|()| file.sync_all());
+        Some(file)
+    }
+
     /// Move a file or folder to the Trash through `trash`, which, like the OS Trash, only takes a
     /// path. The root itself can't be named.
     ///
@@ -170,6 +313,9 @@ impl Scope {
     /// entry is first moved, through the folder handle opened during the check, into a new staging
     /// folder directly inside the root. Only that folder's path goes to the Trash, once it is
     /// confirmed to still be the folder made for it. If the Trash fails, the entry is moved back.
+    ///
+    /// If the app is interrupted on the way, the entry stays in the staging folder, along with a
+    /// record of where it was, for [`Scope::stranded_entries`] to find.
     ///
     /// The Trash still looks that path up itself, after the check, so something that can rename
     /// folders at the project's top level could swap the staging folder in between. Closing that
@@ -189,9 +335,10 @@ impl Scope {
         at.dir.symlink_metadata(&at.name).map_err(opened(rel))?;
         let failed = || CoreError::new(ErrorCode::Io, format!("{rel} could not be moved to the Trash"));
         let (stage_name, stage) = self.create_stage().map_err(changed(rel, "moved to the Trash"))?;
+        let origin = self.record_origin(&stage, &at);
         if let Err(e) = rename_noreplace(&at.dir, &at.name, &stage, &at.name) {
-            drop(stage); // Windows can't remove a folder that is still open.
-            let _ = self.dir.remove_dir(&stage_name);
+            drop(origin);
+            self.remove_stage(&stage_name, stage);
             return Err(match e.kind() {
                 ErrorKind::CrossesDevices => CoreError::new(
                     ErrorCode::Io,
@@ -213,8 +360,8 @@ impl Scope {
                 format!("{rel} could not be moved to the Trash or back; it is in the hidden folder {stage_name}"),
             ));
         }
-        drop(stage); // Windows can't remove a folder that is still open.
-        let _ = self.dir.remove_dir(&stage_name);
+        drop(origin);
+        self.remove_stage(&stage_name, stage);
         trashed
     }
 
@@ -222,7 +369,7 @@ impl Scope {
     fn create_stage(&self) -> io::Result<(String, Dir)> {
         static COUNTER: AtomicU64 = AtomicU64::new(0);
         loop {
-            let name = format!(".pendulum-trash-{}-{}", std::process::id(), COUNTER.fetch_add(1, Ordering::Relaxed));
+            let name = format!("{STAGE_PREFIX}{}-{}", std::process::id(), COUNTER.fetch_add(1, Ordering::Relaxed));
             match self.dir.create_dir(&name) {
                 Ok(()) => return Ok((name.clone(), self.dir.open_dir_nofollow(&name)?)),
                 Err(e) if e.kind() == ErrorKind::AlreadyExists => continue,
@@ -327,7 +474,7 @@ fn is_hidden(name: &str) -> bool {
     name.eq_ignore_ascii_case(".git")
         || name == ".DS_Store"
         || (name.starts_with('.') && name.contains(".pendulum-") && name.ends_with(".tmp"))
-        || name.starts_with(".pendulum-trash-")
+        || name.starts_with(STAGE_PREFIX)
 }
 
 /// Map a failed create, rename or move to an error the UI can explain.

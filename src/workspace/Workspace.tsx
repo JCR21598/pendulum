@@ -4,12 +4,15 @@ import {
   type EntryKind,
   type Platform,
   PlatformError,
+  type QaRecoverAction,
+  type Recovery,
   type SettingsUpdate,
   type TextFile,
   usePlatform,
   type WorkspaceInfo,
 } from "../platform";
 import type { QaTarget } from "../qa/bridge";
+import { Autosave, AUTOSAVE_TIMINGS, type AutosaveTimings } from "./autosave";
 import { CompileSettingsDialog, ToolchainBadge, type ToolchainState } from "./CompileSettings";
 import { ClosingDialog, ConfirmDialog, PathDialog, SaveChangesDialog } from "./dialogs";
 import { Documents, NO_OPEN_FILES, type OpenFiles, type TakeTurn, type WriteText } from "./documents";
@@ -19,6 +22,7 @@ import { hasMod, isMac, modLabel } from "./keys";
 import { PdfPane, type PdfHandle, type PdfTimings } from "./PdfPane";
 import { ProjectMenu } from "./ProjectMenu";
 import { workspaceQaTarget } from "./qaTarget";
+import { ConflictDialog, Conflicts, RecoveryDialog, type Resolution } from "./recovery";
 import { FileTree, type TreeCommand, type TreeHandle } from "./tree/FileTree";
 import { isWithin, joinPath, nameOf, parentOf, rebase } from "./tree/paths";
 import { useProjectTree } from "./tree/useProjectTree";
@@ -42,6 +46,8 @@ export interface Loaded {
   pdf: PdfSource;
   timings: LoadTimings;
   documents: Documents;
+  /** What an interrupted session left behind, until it is settled. */
+  recovery: Recovery;
 }
 
 type LoadState = { status: "loading" } | { status: "error"; message: string } | { status: "ready"; loaded: Loaded };
@@ -66,7 +72,19 @@ type Dialog =
   | { kind: "trash"; path: string; entry: EntryKind; unsaved: string[] }
   | { kind: "discard"; unsaved: string[]; run: () => void }
   | { kind: "compile" }
+  | { kind: "conflict"; path: string }
   | { kind: "close"; path: string };
+
+const NOTHING_TO_RECOVER: Recovery = { edits: [], stranded: [] };
+const countRecovery = ({ edits, stranded }: Recovery) => edits.length + stranded.length;
+
+/** What there is to recover, leaving out what `documents` itself keeps. Measurements never recover. */
+async function readRecovery(platform: Platform, documents: Documents): Promise<Recovery> {
+  if (platform.diagnostics !== "off") return NOTHING_TO_RECOVER;
+  const { edits, stranded } = await platform.listRecovery();
+  const own = new Set(documents.ids());
+  return { edits: edits.filter(({ id }) => !own.has(id)), stranded };
+}
 
 async function timed<T>(work: Promise<T>): Promise<[T, number]> {
   const started = performance.now();
@@ -100,15 +118,19 @@ async function readSource(platform: Platform, path: string | null): Promise<Text
 
 async function loadWorkspace(platform: Platform): Promise<Loaded> {
   const [info, workspaceMs] = await timed(platform.openWorkspace());
-  const [[read, sourceMs], [pdf, pdfMs]] = await Promise.all([
+  const documents = new Documents();
+  const [[read, sourceMs], [pdf, pdfMs], recovery] = await Promise.all([
     timed(readSource(platform, info.mainFile)),
     timed(readPdf(platform, info.pdfFile)),
+    readRecovery(platform, documents).catch((error: unknown) => {
+      console.error("What the last session left behind can't be listed:", error);
+      return NOTHING_TO_RECOVER;
+    }),
   ]);
   const source = typeof read === "string" ? null : read;
   const sourceError = typeof read === "string" ? read : null;
-  const documents = new Documents();
-  if (source) documents.open(source.path, createEditorState(source.path, source.text));
-  return { info, source, sourceError, pdf, timings: { workspaceMs, sourceMs, pdfMs }, documents };
+  if (source) documents.open(source.path, createEditorState(source.path, source.text), source.version);
+  return { info, source, sourceError, pdf, timings: { workspaceMs, sourceMs, pdfMs }, documents, recovery };
 }
 
 function useLayoutStorage(): Storage | undefined {
@@ -265,7 +287,7 @@ function SettingsIssues({ info, onOpen }: { info: WorkspaceInfo; onOpen(): void 
 /** "chapter 1" for top-level paths, "chapters/chapter 1" otherwise: where something is going. */
 const folderLabel = (folder: string) => (folder === "" ? "the project folder" : folder);
 
-export function Workspace() {
+export function Workspace({ timings = AUTOSAVE_TIMINGS }: { timings?: AutosaveTimings }) {
   const platform = usePlatform();
   const [state, setState] = useState<LoadState>({ status: "loading" });
   const [generation, setGeneration] = useState(0);
@@ -282,6 +304,8 @@ export function Workspace() {
   const [notice, setNotice] = useState<Notice | null>(null);
   /** Another project is opening: edits and file operations wait until it is loaded. */
   const [switching, setSwitching] = useState(false);
+  /** The recovery dialog is on screen. */
+  const [recovering, setRecovering] = useState(false);
   const treeRef = useRef<TreeHandle>(null);
   /** Counts finished renames, moves and trashes, so reads that straddle one can be dropped. */
   const moves = useRef(0);
@@ -302,6 +326,8 @@ export function Workspace() {
   const pdfRef = useRef<PdfHandle>(null);
   /** Mirrors `switching` for saves that wait their turn: none may start once a switch begins. */
   const switchingRef = useRef(false);
+  /** Saves and keeps the open files' changes. `null` while loading, and in measurement runs. */
+  const autosave = useRef<Autosave | null>(null);
   // The latest load, PDF progress and active file, for code outside React's render (QA).
   const live = useRef<{ load: LoadState; pdf: PdfProgress; activePath: string | null }>({
     load: state,
@@ -345,6 +371,7 @@ export function Workspace() {
         setSelected(source?.path ?? null);
         const { sourceError } = next.loaded;
         setNotice(sourceError ? { tone: "error", text: sourceError } : null);
+        setRecovering(countRecovery(next.loaded.recovery) > 0);
       } else if (next.status === "error") {
         live.current.pdf = { status: "error", message: next.message };
       }
@@ -382,12 +409,11 @@ export function Workspace() {
 
   /** Replace the loaded workspace in place (same documents), keeping QA's view in step. */
   const patchLoaded = useCallback((patch: (loaded: Loaded) => Loaded) => {
-    setState((prev) => {
-      if (prev.status !== "ready") return prev;
-      const next: LoadState = { status: "ready", loaded: patch(prev.loaded) };
-      live.current.load = next;
-      return next;
-    });
+    const current = live.current.load;
+    if (current.status !== "ready") return;
+    const next: LoadState = { status: "ready", loaded: patch(current.loaded) };
+    live.current.load = next;
+    setState((prev) => (prev.status === "ready" ? next : prev));
   }, []);
 
   /** Detect the toolchain again. The last result stays until the new one is in. */
@@ -487,10 +513,10 @@ export function Workspace() {
     const gone = () => project.current !== at || !documents.has(path);
     const unlock = lockSettingsTab();
     try {
-      const { text } = await platform.readText(path);
+      const { text, version } = await platform.readText(path);
       if (gone()) return;
-      if (!documents.reload(path, text)) {
-        const text = `${SETTINGS_FILE} changed on disk while its tab has unsaved changes. Saving the tab replaces what is on disk.`;
+      if (!documents.reload(path, text, version)) {
+        const text = `${SETTINGS_FILE} changed on disk while its tab has unsaved changes. Choose which version to keep before saving it.`;
         setNotice({ tone: "error", text });
       }
     } catch (error) {
@@ -537,6 +563,70 @@ export function Workspace() {
     [inSettingsTurn, refreshInfo, settingsPath],
   );
 
+  /**
+   * A write for `Documents.save`. Saves wait their turn per file; one whose turn comes after a
+   * project switch began must not write, since the same relative path may now name a file in the
+   * other project.
+   */
+  const projectWriter = useCallback((): WriteText => {
+    const at = project.current;
+    return (path, text, version) =>
+      project.current !== at || switchingRef.current
+        ? Promise.reject(new Error(SWITCHING))
+        : platform.writeText(path, text, version);
+  }, [platform]);
+
+  const openedDocuments = state.status === "ready" ? state.loaded.documents : null;
+  useEffect(() => {
+    // Measurement runs type into the sample, which must stay as it is.
+    if (!openedDocuments || platform.diagnostics !== "off") return;
+    const documents = openedDocuments;
+    const at = project.current;
+    const current = new Autosave(
+      documents,
+      {
+        save: async (path) => {
+          const { load } = live.current;
+          if (project.current !== at || load.status !== "ready" || !load.loaded.info.autosave) return;
+          try {
+            await saveDocument(documents, path, projectWriter());
+          } catch (error) {
+            // A file in conflict with the disk is listed above the workspace instead.
+            if (project.current !== at || !documents.has(path) || documents.files().conflicts.has(path)) return;
+            const text = `${path} wasn't saved: ${message(error)}. Your changes are still in the editor.`;
+            setNotice({ tone: "error", text });
+          }
+        },
+        keep: (entry) => platform.writeRecovery(entry),
+        drop: (id) => platform.discardRecovery(id),
+        keepFailed: (path, error) => {
+          if (project.current !== at) return;
+          const text = `Unsaved changes in ${path} would be lost in a crash: ${message(error)}.`;
+          setNotice({ tone: "error", text });
+        },
+      },
+      timings,
+    );
+    autosave.current = current;
+    const stop = current.start();
+    return () => {
+      stop();
+      if (autosave.current === current) autosave.current = null;
+    };
+  }, [platform, openedDocuments, saveDocument, projectWriter, timings]);
+
+  /** Look again at what there is to recover, after some of it was settled. */
+  const refreshRecovery = useCallback(async () => {
+    const documents = openDocuments();
+    if (!documents) return;
+    const recovery = await readRecovery(platform, documents);
+    if (openDocuments() !== documents) return;
+    patchLoaded((l) => ({ ...l, recovery }));
+    if (countRecovery(recovery) === 0) setRecovering(false);
+  }, [platform, openDocuments, patchLoaded]);
+
+  const recoverLatest = useRef<(id: string, action: QaRecoverAction) => Promise<void>>(async () => {});
+
   const onPdfReady = useCallback(
     (pdf: PdfTimings) => {
       live.current.pdf = { status: "ready" };
@@ -562,20 +652,23 @@ export function Workspace() {
         activate,
         save: async (path) => {
           const documents = openDocuments();
-          return !!documents && saveDocument(documents, path, (at, text) => platform.writeText(at, text));
+          return !!documents && saveDocument(documents, path, projectWriter());
         },
+        recover: (id, action) => recoverLatest.current(id, action),
         reload: () => {
           project.current++;
           live.current = { load: { status: "loading" }, pdf: { status: "loading" }, activePath: null };
-          setGeneration((g) => g + 1);
+          // Edits that aren't saved are dropped, so they aren't offered for recovery either.
+          autosave.current?.hold("all");
+          void Promise.resolve(autosave.current?.dropAll()).then(() => setGeneration((g) => g + 1));
         },
       }),
-    [platform, openDocuments, saveDocument, activate],
+    [platform, openDocuments, saveDocument, projectWriter, activate],
   );
   useQaBridge(platform, qaTarget);
 
   const documents = loaded?.documents ?? null;
-  const { paths: openPaths, dirty } = useOpenFiles(documents);
+  const { paths: openPaths, dirty, conflicts } = useOpenFiles(documents);
   /** Open files with unsaved changes, optionally only those at or under `within`. */
   const unsaved = (within?: string) =>
     documents ? documents.paths().filter((p) => documents.isDirty(p) && (within === undefined || isWithin(p, within))) : [];
@@ -612,8 +705,9 @@ export function Workspace() {
     setBusy(false);
   };
 
-  const openFile = async (path: string) => {
-    if (!documents) return;
+  /** Open a file and show it. Resolves its canonical path, or `null` if it isn't shown. */
+  const openFile = async (path: string): Promise<string | null> => {
+    if (!documents) return null;
     const ticket = ++opening.current;
     if (!documents.has(path)) {
       const before = { moves: moves.current, project: project.current };
@@ -629,7 +723,7 @@ export function Workspace() {
         if (stale() || moves.current !== before.moves || openDocuments() !== documents) return null;
         // An alias of the settings file, read out of turn: its text may be about to change.
         if (file.path === settingsPath() && !inTurn) return file.path;
-        if (!documents.has(file.path)) documents.open(file.path, createEditorState(file.path, file.text));
+        if (!documents.has(file.path)) documents.open(file.path, createEditorState(file.path, file.text), file.version);
         return file.path;
       };
       const loadInTurn = () => inSettingsTurn(() => load(true));
@@ -637,10 +731,10 @@ export function Workspace() {
         const known = path === SETTINGS_FILE || path === settingsPath();
         let opened = await (known ? loadInTurn() : load(false));
         if (opened !== null && !documents.has(opened)) opened = await loadInTurn();
-        if (opened === null) return;
+        if (opened === null) return null;
         path = opened;
       } catch (error) {
-        if (stale()) return;
+        if (stale()) return null;
         const why =
           error instanceof PlatformError && error.code === "notText"
             ? "it isn't a text file"
@@ -648,10 +742,11 @@ export function Workspace() {
               ? "it is too large for the editor"
               : message(error);
         setNotice({ tone: "error", text: `${nameOf(path)} can't be opened in the editor: ${why}.` });
-        return;
+        return null;
       }
     }
     activate(path);
+    return path;
   };
 
   /**
@@ -709,6 +804,13 @@ export function Workspace() {
     });
   };
 
+  /** `changeInSettingsTurn` for work that moves or removes `path`: no save of a file in it is under way meanwhile. */
+  const changePlace = (path: string, ...[work, done, failed]: Parameters<typeof change>) => {
+    setBusy(true);
+    const run = () => changeInSettingsTurn(work, done, failed);
+    return documents ? documents.exclusive(path, run) : run();
+  };
+
   const create = (type: "file" | "folder", folder: string, name: string) => {
     const path = joinPath(folder, name);
     void change(
@@ -725,7 +827,8 @@ export function Workspace() {
 
   const move = (from: string, to: string) => {
     if (to === from) return closeDialog();
-    void changeInSettingsTurn(
+    void changePlace(
+      from,
       () => {
         // Moving the main file updates its name in the settings file.
         const main = live.current.load.status === "ready" ? live.current.load.loaded.info.settings.mainFile : null;
@@ -747,18 +850,29 @@ export function Workspace() {
     );
   };
 
-  const trash = (path: string) => {
-    void changeInSettingsTurn(
+  const trash = async (path: string) => {
+    setBusy(true);
+    // Unsaved changes go to the Trash with the file. Any that can't be saved are left for recovery.
+    if (documents) await Promise.allSettled(unsaved(path).map((p) => saveDocument(documents, p, projectWriter())));
+    await Promise.all(unsaved(path).map((p) => autosave.current?.keepNow(p)));
+    void changePlace(
+      path,
       () => platform.trashEntry(path),
       () => {
         moves.current++;
+        const left = unsaved(path);
+        for (const p of left) autosave.current?.leave(p);
         documents?.close(path);
         const active = live.current.activePath;
         if (active !== null && isWithin(active, path)) activate(null);
         setSelected(parentOf(path) || null);
-        setNotice({ tone: "info", text: `Moved ${path} to the Trash. You can restore it from there.` });
+        const kept = left.length === 0 ? "" : ` Changes to ${left.join(", ")} that couldn't be saved are kept for recovery.`;
+        setNotice({ tone: "info", text: `Moved ${path} to the Trash. You can restore it from there.${kept}` });
       },
-      (text) => setNotice({ tone: "error", text }),
+      (text) => {
+        setNotice({ tone: "error", text });
+        void refreshRecovery().catch(() => {}); // it may be stuck halfway
+      },
     );
   };
 
@@ -822,17 +936,40 @@ export function Workspace() {
     }
   };
 
-  /** Ask before a project switch drops unsaved changes. */
-  const confirmSwitch = (run: () => void) => {
+  /** Saves and recovery entries being written. `null` when there are none. */
+  const settling = (): Promise<void> | null => {
+    const work = [documents?.settling(), autosave.current?.settling()].filter((promise) => promise != null);
+    return work.length === 0 ? null : Promise.all(work).then(() => {});
+  };
+
+  /** Ask before a project switch drops unsaved changes, once saves to this project are done. */
+  const confirmSwitch = async (run: () => void) => {
+    const at = project.current;
+    for (let writes = settling(); writes; writes = settling()) {
+      setNotice({ tone: "info", text: "Finishing saving before opening another project…" });
+      await writes;
+      if (project.current !== at) return;
+      setNotice(null);
+    }
     const changed = unsaved();
     if (changed.length === 0) run();
     else setDialog({ kind: "discard", unsaved: changed, run });
   };
+  /** A switch started or ended without one: nothing of this project may be written meanwhile. */
+  const onSwitching = useCallback((on: boolean) => {
+    switchingRef.current = on;
+    autosave.current?.hold(on ? "all" : "none");
+    setSwitching(on);
+  }, []);
   const onProjectOpened = useCallback(() => {
     project.current++;
     setNotice(null);
     live.current = { load: { status: "loading" }, pdf: { status: "loading" }, activePath: null };
-    setGeneration((g) => g + 1);
+    const load = () => setGeneration((g) => g + 1);
+    // The user chose to lose these changes, so they aren't kept for recovery.
+    const dropping = autosave.current?.dropAll();
+    if (dropping) void dropping.then(load);
+    else load();
   }, []);
   const onProjectError = useCallback((text: string) => setNotice({ tone: "error", text }), []);
 
@@ -849,12 +986,7 @@ export function Workspace() {
       return false;
     }
     const at = project.current;
-    // Saves wait their turn per file; one whose turn comes after a project switch began must not
-    // write, since the same relative path may now name a file in the other project.
-    const write = (path: string, text: string) =>
-      project.current !== at || switchingRef.current
-        ? Promise.reject(new Error(SWITCHING))
-        : platform.writeText(path, text);
+    const write = projectWriter();
     const results = await Promise.allSettled(paths.map((path) => saveDocument(documents, path, write)));
     if (project.current !== at) return false;
     const label = (path: string) => (paths.length === 1 ? nameOf(path) : path);
@@ -897,27 +1029,126 @@ export function Workspace() {
     if (saved && documents?.has(path) && !documents.isDirty(path)) dropTab(path);
   };
 
+  const recover = async (id: string, action: QaRecoverAction) => {
+    const { edits, stranded } = loaded?.recovery ?? NOTHING_TO_RECOVER;
+    const edit = edits.find((e) => e.id === id);
+    if (!documents || (!edit && !stranded.some((e) => e.id === id))) {
+      throw new PlatformError("notFound", "That is no longer waiting to be recovered.");
+    }
+    try {
+      if (!edit) {
+        const path = await platform.putBack(id);
+        void refreshInfo(); // it may have been the main file
+        tree.reveal(path);
+        void tree.refresh();
+        setNotice({ tone: "info", text: `Put back ${path}.` });
+      } else if (action === "discard") {
+        await platform.discardRecovery(id);
+      } else {
+        const { path, text } = await platform.readRecovery(id);
+        if (action === "keepBoth" || edit.disk === "missing") {
+          const copy = await platform.writeCopy(path, text);
+          tree.reveal(copy.path);
+          void tree.refresh();
+          setNotice({ tone: "info", text: `The unsaved edits to ${path} are in ${copy.path}.` });
+          void openFile(copy.path);
+        } else {
+          const opened = await openFile(path);
+          if (opened === null) throw new Error(`${path} could not be opened`);
+          if (documents.isDirty(opened)) {
+            throw new Error(`${opened} has other unsaved changes in the editor. Save or close it first, or keep both`);
+          }
+          const { state } = documents.state(opened).update({
+            changes: { from: 0, to: documents.state(opened).doc.length, insert: text },
+          });
+          documents.replace(opened, state);
+          setNotice({ tone: "info", text: `Restored the unsaved edits to ${opened}. Undo goes back to the file on disk.` });
+          // The old entry goes only once this session keeps the text itself, or it is on disk.
+          if (documents.isDirty(opened) && !(await autosave.current?.keepNow(opened)) && documents.isDirty(opened)) return;
+        }
+        await platform.discardRecovery(id);
+      }
+    } finally {
+      await refreshRecovery().catch(() => {});
+    }
+  };
+  useLayoutEffect(() => {
+    recoverLatest.current = recover;
+  });
+
+  const recoverFromDialog = (id: string, action: QaRecoverAction) => {
+    setBusy(true);
+    setDialogError(null);
+    recover(id, action)
+      .catch((error: unknown) => setDialogError(`That didn't work: ${message(error)}.`))
+      .finally(() => setBusy(false));
+  };
+
+  /** Settle a file that something else changed (`disk`) or removed (`null`) under unsaved edits. */
+  const resolveConflict = (path: string, resolution: Resolution, disk: TextFile | null) => {
+    if (!documents?.has(path)) return closeDialog();
+    const at = project.current;
+    const mine = documents.state(path).doc.toString();
+    const settle = async () => {
+      if (resolution === "keepBoth") {
+        const copy = await platform.writeCopy(path, mine);
+        if (project.current !== at) return;
+        void tree.refresh();
+        if (disk === null && copy.path === path) documents.keepMine(path, mine, copy.version);
+        else if (disk === null) dropTab(path);
+        else documents.takeDisk(path, disk.text, disk.version);
+        if (disk === null && copy.path !== path) void openFile(copy.path);
+        setNotice({ tone: "info", text: disk === null ? `Restored ${copy.path}.` : `Your version of ${path} is in ${copy.path}.` });
+      } else if (disk === null) dropTab(path);
+      else if (resolution === "disk") documents.takeDisk(path, disk.text, disk.version);
+      else {
+        documents.keepMine(path, disk.text, disk.version);
+        await saveFiles([path]);
+      }
+      if (path === settingsPath()) void refreshInfo();
+      closeDialog();
+    };
+    setBusy(true);
+    setDialogError(null);
+    settle().catch((error: unknown) => {
+      if (project.current !== at) return;
+      setBusy(false);
+      setDialogError(`Your version could not be written: ${message(error)}.`);
+    });
+  };
+
   // Quitting the app or closing its window. What is open now, not when this was rendered.
-  const closingWork = useRef<ClosingWork>({ settling: () => null, unsaved: () => [], save: async () => true, failed() {} });
+  const closingWork = useRef<ClosingWork>({ settling: () => null, unsaved: () => [], save: async () => true, discard: () => null, failed() {} });
   useLayoutEffect(() => {
     closingWork.current = {
       settling: () => {
-        const saves = documents?.settling() ?? null;
+        const saves = settling();
         if (settingsTurns.current === 0) return saves;
         return Promise.all([saves, settingsQueue.current]).then(() => {});
       },
       unsaved: () => unsaved(),
       save: saveFiles,
+      discard: () => {
+        autosave.current?.hold("all");
+        return autosave.current?.dropAll() ?? null;
+      },
       failed: (error) => setNotice({ tone: "error", text: `Pendulum could not be closed: ${message(error)}` }),
     };
   });
   const quit = useClosing(platform, closingWork);
+  // While the user is asked what to do with unsaved changes, they stay unsaved.
+  const asking = dialog?.kind === "close" || dialog?.kind === "discard" || dialog?.kind === "conflict" || quit.closing !== null;
+  useEffect(() => {
+    autosave.current?.hold(switching ? "all" : asking ? "saves" : "none");
+  }, [switching, asking]);
+  const recovery = loaded?.recovery ?? NOTHING_TO_RECOVER;
+  const showRecovery = recovering && dialog === null && quit.closing === null && countRecovery(recovery) > 0;
 
   const shownPath = loaded && activePath && loaded.documents.has(activePath) ? activePath : null;
   // The shortcuts act on what is shown now.
   useLayoutEffect(() => {
     commands.current = {
-      modal: dialog !== null || quit.closing !== null,
+      modal: dialog !== null || quit.closing !== null || showRecovery,
       save: () => void (shownPath && documents?.isDirty(shownPath) && saveFiles([shownPath])),
       saveAll: () => void saveFiles(unsaved()),
       closeTab: () => shownPath && closeTab(shownPath),
@@ -939,8 +1170,8 @@ export function Workspace() {
             platform={platform}
             location={loaded?.info.location ?? null}
             switching={switching}
-            confirmSwitch={confirmSwitch}
-            onSwitching={setSwitching}
+            confirmSwitch={(run) => void confirmSwitch(run)}
+            onSwitching={onSwitching}
             onOpened={onProjectOpened}
             onError={onProjectError}
           />
@@ -948,6 +1179,7 @@ export function Workspace() {
         </div>
       </header>
       {loaded && <SettingsIssues info={loaded.info} onOpen={openCompileSettings} />}
+      <Conflicts conflicts={conflicts} onResolve={(path) => setDialog({ kind: "conflict", path })} />
       {/* While another project opens, these files are about to close: take no edits or changes. */}
       <main className="workspace" inert={switching} aria-busy={switching}>
         {state.status === "loading" && (
@@ -1048,6 +1280,14 @@ export function Workspace() {
         )}
       </main>
       <footer className="status-bar">
+        {countRecovery(recovery) > 0 && !recovering && (
+          <p className="notice">
+            <span>Work from an earlier session is waiting to be recovered.</span>
+            <button type="button" className="link-button" onClick={() => setRecovering(true)}>
+              Recover…
+            </button>
+          </p>
+        )}
         {notice && (
           <p className={`notice notice-${notice.tone}`} role={notice.tone === "error" ? "alert" : "status"}>
             <span>{notice.text}</span>
@@ -1088,7 +1328,7 @@ export function Workspace() {
           title={`Move ${nameOf(dialog.path)} to the Trash?`}
           confirmLabel="Move to Trash"
           busy={busy}
-          onConfirm={() => trash(dialog.path)}
+          onConfirm={() => void trash(dialog.path)}
           onCancel={closeDialog}
         >
           <p>
@@ -1099,10 +1339,34 @@ export function Workspace() {
           </p>
           {dialog.unsaved.length > 0 && (
             <p className="dialog-warning">
-              Unsaved changes in {dialog.unsaved.join(", ")} will be lost.
+              Unsaved changes in {dialog.unsaved.join(", ")} are saved first, so they go to the Trash too.
             </p>
           )}
         </ConfirmDialog>
+      )}
+      {dialog?.kind === "conflict" && documents?.has(dialog.path) && (
+        <ConflictDialog
+          platform={platform}
+          path={dialog.path}
+          mine={documents.state(dialog.path).doc.toString()}
+          busy={busy}
+          error={dialogError}
+          onResolve={(resolution, disk) => resolveConflict(dialog.path, resolution, disk)}
+          onCancel={closeDialog}
+        />
+      )}
+      {showRecovery && (
+        <RecoveryDialog
+          platform={platform}
+          recovery={recovery}
+          busy={busy}
+          error={dialogError}
+          onRecover={recoverFromDialog}
+          onLater={() => {
+            setRecovering(false);
+            setDialogError(null);
+          }}
+        />
       )}
       {dialog?.kind === "compile" && loaded && (
         <CompileSettingsDialog

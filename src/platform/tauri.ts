@@ -10,6 +10,7 @@ const ERROR_CODES: ReadonlySet<string> = new Set<ErrorCode>([
   "pathRejected",
   "notFound",
   "fileTooLarge",
+  "changedOnDisk",
   "alreadyExists",
   "permissionDenied",
   "invalidName",
@@ -36,6 +37,13 @@ function expectKind<K extends Response["kind"]>(reply: unknown, kind: K): Extrac
     return reply as Extract<Response, { kind: K }>;
   }
   throw new PlatformError("unexpectedReply", `Expected a "${kind}" reply from the core.`);
+}
+
+/** The reply to a write of text, which always names the version now on disk. */
+function expectWritten(reply: unknown) {
+  const { path, version } = expectKind(reply, "written").data;
+  if (version === null) throw new PlatformError("unexpectedReply", "The core didn't say which version it wrote.");
+  return { path, version };
 }
 
 function expectPdf(reply: unknown): Uint8Array {
@@ -79,8 +87,11 @@ export function createTauriPlatform(invoke: Invoke, diagnostics: DiagnosticsMode
     async readText(path) {
       return expectKind(await call({ command: "file.readText", args: { path } }), "text").data;
     },
-    async writeText(path, text) {
-      expectKind(await call({ command: "file.writeText", args: { path, text } }), "ack");
+    async writeText(path, text, version) {
+      return expectWritten(await call({ command: "file.writeText", args: { path, text, version } })).version;
+    },
+    async writeCopy(path, text) {
+      return expectWritten(await call({ command: "file.writeCopy", args: { path, text } }));
     },
     async readPdf(path) {
       return expectPdf(await call({ command: "file.readPdf", args: { path } }));
@@ -99,6 +110,21 @@ export function createTauriPlatform(invoke: Invoke, diagnostics: DiagnosticsMode
     },
     async trashEntry(path) {
       return expectKind(await call({ command: "entry.trash", args: { path } }), "workspace").data;
+    },
+    async putBack(id) {
+      return expectKind(await call({ command: "entry.putBack", args: { id } }), "written").data.path;
+    },
+    async listRecovery() {
+      return expectKind(await call({ command: "recovery.list" }), "recovery").data;
+    },
+    async readRecovery(id) {
+      return expectKind(await call({ command: "recovery.read", args: { id } }), "text").data;
+    },
+    async writeRecovery(entry) {
+      expectKind(await call({ command: "recovery.write", args: entry }), "ack");
+    },
+    async discardRecovery(id) {
+      expectKind(await call({ command: "recovery.discard", args: { id } }), "ack");
     },
     async chooseProject() {
       const reply = await call({ command: "project.choose" });

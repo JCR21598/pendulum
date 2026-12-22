@@ -1,9 +1,17 @@
 import type { EditorState, Text } from "@codemirror/state";
+import { PlatformError } from "../platform/platform";
 import { isWithin, rebase } from "./tree/paths";
 
+/** Why an open file can't be saved: something else `changed` it on disk, or it is `missing`. */
+export type Conflict = "changed" | "missing";
+
 interface OpenDocument {
+  /** Names this document for as long as it is open, whatever its path. */
+  readonly id: string;
   /** The text last read from or saved to disk. */
   saved: Text;
+  /** Names the contents then on disk; a save only replaces those. */
+  version: string;
   /** The editor's state for this file: text, selection and undo history. */
   state: EditorState;
   /** The last save queued for this file; the next one starts after it settles. */
@@ -12,7 +20,15 @@ interface OpenDocument {
   locks: number;
   /** Whether `state` differs from `saved`. */
   dirty: boolean;
+  /** Set when a save found something else on disk, until a save works or the user chooses. */
+  conflict: Conflict | null;
 }
+
+/** An open file as something that keeps its unsaved text sees it. */
+export type DocumentView = Readonly<Pick<OpenDocument, "version" | "dirty" | "conflict">> & {
+  readonly path: string;
+  readonly text: Text;
+};
 
 /** What the UI around the editor shows of the open files. */
 export interface OpenFiles {
@@ -20,12 +36,27 @@ export interface OpenFiles {
   readonly paths: readonly string[];
   /** Those with unsaved changes. */
   readonly dirty: ReadonlySet<string>;
+  /** Those that can't be saved until the user chooses what to keep. */
+  readonly conflicts: ReadonlyMap<string, Conflict>;
 }
 
-export const NO_OPEN_FILES: OpenFiles = { paths: [], dirty: new Set() };
+export const NO_OPEN_FILES: OpenFiles = { paths: [], dirty: new Set(), conflicts: new Map() };
 
-/** Writes `text` to the file at `path`, rejecting if it couldn't be written. */
-export type WriteText = (path: string, text: string) => Promise<void>;
+/**
+ * Replaces the file at `path`, if it still is `version`, with `text`. Resolves the version then on
+ * disk; rejects if it couldn't be written.
+ */
+export type WriteText = (path: string, text: string, version: string) => Promise<string>;
+
+/** What a failed write says about the file on disk, if anything. */
+function conflictIn(error: unknown): Conflict | null {
+  if (!(error instanceof PlatformError)) return null;
+  return error.code === "changedOnDisk" ? "changed" : error.code === "notFound" ? "missing" : null;
+}
+
+/** 32 hex digits, as the core wants recovery ids. (`randomUUID` needs a secure context.) */
+const newId = () =>
+  Array.from(crypto.getRandomValues(new Uint8Array(16)), (byte) => byte.toString(16).padStart(2, "0")).join("");
 
 /** Runs `work` when its turn among other users of the same file comes. */
 export type TakeTurn = <T>(work: () => Promise<T>) => Promise<T>;
@@ -39,12 +70,14 @@ export type TakeTurn = <T>(work: () => Promise<T>) => Promise<T>;
  *
  * It is also a store for `useSyncExternalStore`. Listeners hear when a file opens, closes, moves,
  * becomes unsaved or saved, or gets a new state from outside the editor. Typing and moving the cursor
- * otherwise notify nobody: the editor already shows them, and nothing else depends on them.
+ * otherwise notify nobody: the editor already shows them. What keeps unsaved text safe does need to
+ * hear about every edit, and uses `watch`.
  */
 export class Documents {
   #docs = new Map<string, OpenDocument>();
   #files = NO_OPEN_FILES;
   #listeners = new Set<() => void>();
+  #watchers = new Set<(id: string) => void>();
   /** Saves that have not settled, those of files closed since included. */
   #saves = new Set<Promise<unknown>>();
 
@@ -52,6 +85,26 @@ export class Documents {
     this.#listeners.add(listener);
     return () => void this.#listeners.delete(listener);
   };
+
+  /** Call `watcher` with a document's id after its text, path or saved version changes, or it closes. */
+  watch(watcher: (id: string) => void): () => void {
+    this.#watchers.add(watcher);
+    return () => void this.#watchers.delete(watcher);
+  }
+
+  /** The open document `id`, or `null` once it is closed. */
+  find(id: string): DocumentView | null {
+    for (const [path, doc] of this.#docs) if (doc.id === id) return { ...doc, path, text: doc.state.doc };
+    return null;
+  }
+
+  id(path: string): string {
+    return this.#get(path).id;
+  }
+
+  ids(): string[] {
+    return [...this.#docs.values()].map((doc) => doc.id);
+  }
 
   /** The open files now: the same object until listeners are notified. */
   readonly files = (): OpenFiles => this.#files;
@@ -65,10 +118,11 @@ export class Documents {
     return [...this.#docs.keys()];
   }
 
-  /** Start tracking a file whose state was just created from its text on disk. */
-  open(path: string, state: EditorState) {
+  /** Start tracking a file whose state was just created from its text on disk, which is `version`. */
+  open(path: string, state: EditorState, version: string) {
     if (this.#docs.has(path)) return;
-    this.#docs.set(path, { saved: state.doc, state, saving: Promise.resolve(), locks: 0, dirty: false });
+    const saving = Promise.resolve();
+    this.#docs.set(path, { id: newId(), saved: state.doc, version, state, saving, locks: 0, dirty: false, conflict: null });
     this.#changed();
   }
 
@@ -81,7 +135,9 @@ export class Documents {
     const doc = this.#get(path);
     const edited = doc.state.doc !== state.doc;
     doc.state = state;
-    if (edited && this.#compare(doc)) this.#changed();
+    if (!edited) return;
+    if (this.#compare(doc)) this.#changed();
+    this.#touched(doc);
   }
 
   /** Give `path` a state the editor doesn't show yet. */
@@ -90,6 +146,7 @@ export class Documents {
     doc.state = state;
     this.#compare(doc);
     this.#changed();
+    this.#touched(doc);
   }
 
   isDirty(path: string): boolean {
@@ -100,10 +157,14 @@ export class Documents {
    * Save `path` through `write`. Saves of one file run one at a time, in order. Each writes the
    * text as it is when its turn comes, to wherever the file is then (it may have been renamed),
    * and only once the write succeeds is that text recorded as saved: edits made meanwhile stay
-   * unsaved, and a failed write leaves the buffer and its unsaved state as they were.
+   * unsaved, and a failed write leaves the buffer and its unsaved state as they were. When its turn
+   * comes and an earlier save has written that same text, there is nothing left to write.
    *
    * A file that more than the editor writes takes its turn through `takeTurn`, which covers both the
    * write and recording it as saved.
+   *
+   * A write that finds something else on disk marks the file as in conflict; see `keepMine` and
+   * `takeDisk`.
    *
    * Resolves `true` once written, `false` if the file was closed before its turn; rejects with the
    * write's error.
@@ -113,10 +174,19 @@ export class Documents {
     const run = async () => {
       const at = this.#pathOf(doc);
       if (at === null) return false;
+      if (!doc.dirty) return true;
       const text = doc.state.doc;
-      await write(at, text.toString());
+      try {
+        doc.version = await write(at, text.toString(), doc.version);
+      } catch (error) {
+        const conflict = conflictIn(error);
+        if (conflict !== null) this.#setConflict(doc, conflict);
+        throw error;
+      }
       doc.saved = text;
-      if (this.#compare(doc)) this.#changed();
+      const resolved = this.#setConflict(doc, null);
+      if (this.#compare(doc) && !resolved) this.#changed();
+      this.#touched(doc);
       return true;
     };
     const start = () => takeTurn(run);
@@ -126,9 +196,30 @@ export class Documents {
       () => {},
     );
     doc.saving = settled;
+    this.#track(settled);
+    return turn;
+  }
+
+  /**
+   * Run `work`, which moves or removes what is at `path`, while no save of a file at or under it is
+   * under way. Saves queued before it are done first; those queued since wait, and then go to where
+   * the file is by then, or nowhere if it was closed.
+   */
+  exclusive<T>(path: string, work: () => Promise<T>): Promise<T> {
+    const docs = this.pathsWithin(path).map((p) => this.#get(p));
+    const turn = Promise.all(docs.map((doc) => doc.saving)).then(work);
+    const settled = turn.then(
+      () => {},
+      () => {},
+    );
+    for (const doc of docs) doc.saving = settled;
+    this.#track(settled);
+    return turn;
+  }
+
+  #track(settled: Promise<void>) {
     this.#saves.add(settled);
     void settled.then(() => this.#saves.delete(settled));
-    return turn;
   }
 
   /** Resolves once the saves under way have settled; `null` when there are none. */
@@ -153,21 +244,45 @@ export class Documents {
   /**
    * Take in the text now on disk for a file something other than the editor may have written. It
    * becomes the saved text, as one undoable change that keeps the cursor near its place. Returns
-   * `false`, changing nothing, when the text differs but the file has unsaved changes.
+   * `false`, and marks the file as in conflict, when the text differs but it has unsaved changes.
    */
-  reload(path: string, text: string): boolean {
+  reload(path: string, text: string, version: string): boolean {
+    const doc = this.#get(path);
+    if (doc.state.toText(text).eq(doc.saved)) {
+      doc.version = version;
+      this.#setConflict(doc, null);
+      return true;
+    }
+    if (this.isDirty(path)) {
+      this.#setConflict(doc, "changed");
+      return false;
+    }
+    this.takeDisk(path, text, version);
+    return true;
+  }
+
+  /** Show what is on disk instead of the unsaved changes, which undo still brings back. */
+  takeDisk(path: string, text: string, version: string) {
     const doc = this.#get(path);
     const insert = doc.state.toText(text);
-    if (insert.eq(doc.saved)) return true;
-    if (this.isDirty(path)) return false;
     const anchor = Math.min(doc.state.selection.main.head, insert.length);
     const { state } = doc.state.update({
       changes: { from: 0, to: doc.state.doc.length, insert },
       selection: { anchor },
     });
     doc.saved = state.doc;
+    doc.version = version;
+    doc.conflict = null;
     this.replace(path, state);
-    return true;
+  }
+
+  /** Keep the unsaved changes over what is now on disk, `version`: the next save replaces that. */
+  keepMine(path: string, text: string, version: string) {
+    const doc = this.#get(path);
+    doc.saved = doc.state.toText(text);
+    doc.version = version;
+    doc.conflict = null;
+    this.replace(path, doc.state);
   }
 
   /** Open paths that are `path` itself or inside it, when `path` is a folder. */
@@ -195,14 +310,17 @@ export class Documents {
     }
     this.#docs = next;
     if (moved.length > 0) this.#changed();
+    for (const [, path] of moved) this.#touched(this.#get(path));
     return moved;
   }
 
   /** Stop tracking `path` and any open files inside it. Returns the paths closed. */
   close(path: string): string[] {
     const closed = this.pathsWithin(path);
+    const docs = closed.map((p) => this.#get(p));
     for (const p of closed) this.#docs.delete(p);
     if (closed.length > 0) this.#changed();
+    for (const doc of docs) this.#touched(doc);
     return closed;
   }
 
@@ -213,9 +331,24 @@ export class Documents {
     return doc.dirty !== before;
   }
 
+  /** Returns whether that was news, in which case listeners have heard. */
+  #setConflict(doc: OpenDocument, conflict: Conflict | null): boolean {
+    if (doc.conflict === conflict) return false;
+    doc.conflict = conflict;
+    this.#compare(doc);
+    this.#changed();
+    return true;
+  }
+
+  #touched(doc: OpenDocument) {
+    for (const watcher of [...this.#watchers]) watcher(doc.id);
+  }
+
   #changed() {
     const paths = this.paths();
-    this.#files = { paths, dirty: new Set(paths.filter((path) => this.isDirty(path))) };
+    const conflicts = new Map<string, Conflict>();
+    for (const [path, { conflict }] of this.#docs) if (conflict !== null) conflicts.set(path, conflict);
+    this.#files = { paths, dirty: new Set(paths.filter((path) => this.isDirty(path))), conflicts };
     for (const listener of [...this.#listeners]) listener();
   }
 

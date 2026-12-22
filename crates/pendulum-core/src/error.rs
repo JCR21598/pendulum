@@ -18,6 +18,8 @@ pub enum ErrorCode {
     NotFound,
     /// The file is over the size limit for its kind.
     FileTooLarge,
+    /// The file's contents are not the ones the editor last read or saved: something else wrote it.
+    ChangedOnDisk,
     /// A file or folder already exists at the path a create or move would use.
     AlreadyExists,
     /// The operating system refused the operation, e.g. on a read-only folder.

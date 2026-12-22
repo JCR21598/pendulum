@@ -1,12 +1,38 @@
 // Generated from crates/pendulum-core by `npm run contract`. Do not edit by hand.
 
-export type Request = { "command": "workspace.open" } | { "command": "file.readText", "args": FileArgs } | { "command": "file.readPdf", "args": FileArgs } | { "command": "file.writeText", "args": TextFile } | { "command": "folder.list", "args": FileArgs } | { "command": "file.create", "args": FileArgs } | { "command": "folder.create", "args": FileArgs } | { "command": "entry.move", "args": MoveArgs } | { "command": "entry.trash", "args": FileArgs } | { "command": "project.choose" } | { "command": "project.recent" } | { "command": "project.openRecent", "args": ProjectArgs } | { "command": "project.forgetRecent", "args": ProjectArgs } | { "command": "project.updateSettings", "args": SettingsUpdate } | { "command": "toolchain.detect" } | { "command": "app.close", "args": CloseArgs } | { "command": "diagnostics.report", "args": DiagnosticsReport } | { "command": "qa.reply", "args": QaReply };
+export type Request = { "command": "workspace.open" } | { "command": "file.readText", "args": FileArgs } | { "command": "file.readPdf", "args": FileArgs } | { "command": "file.writeText", "args": TextFile } | { "command": "file.writeCopy", "args": CopyArgs } | { "command": "folder.list", "args": FileArgs } | { "command": "file.create", "args": FileArgs } | { "command": "folder.create", "args": FileArgs } | { "command": "entry.move", "args": MoveArgs } | { "command": "entry.trash", "args": FileArgs } | { "command": "entry.putBack", "args": IdArgs } | { "command": "recovery.list" } | { "command": "recovery.read", "args": IdArgs } | { "command": "recovery.write", "args": RecoveryWrite } | { "command": "recovery.discard", "args": IdArgs } | { "command": "project.choose" } | { "command": "project.recent" } | { "command": "project.openRecent", "args": ProjectArgs } | { "command": "project.forgetRecent", "args": ProjectArgs } | { "command": "project.updateSettings", "args": SettingsUpdate } | { "command": "toolchain.detect" } | { "command": "app.close", "args": CloseArgs } | { "command": "diagnostics.report", "args": DiagnosticsReport } | { "command": "qa.reply", "args": QaReply };
 
 export type FileArgs = { 
 /**
  * A `/`-separated path relative to the scope's root, e.g. `sections/01/index.tex`.
  */
 path: string, };
+
+export type CopyArgs = { 
+/**
+ * Where the file should go, project-relative.
+ */
+path: string, text: string, };
+
+export type IdArgs = { 
+/**
+ * An id from `recovery.list`.
+ */
+id: string, };
+
+export type RecoveryWrite = { 
+/**
+ * The entry to create or replace: 32 lowercase hex digits, chosen by the UI per open file.
+ */
+id: string, 
+/**
+ * The file's project-relative path.
+ */
+path: string, text: string, 
+/**
+ * The version of the file on disk that the text was edited from.
+ */
+version: string, };
 
 export type MoveArgs = { 
 /**
@@ -40,7 +66,7 @@ event: string,
  */
 metrics: { [key in string]: number }, };
 
-export type Response = { "kind": "workspace", "data": WorkspaceInfo } | { "kind": "text", "data": TextFile } | { "kind": "toolchain", "data": ToolchainStatus } | { "kind": "folder", "data": FolderListing } | { "kind": "recentProjects", "data": Array<RecentProject> } | { "kind": "cancelled" } | { "kind": "ack" };
+export type Response = { "kind": "workspace", "data": WorkspaceInfo } | { "kind": "text", "data": TextFile } | { "kind": "written", "data": WrittenFile } | { "kind": "recovery", "data": Recovery } | { "kind": "toolchain", "data": ToolchainStatus } | { "kind": "folder", "data": FolderListing } | { "kind": "recentProjects", "data": Array<RecentProject> } | { "kind": "cancelled" } | { "kind": "ack" };
 
 export type WorkspaceInfo = { name: string, 
 /**
@@ -55,7 +81,11 @@ mainFile: string | null,
 /**
  * The compiled PDF for the main file, relative to the build output folder.
  */
-pdfFile: string | null, settings: ProjectSettings, };
+pdfFile: string | null, settings: ProjectSettings, 
+/**
+ * Whether edits are saved by themselves. Not in the bundled sample, which is part of the app.
+ */
+autosave: boolean, };
 
 export type ProjectSettings = { 
 /**
@@ -131,7 +161,46 @@ export type TextFile = {
 /**
  * Project-relative. In a reply, the file's canonical path, which may differ from the one asked for.
  */
-path: string, text: string, };
+path: string, text: string, 
+/**
+ * Names the contents on disk ([`crate::files::version_of`]): those read, or, in a write, those
+ * the text was edited from.
+ */
+version: string, };
+
+export type WrittenFile = { 
+/**
+ * Project-relative.
+ */
+path: string, 
+/**
+ * The version now on disk; `null` for an entry that was put back.
+ */
+version: string | null, };
+
+export type Recovery = { edits: Array<RecoveryEdit>, stranded: Array<StrandedEntry>, };
+
+export type RecoveryEdit = { id: string, path: string, 
+/**
+ * When the text was last kept, in Unix milliseconds.
+ */
+savedAt: number, disk: DiskState, 
+/**
+ * When the file on disk was last written, in Unix milliseconds, if known.
+ */
+diskSavedAt: number | null, };
+
+export type DiskState = "unchanged" | "changed" | "missing" | "unreadable";
+
+export type StrandedEntry = { 
+/**
+ * Names the entry for [`Scope::put_back`].
+ */
+id: string, name: string, 
+/**
+ * Where it was, project-relative, if that was recorded.
+ */
+path: string | null, kind: EntryKind, };
 
 export type ToolchainStatus = { 
 /**
@@ -205,9 +274,9 @@ export type CoreError = { code: ErrorCode,
  */
 message: string, };
 
-export type ErrorCode = "invalidRequest" | "payloadTooLarge" | "pathRejected" | "notFound" | "fileTooLarge" | "alreadyExists" | "permissionDenied" | "invalidName" | "notText" | "notPdf" | "processRejected" | "processFailed" | "forbidden" | "io";
+export type ErrorCode = "invalidRequest" | "payloadTooLarge" | "pathRejected" | "notFound" | "fileTooLarge" | "changedOnDisk" | "alreadyExists" | "permissionDenied" | "invalidName" | "notText" | "notPdf" | "processRejected" | "processFailed" | "forbidden" | "io";
 
-export type QaUiCommand = { "command": "state", "args": QaStateArgs } | { "command": "edit", "args": QaEditArgs } | { "command": "save", "args": QaSaveArgs } | { "command": "reload" };
+export type QaUiCommand = { "command": "state", "args": QaStateArgs } | { "command": "edit", "args": QaEditArgs } | { "command": "save", "args": QaSaveArgs } | { "command": "recover", "args": QaRecoverArgs } | { "command": "reload" };
 
 export type QaStateArgs = { 
 /**
@@ -235,6 +304,14 @@ export type QaSaveArgs = {
  */
 path: string | null, };
 
+export type QaRecoverArgs = { 
+/**
+ * An id from the state's `recovery`.
+ */
+id: string, action: QaRecoverAction, };
+
+export type QaRecoverAction = "restore" | "keepBoth" | "discard";
+
 export type QaReply = { id: number, state: QaState | null, error: CoreError | null, };
 
 export type QaState = { 
@@ -258,7 +335,11 @@ activeFile: string | null, openFiles: Array<QaOpenFile>,
 /**
  * Some open file has changes that are not saved.
  */
-unsavedChanges: boolean, compile: QaCompile, 
+unsavedChanges: boolean, 
+/**
+ * What the recovery dialog offers.
+ */
+recovery: Recovery, compile: QaCompile, 
 /**
  * Compiler errors and warnings. Empty until the app can compile.
  */
@@ -273,6 +354,10 @@ lines: number,
  * The editor's copy differs from the file on disk as last read or saved.
  */
 dirty: boolean, 
+/**
+ * Something else wrote or removed the file on disk, so saving waits for the user to choose.
+ */
+conflict: boolean, 
 /**
  * The editor's text, when the state was asked for with `text`.
  */

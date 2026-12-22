@@ -2,7 +2,7 @@
 // edits are editor transactions, saves go through the platform's `writeText`.
 import type { RefObject } from "react";
 import { flushSync } from "react-dom";
-import { type Platform, PlatformError, type QaState } from "../platform";
+import { type Platform, PlatformError, type QaRecoverAction, type QaState } from "../platform";
 import type { QaTarget } from "../qa/bridge";
 import { createEditorState, type EditorHandle } from "./EditorPane";
 import type { PdfHandle } from "./PdfPane";
@@ -19,6 +19,8 @@ export interface WorkspaceParts {
   activate(path: string): void;
   /** Save an open file the way the Save command does. Resolves whether it was written. */
   save(path: string): Promise<boolean>;
+  /** Settle one thing an interrupted session left behind, as the recovery dialog does. */
+  recover(id: string, action: QaRecoverAction): Promise<void>;
   /** Load the workspace again from the core. */
   reload(): void;
 }
@@ -59,7 +61,8 @@ export function workspaceQaTarget(parts: WorkspaceParts): QaTarget {
       const docs = current?.documents;
       const openFiles = (docs?.paths() ?? []).map((path) => {
         const doc = docs!.state(path).doc;
-        return { path, lines: doc.lines, dirty: docs!.isDirty(path), text: withText ? doc.toString() : null };
+        const { dirty, conflicts } = docs!.files();
+        return { path, lines: doc.lines, dirty: dirty.has(path), conflict: conflicts.has(path), text: withText ? doc.toString() : null };
       });
       const viewer = progress.status === "ready" ? parts.pdf.current?.viewer() : null;
       const state: QaState = {
@@ -69,6 +72,7 @@ export function workspaceQaTarget(parts: WorkspaceParts): QaTarget {
         activeFile: current ? activePath : null,
         openFiles,
         unsavedChanges: openFiles.some((file) => file.dirty),
+        recovery: current?.recovery ?? { edits: [], stranded: [] },
         compile: { status: "notCompiled" },
         diagnostics: [],
         pdf: {
@@ -89,7 +93,7 @@ export function workspaceQaTarget(parts: WorkspaceParts): QaTarget {
       if (!documents.has(path)) {
         const file = await parts.platform.readText(path);
         path = file.path; // canonical, so an alias edits the one buffer the file has
-        documents.open(path, createEditorState(path, file.text));
+        documents.open(path, createEditorState(path, file.text), file.version);
       }
       const doc = documents.state(path).doc;
       if (!Number.isInteger(line) || line < 1 || line > doc.lines + 1) {
@@ -122,6 +126,11 @@ export function workspaceQaTarget(parts: WorkspaceParts): QaTarget {
       for (const p of paths) {
         if (!(await parts.save(p))) throw new PlatformError("io", `${p} was closed before it was saved.`);
       }
+    },
+
+    recover: (id, action) => {
+      loaded();
+      return parts.recover(id, action);
     },
 
     async reload() {

@@ -5,7 +5,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { PlatformProvider } from "../platform/context";
 import type { QaReply, QaUiCommand } from "../platform/bindings";
 import { type Platform, PlatformError } from "../platform/platform";
-import { fakePlatform, SAMPLE_SOURCE, sampleWorkspace } from "../test/fakePlatform";
+import { fakePlatform, SAMPLE_SOURCE, sampleWorkspace, versionOf } from "../test/fakePlatform";
 import { Workspace } from "../workspace/Workspace";
 
 const viewer = vi.hoisted(() => ({
@@ -43,13 +43,16 @@ function qaPlatform(overrides: Partial<Platform> = {}) {
     ["main.tex", SAMPLE_SOURCE],
     ["sections/intro.tex", SECTION],
   ]);
-  const writeText = vi.fn(async (path: string, text: string) => void disk.set(path, text));
+  const writeText = vi.fn(async (path: string, text: string) => {
+    disk.set(path, text);
+    return versionOf(text);
+  });
   const platform = fakePlatform({
     qa: true,
     readText: async (path) => {
       const text = disk.get(path);
       if (text === undefined) throw new PlatformError("notFound", `${path} does not exist`);
-      return { path, text };
+      return { path, text, version: versionOf(text) };
     },
     writeText,
     qaReply: async (reply) => void replies.push(reply),
@@ -93,8 +96,9 @@ describe("QA bridge", () => {
       workspace: sampleWorkspace(),
       error: null,
       activeFile: "main.tex",
-      openFiles: [{ path: "main.tex", lines: 5, dirty: false, text: null }],
+      openFiles: [{ path: "main.tex", lines: 5, dirty: false, conflict: false, text: null }],
       unsavedChanges: false,
+      recovery: { edits: [], stranded: [] },
       compile: { status: "notCompiled" },
       diagnostics: [],
       pdf: { status: "ready", file: "main.pdf", pages: 31, currentPage: 4, message: null },
@@ -128,13 +132,35 @@ describe("QA bridge", () => {
     expect(tooFar.error).toEqual({ code: "invalidRequest", message: expect.stringMatching(/line 9 is out of range/) });
   });
 
+  it("recovers what an interrupted session left, and shows what is left to recover", async () => {
+    const id = "a".repeat(32);
+    let waiting = [{ id, path: "main.tex", savedAt: 1, disk: "unchanged" as const, diskSavedAt: 1 }];
+    const { send, readyState } = qaPlatform({
+      listRecovery: async () => ({ edits: waiting, stranded: [] }),
+      readRecovery: async () => ({ path: "main.tex", text: "% recovered\n", version: versionOf(SAMPLE_SOURCE) }),
+      writeRecovery: async () => {},
+      discardRecovery: async (gone) => void (waiting = waiting.filter((edit) => edit.id !== gone)),
+    });
+    expect((await readyState()).recovery.edits).toEqual(waiting);
+    const recovered = await send({ command: "recover", args: { id, action: "restore" } });
+    expect(recovered.error).toBeNull();
+    expect(recovered.state?.recovery.edits).toEqual([]);
+    const { state } = await send({ command: "state", args: { text: true } });
+    expect(state?.openFiles[0]).toMatchObject({ path: "main.tex", dirty: true, text: "% recovered\n" });
+    expect((await send({ command: "recover", args: { id, action: "restore" } })).error?.code).toBe("notFound");
+  });
+
   it("saves through the platform and clears the unsaved mark", async () => {
     const { send, readyState, writeText, disk } = qaPlatform();
     await readyState();
     await send({ command: "edit", args: { path: "main.tex", line: 3, text: "Saved by QA" } });
     const reply = await send({ command: "save", args: { path: null } });
     expect(reply.error).toBeNull();
-    expect(writeText).toHaveBeenCalledWith("main.tex", SAMPLE_SOURCE.replace("Hello", "Saved by QA"));
+    expect(writeText).toHaveBeenCalledWith(
+      "main.tex",
+      SAMPLE_SOURCE.replace("Hello", "Saved by QA"),
+      versionOf(SAMPLE_SOURCE),
+    );
     expect(disk.get("main.tex")).toContain("Saved by QA");
     expect(reply.state?.unsavedChanges).toBe(false);
     await waitFor(() => expect(screen.getByRole("heading", { name: "main.tex" })).toBeTruthy());

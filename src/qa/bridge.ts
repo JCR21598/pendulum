@@ -1,7 +1,7 @@
 // The UI end of QA mode (`npm run qa`). The QA host pushes commands onto a queue on `window` and
 // asks the bridge to drain it; each command runs against the workspace and is answered with a
 // `qa.reply` request carrying the same id. Loaded only in QA builds started in QA mode.
-import { type Platform, PlatformError, type QaState, type QaUiCommand } from "../platform";
+import { type Platform, PlatformError, type QaRecoverAction, type QaState, type QaUiCommand } from "../platform";
 import type { CoreError, ErrorCode, QaReply } from "../platform/bindings";
 
 /** What QA commands act on: the workspace, in the app. */
@@ -11,6 +11,8 @@ export interface QaTarget {
   edit(path: string, line: number, text: string): Promise<void>;
   /** Save one open file, or with `null` every file with unsaved changes. */
   save(path: string | null): Promise<void>;
+  /** Settle one thing an interrupted session left behind. */
+  recover(id: string, action: QaRecoverAction): Promise<void>;
   /** Load the workspace again and wait until it is ready. */
   reload(): Promise<void>;
 }
@@ -30,6 +32,10 @@ const CORE_CODES: ReadonlySet<string> = new Set<ErrorCode>([
   "pathRejected",
   "notFound",
   "fileTooLarge",
+  "changedOnDisk",
+  "alreadyExists",
+  "permissionDenied",
+  "invalidName",
   "notText",
   "notPdf",
   "processRejected",
@@ -53,6 +59,9 @@ export async function runQaCommand(target: QaTarget, command: QaUiCommand): Prom
       return target.state(false);
     case "save":
       await target.save(command.args.path);
+      return target.state(false);
+    case "recover":
+      await target.recover(command.args.id, command.args.action);
       return target.state(false);
     case "reload":
       await target.reload();

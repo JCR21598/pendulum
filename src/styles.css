@@ -722,6 +722,71 @@ button.danger {
   margin-top: 16px;
 }
 
+/* Choosing between versions of a file. */
+
+.recovery-items {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.recovery-item {
+  padding: 10px 0;
+  border-top: 1px solid var(--border);
+}
+
+.recovery-item h3 {
+  margin: 0 0 4px;
+  font: 600 13px var(--font-mono);
+  overflow-wrap: anywhere;
+}
+
+.recovery-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+
+.versions {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 8px;
+  margin-bottom: 10px;
+}
+
+.version {
+  min-width: 0;
+}
+
+.version-title {
+  margin: 0 0 4px;
+  font-size: 12px;
+  font-weight: 600;
+}
+
+.version pre {
+  max-height: 220px;
+  margin: 0;
+  padding: 6px 8px;
+  overflow: auto;
+  font: 12px var(--font-mono);
+  background: var(--surface-2);
+  border: 1px solid var(--border);
+  border-radius: 6px;
+}
+
+.version-line {
+  display: inline-block;
+  min-width: 2.5em;
+  color: var(--text-muted);
+  user-select: none;
+}
+
+.version-omitted {
+  color: var(--text-muted);
+}
+
 .dialog-actions .dialog-action-start {
   margin-right: auto;
 }

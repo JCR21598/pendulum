@@ -1,7 +1,7 @@
-import type { FolderEntry, RecentProject, WorkspaceInfo } from "../platform/bindings";
+import type { FolderEntry, RecentProject, RecoveryEdit, RecoveryWrite, StrandedEntry, WorkspaceInfo } from "../platform/bindings";
 import { type Platform, PlatformError } from "../platform/platform";
 import { isWithin, nameOf, parentOf, rebase } from "../workspace/tree/paths";
-import { fakePlatform, sampleWorkspace } from "./fakePlatform";
+import { fakePlatform, sampleWorkspace, versionOf } from "./fakePlatform";
 
 /** File contents, or `null` for a folder. */
 type Entries = Map<string, string | null>;
@@ -15,13 +15,21 @@ export interface FakeProject {
   readOnly: Set<string>;
   /** Links to files, by path: the canonical path each leads to. */
   links: Map<string, string>;
+  /** What is kept for recovery, by id. Outlives the "app": hand it to another fake to restart. */
+  journal: Map<string, RecoveryWrite>;
+  /** Entries stuck on their way to the Trash. */
+  stranded: StrandedEntry[];
 }
 
 /**
  * An in-memory project behind the platform: listing, create, move and trash behave like the core
  * (never replacing anything, refusing bad names), so components can be tested end to end.
  */
-export function fakeProject(files: Record<string, string>, overrides: Partial<Platform> = {}): FakeProject {
+export function fakeProject(
+  files: Record<string, string>,
+  overrides: Partial<Platform> = {},
+  { journal = new Map(), stranded = [] }: Partial<Pick<FakeProject, "journal" | "stranded">> = {},
+): FakeProject {
   const entries: Entries = new Map();
   for (const [path, text] of Object.entries(files)) {
     const parts = path.split("/");
@@ -60,13 +68,42 @@ export function fakeProject(files: Record<string, string>, overrides: Partial<Pl
       const text = entries.get(path);
       if (typeof text !== "string") fail("notFound", `${path} does not exist`);
       if (path.endsWith(".png")) fail("notText", `${path} is not UTF-8 text`);
-      return { path, text: text as string };
+      return { path, text: text as string, version: versionOf(text as string) };
     },
-    writeText: async (path, text) => {
+    writeText: async (path, text, version) => {
       if (typeof entries.get(path) !== "string") fail("notFound", `${path} does not exist`);
       if (readOnly.has(parentOf(path))) fail("permissionDenied", `${path} could not be written: permission denied`);
+      if (versionOf(entries.get(path)!) !== version) fail("changedOnDisk", `${path} was changed on disk by something else`);
       entries.set(path, text);
+      return versionOf(text);
     },
+    writeCopy: async (path, text) => {
+      const dot = path.lastIndexOf(".");
+      const to = entries.has(path) ? `${path.slice(0, dot)}-recovered${path.slice(dot)}` : path;
+      checkNew(to);
+      entries.set(to, text);
+      return { path: to, version: versionOf(text) };
+    },
+    putBack: async (id) => {
+      const at = stranded.findIndex((entry) => entry.id === id);
+      const [entry] = stranded.splice(at, 1);
+      entries.set(entry!.path!, "put back");
+      return entry!.path!;
+    },
+    listRecovery: async () => ({
+      edits: [...journal.values()].map(({ id, path, version }): RecoveryEdit => {
+        const text = entries.get(path);
+        const disk = typeof text !== "string" ? "missing" : versionOf(text) === version ? "unchanged" : "changed";
+        return { id, path, savedAt: 0, disk, diskSavedAt: disk === "missing" ? null : 0 };
+      }),
+      stranded: [...stranded],
+    }),
+    readRecovery: async (id) => {
+      const { path, text, version } = journal.get(id) ?? fail("notFound", "that recovery copy no longer exists");
+      return { path, text, version };
+    },
+    writeRecovery: async (entry) => void journal.set(entry.id, entry),
+    discardRecovery: async (id) => void journal.delete(id),
     listFolder: async (path) => {
       if (!isFolder(path)) fail("notFound", `${path} is not a folder`);
       const children: FolderEntry[] = [...entries]
@@ -126,5 +163,5 @@ export function fakeProject(files: Record<string, string>, overrides: Partial<Pl
     },
     ...overrides,
   });
-  return { platform, entries, trashed, readOnly, links };
+  return { platform, entries, trashed, readOnly, links, journal, stranded };
 }
