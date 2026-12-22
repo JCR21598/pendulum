@@ -202,16 +202,18 @@ const REFUSED: &[libc::c_long] = &[
     // Leaving the process group, which is how the whole build is stopped.
     libc::SYS_setsid,
     libc::SYS_setpgid,
-    // File details Landlock doesn't cover. Changing them through an open file still works.
-    libc::SYS_fchmodat,
-    SYS_FCHMODAT2,
+    // File details Landlock doesn't cover, by path or through a file open for reading.
+    libc::SYS_fchown,
     libc::SYS_fchownat,
     libc::SYS_setxattr,
     libc::SYS_lsetxattr,
+    libc::SYS_fsetxattr,
+    SYS_SETXATTRAT,
     libc::SYS_removexattr,
     libc::SYS_lremovexattr,
-    #[cfg(target_arch = "x86_64")]
-    libc::SYS_chmod,
+    libc::SYS_fremovexattr,
+    SYS_REMOVEXATTRAT,
+    SYS_FILE_SETATTR,
     #[cfg(target_arch = "x86_64")]
     libc::SYS_chown,
     #[cfg(target_arch = "x86_64")]
@@ -231,11 +233,24 @@ const REFUSED: &[libc::c_long] = &[
     libc::SYS_unshare,
     libc::SYS_setns,
 ];
-/// The same number on every architecture. Not in every version of the libc crate.
+/// Changing a file's permissions, which Landlock doesn't cover either. These do nothing but report
+/// success: Biber gives up when it can't set permissions on the files it unpacks, though it creates
+/// them with the ones it needs.
+const IGNORED: &[libc::c_long] = &[
+    #[cfg(target_arch = "x86_64")]
+    libc::SYS_chmod,
+    libc::SYS_fchmod,
+    libc::SYS_fchmodat,
+    SYS_FCHMODAT2,
+];
+/// The same numbers on every architecture. Not in every version of the libc crate.
 const SYS_FCHMODAT2: libc::c_long = 452;
+const SYS_SETXATTRAT: libc::c_long = 463;
+const SYS_REMOVEXATTRAT: libc::c_long = 466;
+const SYS_FILE_SETATTR: libc::c_long = 469;
 
 /// The seccomp program: end the process if it uses another architecture's calls, refuse
-/// [`REFUSED`], allow the rest.
+/// [`REFUSED`], skip [`IGNORED`], allow the rest.
 fn filter(arch: u32) -> Vec<libc::sock_filter> {
     const LOAD: u16 = (libc::BPF_LD | libc::BPF_W | libc::BPF_ABS) as u16;
     const IF_EQUAL: u16 = (libc::BPF_JMP | libc::BPF_JEQ | libc::BPF_K) as u16;
@@ -249,6 +264,8 @@ fn filter(arch: u32) -> Vec<libc::sock_filter> {
 
     let step = |code, k, jt, jf| libc::sock_filter { code, jt, jf, k };
     let refuse = libc::SECCOMP_RET_ERRNO | libc::EPERM as u32;
+    // "Error" 0: the call is skipped and returns success.
+    let ignore = libc::SECCOMP_RET_ERRNO;
     let mut program = vec![
         step(LOAD, ARCHITECTURE, 0, 0),
         step(IF_EQUAL, arch, 1, 0),
@@ -257,9 +274,11 @@ fn filter(arch: u32) -> Vec<libc::sock_filter> {
         step(IF_AT_LEAST, X32, 0, 1),
         step(RETURN, refuse, 0, 0),
     ];
-    for &call in REFUSED {
-        program.push(step(IF_EQUAL, call as u32, 0, 1));
-        program.push(step(RETURN, refuse, 0, 0));
+    for (calls, answer) in [(REFUSED, refuse), (IGNORED, ignore)] {
+        for &call in calls {
+            program.push(step(IF_EQUAL, call as u32, 0, 1));
+            program.push(step(RETURN, answer, 0, 0));
+        }
     }
     program.push(step(RETURN, libc::SECCOMP_RET_ALLOW, 0, 0));
     program

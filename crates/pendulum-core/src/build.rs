@@ -59,7 +59,11 @@ impl TexInstallation {
     pub fn locate(toolchain: &Toolchain, search: &ToolchainSearch) -> Result<Self, CoreError> {
         let latexmk = toolchain
             .path(Program::Latexmk)
-            .ok_or_else(|| CoreError::new(ErrorCode::ProcessFailed, "latexmk was not found"))?
+            .ok_or_else(|| {
+                // Found but not working says why.
+                let problem = toolchain.tool_status(Program::Latexmk).problem;
+                CoreError::new(ErrorCode::ProcessFailed, problem.unwrap_or_else(|| "latexmk was not found".into()))
+            })?
             .to_path_buf();
         if toolchain.is_miktex() {
             let why = "Pendulum's sandbox doesn't support MiKTeX yet, because MiKTeX changes its own files during builds. Install TeX Live, then choose Check again.";

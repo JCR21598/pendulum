@@ -32,6 +32,12 @@ fn run(action: &str, value: &str) -> io::Result<()> {
             permissions.set_readonly(true);
             fs::set_permissions(value, permissions)
         }
+        "readonly-open" => {
+            let file = fs::File::open(value)?;
+            let mut permissions = file.metadata()?.permissions();
+            permissions.set_readonly(true);
+            file.set_permissions(permissions)
+        }
         "replace-folder" => replace_folder(Path::new(value)),
         "tcp" => TcpStream::connect(value).map(drop),
         "udp" => UdpSocket::bind("127.0.0.1:0")?.send_to(b"probe", value).map(drop),

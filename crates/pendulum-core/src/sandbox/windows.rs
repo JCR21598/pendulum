@@ -665,6 +665,9 @@ pub fn base_env() -> Vec<(OsString, OsString)> {
         ("SystemDrive".into(), drive.into()),
         ("ComSpec".into(), windows.join(r"System32\cmd.exe").into()),
         ("PATHEXT".into(), ".COM;.EXE;.BAT;.CMD".into()),
+        // Windows can't start a program in an AppContainer without it, and points it, TEMP and TMP
+        // at the container's own folder.
+        ("LOCALAPPDATA".into(), std::env::var_os("LOCALAPPDATA").unwrap_or_default()),
     ]
 }
 

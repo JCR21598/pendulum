@@ -172,6 +172,8 @@ fn a_build_cannot_change_anything_outside_its_writable_folders() {
         ("write", source),
         ("delete", source),
         ("readonly", source),
+        #[cfg(unix)] // Windows needs a file open for writing
+        ("readonly-open", source),
         ("write", new_in_project),
         ("write", tool),
     ];
@@ -184,7 +186,11 @@ fn a_build_cannot_change_anything_outside_its_writable_folders() {
         let target = target(&bench);
         let before = fs::read(&target).ok();
         let actions = [action(name, &target)];
-        assert_each(&bench.run(&actions), "denied", &actions);
+        let output = bench.run(&actions);
+        // Linux skips permission changes without an error, so only their effect tells.
+        if !(cfg!(target_os = "linux") && name.starts_with("readonly")) {
+            assert_each(&output, "denied", &actions);
+        }
         assert_eq!(fs::read(&target).ok(), before, "{name} {}", target.display());
         if let Ok(meta) = fs::metadata(&target) {
             assert!(!meta.permissions().readonly(), "{name} {}", target.display());
@@ -261,6 +267,7 @@ fn a_build_sees_only_the_environment_it_is_given() {
     job.env.push(("PENDULUM_GIVEN".into(), "yes".into()));
     let done = sandbox::run(&job, &bench.access(), &Limits::default(), &AtomicBool::new(false)).unwrap();
     let output = String::from_utf8_lossy(&done.stdout);
+    eprintln!("{output}");
     let given: Vec<String> = job.env.iter().map(|(k, _)| k.to_string_lossy().to_uppercase()).collect();
     for line in output.lines().filter_map(|l| l.strip_prefix("env ")) {
         let name = line.split('=').next().unwrap().to_uppercase();
