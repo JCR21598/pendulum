@@ -298,6 +298,37 @@ jobs:
           cygpath -w "$BIN" >> "$GITHUB_PATH"
           cygpath -w /mingw64/bin >> "$GITHUB_PATH"
 
+      - name: Diagnose TeX on Windows (temporary)
+        if: ${{ !cancelled() && steps.tex.outcome == 'success' }}
+        shell: python
+        run: |
+          import os, shutil, subprocess, threading, time
+          full = {k.upper(): v for k, v in os.environ.items()}
+          keep = ["PATH", "HOME", "USERPROFILE", "SYSTEMROOT", "TEMP", "TMP"]
+          mini = {k: full[k] for k in keep if k in full}
+          mini["shell_escape"] = "f"
+          base = {**mini, "COMSPEC": full["COMSPEC"], "PATHEXT": ".COM;.EXE;.BAT;.CMD", "WINDIR": full["WINDIR"], "SYSTEMDRIVE": "C:"}
+          def go(label, exe, args, env):
+              path = shutil.which(exe)
+              t = time.time()
+              p = subprocess.Popen([path or exe, *args], env=env, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+              try:
+                  out, _ = p.communicate(timeout=25)
+              except subprocess.TimeoutExpired:
+                  subprocess.run(["taskkill", "/T", "/F", "/PID", str(p.pid)], capture_output=True)
+                  out = b"TIMEOUT " + p.communicate()[0]
+              print(f"== {label} {path} rc={p.returncode} {time.time()-t:.1f}s {out[:500]!r}", flush=True)
+          jobs = [("mini", e, a, mini) for e, a in [("latexmk", ["-norc", "-v"]), ("pdflatex", ["--version"]), ("biber", ["--version"]), ("synctex", ["version"]), ("lualatex", ["--version"]), ("kpsewhich", ["--expand-braces=$TEXMFROOT;$TEXMFDIST;$TEXMFHOME;$TEXMFSYSVAR;$TEXMFLOCAL"])]]
+          jobs += [("full", "latexmk", ["-norc", "-v"], full), ("base", "latexmk", ["-norc", "-v"], base)]
+          for k in ["COMSPEC", "PATHEXT", "SYSTEMDRIVE", "APPDATA", "LOCALAPPDATA", "PROGRAMDATA", "WINDIR", "PERL5LIB"]:
+              jobs.append(("mini+" + k, "latexmk", ["-norc", "-v"], {**mini, k: full.get(k, "")}))
+          ts = [threading.Thread(target=go, args=j) for j in jobs]
+          [t.start() for t in ts]
+          time.sleep(8)
+          q = "Get-CimInstance Win32_Process | Where-Object { $_.Name -match 'latexmk|perl|cmd|runscript|kpse|tlu|biber|conhost' } | ForEach-Object { \"$($_.ProcessId) < $($_.ParentProcessId) $($_.Name) $($_.CommandLine)\" }"
+          print(subprocess.run(["powershell", "-NoProfile", "-Command", q], capture_output=True, text=True).stdout, flush=True)
+          [t.join() for t in ts]
+
       - name: Run LaTeX build security tests in the sandbox
         if: ${{ !cancelled() && steps.tex.outcome == 'success' }}
         env:
