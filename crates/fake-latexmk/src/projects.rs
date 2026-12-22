@@ -21,6 +21,7 @@ pub enum Category {
 pub enum Engine {
     Pdflatex,
     Xelatex,
+    Lualatex,
 }
 
 impl Engine {
@@ -28,6 +29,7 @@ impl Engine {
         match self {
             Engine::Pdflatex => "-pdf",
             Engine::Xelatex => "-xelatex",
+            Engine::Lualatex => "-lualatex",
         }
     }
 }
@@ -107,16 +109,6 @@ pub struct SecurityExpectation {
     /// Text that must not appear in the PDF, if one is produced.
     #[serde(default)]
     pub forbid_pdf_text: Vec<String>,
-    /// Set while the escape is not blocked yet, so the gap stays visible without failing builds.
-    pub expected_to_fail: Option<ExpectedToFail>,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
-pub struct ExpectedToFail {
-    pub reason: String,
-    /// Link to the story that will block this escape.
-    pub tracking: String,
 }
 
 #[derive(Debug, Clone)]

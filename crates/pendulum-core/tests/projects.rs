@@ -7,6 +7,7 @@ use pendulum_core::error::ErrorCode;
 use pendulum_core::process::ToolchainSearch;
 use pendulum_core::recent::RecentStore;
 use pendulum_core::scope::EntryKind;
+use pendulum_core::trust::{TRUST_FILE, TrustStore};
 use serde_json::{Value, json};
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -31,6 +32,7 @@ fn fixture() -> Fixture {
     let core = Core::new(CoreConfig::for_folder(sample.path(), ToolchainSearch::new(vec![])))
         .unwrap()
         .with_recent(RecentStore::new(data.path()))
+        .with_trust(TrustStore::new(data.path()))
         .with_folder_picker(Box::new(move || pick.lock().unwrap().remove(0)))
         .with_trash(Box::new(move |path: &Path| {
             // Stand in for the OS Trash: move the entry out of the project, as the Trash does.
@@ -328,4 +330,66 @@ fn concurrent_settings_updates_all_land() {
             json!({ "version": 1, "engine": "xelatex", "bibliography": "biber", "mainFile": "main.tex" })
         );
     }
+}
+
+fn set_trust(core: &Core, trusted: bool) -> bool {
+    let request = json!({ "command": "project.setBuildTrust", "args": { "trusted": trusted } });
+    workspace(call(core, request)).build_trusted
+}
+
+fn trusted_now(core: &Core) -> bool {
+    workspace(call(core, json!({ "command": "workspace.open" }))).build_trusted
+}
+
+#[test]
+fn build_trust_is_off_until_the_user_turns_it_on_and_is_kept_per_project() {
+    let f = fixture();
+    assert!(!trusted_now(&f.core));
+    assert!(set_trust(&f.core, true));
+    assert!(trusted_now(&f.core));
+
+    let parent = tempfile::tempdir().unwrap();
+    f.picks.lock().unwrap().push(Some(user_project(parent.path())));
+    assert!(!workspace(call(&f.core, json!({ "command": "project.choose" }))).build_trusted);
+    assert!(!set_trust(&f.core, false));
+
+    let store = TrustStore::new(f.data.path());
+    assert!(store.is_trusted(f.sample.path()));
+    store.set(f.sample.path(), false).unwrap();
+    assert!(!store.is_trusted(f.sample.path()));
+}
+
+#[test]
+fn a_project_cannot_trust_itself_and_damaged_trust_means_none() {
+    let f = fixture();
+    let own = json!({ "version": 1, "trusted": true, "buildTrusted": true });
+    fs::write(f.sample.path().join("pendulum.json"), own.to_string()).unwrap();
+    fs::write(f.sample.path().join(TRUST_FILE), json!({ "version": 1, "projects": [f.sample.path()] }).to_string())
+        .unwrap();
+    assert!(!trusted_now(&f.core));
+
+    set_trust(&f.core, true);
+    for damaged in ["{", "{\"version\":2,\"projects\":[]}", ""] {
+        fs::write(f.data.path().join(TRUST_FILE), damaged).unwrap();
+        assert!(!trusted_now(&f.core), "{damaged}");
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn trust_follows_the_folder_and_not_a_link_to_it() {
+    let f = fixture();
+    let parent = tempfile::tempdir().unwrap();
+    let (first, second) = (parent.path().join("first"), parent.path().join("second"));
+    fs::create_dir(&first).unwrap();
+    fs::create_dir(&second).unwrap();
+    let link = parent.path().join("link");
+    std::os::unix::fs::symlink(&first, &link).unwrap();
+    let store = TrustStore::new(f.data.path());
+    store.set(&link, true).unwrap();
+    assert!(store.is_trusted(&first) && store.is_trusted(&link));
+
+    fs::remove_file(&link).unwrap();
+    std::os::unix::fs::symlink(&second, &link).unwrap();
+    assert!(!store.is_trusted(&link));
 }

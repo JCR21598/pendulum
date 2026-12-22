@@ -4,7 +4,7 @@
 
 use crate::contract::{
     CloseArgs, CloseStep, DiagnosticsReport, FileArgs, FolderEntry, FolderListing, MoveArgs, ProjectArgs, Request,
-    Response, TextFile, WorkspaceInfo,
+    Response, TextFile, TrustArgs, WorkspaceInfo,
 };
 use crate::error::{CoreError, ErrorCode};
 use crate::process::Program;
@@ -32,6 +32,7 @@ pub fn typescript_bindings() -> String {
         FileArgs::decl(&cfg),
         MoveArgs::decl(&cfg),
         ProjectArgs::decl(&cfg),
+        TrustArgs::decl(&cfg),
         SettingsUpdate::decl(&cfg),
         CloseArgs::decl(&cfg),
         CloseStep::decl(&cfg),

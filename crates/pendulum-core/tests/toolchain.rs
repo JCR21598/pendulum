@@ -63,6 +63,7 @@ fn classifies_installations_from_their_banners() {
 mod installs {
     use super::*;
     use pendulum_core::process::ToolchainSearch;
+    use pendulum_core::sandbox::{IsolationCapability, Unavailable};
     use pendulum_core::toolchain::{Severity, ToolState, ToolchainStatus, detect};
     use std::fs;
     use std::path::PathBuf;
@@ -96,11 +97,56 @@ mod installs {
     }
 
     fn status(dirs: &[PathBuf], settings: &ProjectSettings) -> ToolchainStatus {
-        support::starting(|| detect(&ToolchainSearch::new(dirs.to_vec()))).status(settings)
+        support::starting(|| detect(&ToolchainSearch::new(dirs.to_vec()))).status(settings, &Ok(()))
     }
 
     fn defaults() -> ProjectSettings {
         settings(Engine::Pdflatex, Bibliography::Auto)
+    }
+
+    /// All but latexmk and pdfLaTeX. macOS checks every new script before its first run, so the
+    /// tests that don't need them leave them out.
+    const EXTRAS: &[Program] =
+        &[Program::Xelatex, Program::Lualatex, Program::Bibtex, Program::Biber, Program::Synctex];
+
+    #[test]
+    fn a_missing_sandbox_is_an_error_that_blocks_builds() {
+        let root = tempfile::tempdir().unwrap();
+        install(root.path(), "TeX Live 2026", EXTRAS);
+        let toolchain = support::starting(|| detect(&ToolchainSearch::new(vec![root.path().to_path_buf()])));
+        assert!(toolchain.status(&defaults(), &Ok(())).isolated);
+
+        let missing = Unavailable { capability: IsolationCapability::Files, why: "Update the system.".into() };
+        let status = toolchain.status(&defaults(), &Err(missing.into()));
+        assert!(!status.isolated);
+        let errors: Vec<_> = status.issues.iter().filter(|i| i.severity == Severity::Error).collect();
+        assert_eq!(errors.len(), 1, "{errors:?}");
+        let message = &errors[0].message;
+        assert!(message.starts_with("Builds are blocked because"), "{message}");
+        assert!(
+            message.contains("which files a build can read") && message.ends_with("Update the system."),
+            "{message}"
+        );
+    }
+
+    /// Without it, nothing says which folders to open to the sandbox.
+    #[test]
+    fn isolation_needs_kpsewhich_and_a_supported_distribution() {
+        let check = |release: &str, kpsewhich: Option<&str>| {
+            let root = tempfile::tempdir().unwrap();
+            install(root.path(), release, EXTRAS);
+            if let Some(output) = kpsewhich {
+                support::write_script(&root.path().join("kpsewhich"), &format!("echo '{output}'"));
+            }
+            let search = ToolchainSearch::new(vec![root.path().to_path_buf()]);
+            support::starting(|| detect(&search).check_isolation(&search)).map_err(|e| e.message)
+        };
+        assert_eq!(check("TeX Live 2026", Some("/usr/share:$TEXMFDEBIAN")), Ok(()));
+        assert!(check("TeX Live 2026", None).unwrap_err().contains("kpsewhich"));
+        assert!(check("MiKTeX 24.1", Some("/usr/share")).unwrap_err().contains("Install TeX Live"));
+        let home = std::env::home_dir().unwrap();
+        let home = home.parent().unwrap().display().to_string();
+        assert!(check("TeX Live 2026", Some(&home)).unwrap_err().contains("home folder"));
     }
 
     #[test]

@@ -60,7 +60,7 @@
           "$ref": "#/$defs/ErrorCode"
         },
         "message": {
-          "description": "Human-readable detail. Never contains absolute paths from the user's machine.",
+          "description": "Human-readable detail. Never contains absolute paths from the user's machine, except in\n`isolationUnavailable`, where the fix may be a command to run on the TeX folder.",
           "type": "string"
         }
       },
@@ -217,6 +217,11 @@
         {
           "const": "processFailed",
           "description": "An allowlisted program could not be run to completion.",
+          "type": "string"
+        },
+        {
+          "const": "isolationUnavailable",
+          "description": "Builds can't be isolated on this computer, so none are run (see [`crate::sandbox`]).",
           "type": "string"
         },
         {
@@ -1038,6 +1043,24 @@
         },
         {
           "additionalProperties": false,
+          "description": "Trust the open project's own build settings (its `.latexmkrc` and shell escape), or stop\ntrusting them. Kept on this computer, not in the project. Builds stay in the sandbox.",
+          "properties": {
+            "args": {
+              "$ref": "#/$defs/TrustArgs"
+            },
+            "command": {
+              "const": "project.setBuildTrust",
+              "type": "string"
+            }
+          },
+          "required": [
+            "command",
+            "args"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
           "description": "Find the local TeX installation (latexmk, engines, BibTeX, Biber, SyncTeX), probe each\nprogram's version without building anything, and check it against the project's settings.",
           "properties": {
             "command": {
@@ -1411,6 +1434,10 @@
           ],
           "description": "The installation the project's engine comes from (or, without it, the first tool whose\nbanner names one)."
         },
+        "isolated": {
+          "description": "Builds can run in the sandbox on this computer. When not, every build is refused, and\n`issues` says which protection is missing. Not checked without latexmk.",
+          "type": "boolean"
+        },
         "issues": {
           "description": "What stops or limits building this project, most serious first.",
           "items": {
@@ -1429,12 +1456,29 @@
       "required": [
         "tools",
         "compatible",
+        "isolated",
         "issues"
+      ],
+      "type": "object"
+    },
+    "TrustArgs": {
+      "additionalProperties": false,
+      "properties": {
+        "trusted": {
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "trusted"
       ],
       "type": "object"
     },
     "WorkspaceInfo": {
       "properties": {
+        "buildTrusted": {
+          "description": "Whether the user trusts this project's own build settings (see [`crate::trust`]).",
+          "type": "boolean"
+        },
         "location": {
           "description": "The project folder's absolute path as it was opened (as the recent list records it), to show\nthe user where the project lives.",
           "type": "string"
@@ -1463,7 +1507,8 @@
       "required": [
         "name",
         "location",
-        "settings"
+        "settings",
+        "buildTrusted"
       ],
       "type": "object"
     }

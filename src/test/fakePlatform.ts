@@ -20,6 +20,7 @@ export function sampleWorkspace(overrides: Partial<WorkspaceInfo> = {}): Workspa
       writable: true,
       issues: [],
     },
+    buildTrusted: false,
     ...overrides,
   };
 }
@@ -44,6 +45,7 @@ export function sampleToolchain(missing: Program[] = [], overrides: Partial<Tool
         : { program, state: "ready", path: `/usr/local/texlive/2026/bin/${program}`, version: VERSIONS[program], problem: null },
     ),
     compatible: !missing.includes("latexmk"),
+    isolated: true,
     issues: [],
     ...overrides,
   };
@@ -79,6 +81,7 @@ export function fakePlatform(overrides: Partial<Platform> = {}): Platform {
     openRecentProject: unsupported,
     forgetRecentProject: async () => [],
     updateSettings: unsupported,
+    setBuildTrust: unsupported,
     detectToolchain: async () => sampleToolchain(),
     onCloseRequested: () => () => {},
     confirmClose: async () => {},

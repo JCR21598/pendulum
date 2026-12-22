@@ -58,6 +58,7 @@ function unavailablePlatform(): Platform {
     openRecentProject: fail,
     forgetRecentProject: fail,
     updateSettings: fail,
+    setBuildTrust: fail,
     detectToolchain: fail,
     onCloseRequested: () => () => {},
     confirmClose: fail,
