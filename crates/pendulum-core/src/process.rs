@@ -256,6 +256,10 @@ fn run_program(exe: &Path, name: &str, args: &[&str], search: &ToolchainSearch) 
     let failed = |why: String| CoreError::new(ErrorCode::ProcessFailed, why);
     let mut cmd = Command::new(exe);
     cmd.args(args).env_clear().stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::null());
+    // Not wherever the app was started: Windows locks the folder a program runs in until it ends.
+    if let Some(dir) = exe.parent() {
+        cmd.current_dir(dir);
+    }
     if let Ok(path) = std::env::join_paths(&search.dirs) {
         cmd.env("PATH", path);
     }

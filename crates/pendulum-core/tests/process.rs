@@ -169,6 +169,16 @@ mod running {
     }
 
     #[test]
+    fn programs_run_in_their_own_folder() {
+        use pendulum_core::process::run_at;
+        let dir = fake_latexmk("pwd -P");
+        let search = ToolchainSearch::new(vec![dir.path().to_path_buf()]);
+        let inv = authorize("latexmk", &["-norc", "-v"]).unwrap();
+        let ran_in = run_at(&dir.path().join("latexmk"), &inv, &search).unwrap();
+        assert_eq!(PathBuf::from(ran_in.trim()), dir.path().canonicalize().unwrap());
+    }
+
+    #[test]
     fn runs_only_the_program_it_was_given() {
         use pendulum_core::process::run_at;
         let dir = fake_latexmk("echo 'Version 1'");
