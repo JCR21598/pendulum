@@ -142,9 +142,9 @@ fn start_tree(dir: &Path) -> io::Result<()> {
 }
 
 fn start_crowd(count: usize) -> io::Result<()> {
-    for _ in 0..count {
-        probe("sleep=20000".into()).spawn()?;
-    }
+    // Keeps going when the limit stops one from starting, as a runaway build would.
+    let started: Vec<_> = (0..count).filter_map(|_| probe("sleep=20000".into()).spawn().ok()).collect();
+    assert!(!started.is_empty(), "no process could be started");
     std::thread::sleep(Duration::from_secs(20));
     Ok(())
 }

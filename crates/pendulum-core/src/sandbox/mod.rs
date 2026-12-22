@@ -313,6 +313,25 @@ pub fn check_programs(folders: &[PathBuf]) -> Result<(), Unavailable> {
     Ok(())
 }
 
+/// Starts the app only to let builds use the folders named after it. On Windows, an administrator has
+/// to do that when the user may not change the TeX installation's permissions.
+pub const OPEN_TO_BUILDS: &str = "--open-to-builds";
+
+/// The folders to open, when these are the arguments of a start with [`OPEN_TO_BUILDS`].
+pub fn open_to_builds_request(args: impl IntoIterator<Item = OsString>) -> Option<Vec<PathBuf>> {
+    let mut args = args.into_iter();
+    (args.next()? == OPEN_TO_BUILDS).then(|| args.map(PathBuf::from).collect())
+}
+
+/// Let builds read and run what is in `folders`. This starts no other program, so it is safe to do as
+/// an administrator. Does nothing on other platforms, whose sandboxes need no such permission.
+pub fn open_to_builds(folders: &[PathBuf]) -> Result<(), CoreError> {
+    check_access(&Access { programs: folders.to_vec(), ..Access::default() })?;
+    #[cfg(windows)]
+    platform::open_to_builds(folders)?;
+    Ok(())
+}
+
 /// The environment the platform's own programs need to start.
 pub fn base_env() -> Vec<(OsString, OsString)> {
     platform::base_env()

@@ -200,6 +200,19 @@ fn a_build_cannot_change_anything_outside_its_writable_folders() {
     }
 }
 
+#[test]
+fn a_tex_installation_can_be_opened_to_builds_beforehand() {
+    let bench = Bench::new();
+    let folders = [bench.tools.clone()];
+    let args = [sandbox::OPEN_TO_BUILDS.into(), bench.tools.clone().into()];
+    assert_eq!(sandbox::open_to_builds_request(args).as_deref(), Some(&folders[..]));
+    assert_eq!(sandbox::open_to_builds_request(["other".into()]), None);
+    sandbox::open_to_builds(&folders).unwrap();
+    sandbox::check_programs(&folders).unwrap_or_else(|missing| panic!("{}", missing.message()));
+    // Never the whole disk.
+    assert!(sandbox::open_to_builds(&[bench.tools.ancestors().last().unwrap().to_path_buf()]).is_err());
+}
+
 /// TeX Live's Biber for macOS runs these to unpack itself.
 #[cfg(target_os = "macos")]
 #[test]

@@ -7,6 +7,7 @@ use pendulum_core::dispatch::{Core, CoreConfig, FolderPicker};
 use pendulum_core::error::{CoreError, ErrorCode};
 use pendulum_core::process::ToolchainSearch;
 use pendulum_core::recent::RecentStore;
+use pendulum_core::sandbox;
 use pendulum_core::trust::TrustStore;
 use std::io::Write;
 use std::sync::Arc;
@@ -113,7 +114,19 @@ fn print_report(report: &DiagnosticsReport, started: Instant) {
     let _ = out.flush();
 }
 
+/// Do what an administrator started the app for (see [`sandbox::OPEN_TO_BUILDS`]) and say how it went.
+fn open_to_builds(folders: &[std::path::PathBuf]) {
+    let (level, text) = match sandbox::open_to_builds(folders) {
+        Ok(()) => (rfd::MessageLevel::Info, "Builds can use the TeX installation now.".to_string()),
+        Err(e) => (rfd::MessageLevel::Error, e.message),
+    };
+    rfd::MessageDialog::new().set_level(level).set_title("Pendulum").set_description(text).show();
+}
+
 pub fn run() {
+    if let Some(folders) = sandbox::open_to_builds_request(std::env::args_os().skip(1)) {
+        return open_to_builds(&folders);
+    }
     let started = Instant::now();
     let mode = DiagnosticsMode::from_env();
     #[cfg(feature = "qa")]
