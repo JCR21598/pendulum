@@ -247,8 +247,9 @@ Known limits:
 - **macOS and Linux:** memory is measured several times a second rather than capped by the kernel.
 - **Windows:** the app adds an entry for its builds to the access lists of the project and TeX folders, and lets them
   see the names (not the contents) of what is in the folders above the TeX installation, which TeX's programs need to
-  start. If one of these changes needs an administrator, the message gives the exact command. There is no limit on the
-  size of a file, and builds can't open the `NUL` device.
+  start. For TeX in `C:\texlive`, only an administrator can allow that. Compile Settings then shows a command to run
+  once, `pendulum.exe --open-to-builds <TeX folder>`, which changes these permissions and nothing else. There is no
+  limit on the size of a file, and builds can't open the `NUL` device.
 
 ## Platform status
 
