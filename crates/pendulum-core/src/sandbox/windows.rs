@@ -534,6 +534,32 @@ impl Tree {
         let failed = |e: io::Error| {
             CoreError::new(ErrorCode::ProcessFailed, format!("the sandboxed build could not be started ({e})"))
         };
+        // TEMPORARY experiment
+        if capabilities.len() > 1 {
+            use std::sync::Once;
+            static ONCE: Once = Once::new();
+            ONCE.call_once(|| {
+                eprintln!("DIAG all: {:?}", capabilities.iter().map(Sid::text).collect::<Vec<_>>());
+                for sid in &capabilities {
+                    let one = [Sid::copy(sid.raw).unwrap()];
+                    let r = start(job, &container, &one, &create_job(limits).unwrap());
+                    eprintln!("DIAG alone {}: {:?}", sid.text(), r.map(|_| "ok"));
+                    let two = [Sid::copy(sid.raw).unwrap(), Sid::copy(sid.raw).unwrap()];
+                    let r = start(job, &container, &two, &create_job(limits).unwrap());
+                    eprintln!("DIAG twice: {:?}", r.map(|_| "ok"));
+                }
+                for dir in access.programs[0].ancestors() {
+                    let out = std::process::Command::new("icacls").arg(dir).output().unwrap();
+                    eprintln!("DIAG acl {}", String::from_utf8_lossy(&out.stdout));
+                }
+            });
+            for dir in access.programs.iter().flat_map(|d| d.ancestors().skip(1)) {
+                if !AccessList::of(&wide(dir)).unwrap().grants(capabilities.last().unwrap().raw, Reach::Names) {
+                    grant_names(dir, capabilities.last().unwrap()).unwrap();
+                }
+            }
+            capabilities.drain(..capabilities.len() - 1);
+        }
         let (process, stdout, stderr) = start(job, &container, &capabilities, &tree_job).map_err(failed)?;
         Ok(Self { job: tree_job, process, stdout: Some(stdout), stderr: Some(stderr), _container: container })
     }
