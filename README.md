@@ -257,7 +257,8 @@ Known limits:
   fixed address. The app has Biber unpack itself once per version into a folder of its own (about 85 MB in the user's
   local app data, which builds can read but not change), and starts it there with a copy of the small `perl.exe` that
   TeX Live brings for latexmk. The TeX installation isn't changed. If that fails, Compile Settings says so, and biblatex
-  documents can use `backend=bibtex`. The code is in `crates/pendulum-core/src/biber.rs`.
+  documents can use `backend=bibtex`. It does fail for a user whose name has letters outside Windows' own language
+  setting, which Biber's Perl can't open. The code is in `crates/pendulum-core/src/biber.rs`.
 
 ## Platform status
 
