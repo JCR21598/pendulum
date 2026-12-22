@@ -30,6 +30,9 @@ pub enum Biber {
 
 const STARTER: &str = "biber.exe";
 const SCRIPT: &str = "biber.pl";
+/// What it printed inside the sandbox.
+#[cfg(windows)]
+const VERSION: &str = "version.txt";
 /// Loaded before Biber's script. Its modules use libraries that the packed program loads itself.
 /// Loading them by their full path keeps Windows from looking for them in the project's folder. The
 /// module folders of latexmk's own Perl, which is another version, are dropped.
@@ -114,7 +117,7 @@ fn starter(perl: &[u8], library: &str) -> Option<Vec<u8>> {
 }
 
 #[cfg(windows)]
-pub use windows::{can_build, prepare};
+pub use windows::{can_build, prepare, prepared_version};
 
 /// Whether builds can use this Biber. Other sandboxes run it as it is.
 #[cfg(not(windows))]
@@ -142,9 +145,18 @@ mod windows {
         sandbox::can_run(biber) || folder_for(biber).is_some_and(|dir| is_complete(&dir))
     }
 
+    /// What this Biber says its version is, when it has to be prepared. Asking the installed program would
+    /// make it unpack itself once more, which can take longer than such a question may.
+    pub fn prepared_version(biber: &Path) -> Option<String> {
+        if sandbox::can_run(biber) {
+            return None;
+        }
+        fs::read_to_string(prepare(biber).ok()?.join(VERSION)).ok()
+    }
+
     /// Not when a virus scanner or a cleaner took its programs away: then it is made again.
     fn is_complete(dir: &Path) -> bool {
-        [STARTER, SCRIPT].iter().all(|name| dir.join(name).is_file())
+        [STARTER, SCRIPT, VERSION].iter().all(|name| dir.join(name).is_file())
     }
 
     /// Where the prepared copy of this Biber belongs: a folder for where it is installed, and one in
@@ -186,20 +198,25 @@ mod windows {
         sandbox::open_to_every_build(work.path()).map_err(|e| e.message)?;
 
         fill(biber, work.path(), &ready)?;
-        try_out(&ready)?;
+        let version = try_out(&ready)?;
+        fs::write(ready.join(VERSION), version).map_err(|e| e.to_string())?;
 
-        // Copies of earlier versions, and what is left of a damaged one. `work` goes away at the end.
-        for old in fs::read_dir(place).into_iter().flatten().flatten().filter(|old| old.path() != work.path()) {
-            let _ = fs::rename(old.path(), work.path().join(old.file_name()));
-        }
+        // What is left of a damaged one. Everything in `work` goes away at the end.
+        let _ = fs::rename(dir, work.path().join("damaged"));
         // A virus scanner may still be reading the new files.
-        for _ in 0..50 {
-            match fs::rename(&ready, dir) {
-                Ok(()) => return Ok(()),
-                Err(_) => std::thread::sleep(Duration::from_millis(100)),
+        let mut tries = 0..50;
+        while let Err(e) = fs::rename(&ready, dir) {
+            tries.next().ok_or_else(|| format!("{} can't be created: {e}", dir.display()))?;
+            std::thread::sleep(Duration::from_millis(100));
+        }
+        // Copies of earlier versions. Only now, as another copy of the app may be at work here too: it
+        // finds this one when its own is taken away.
+        for old in fs::read_dir(place).into_iter().flatten().flatten().map(|old| old.path()) {
+            if old != work.path() && old != dir {
+                let _ = fs::rename(&old, work.path().join(name(&old)));
             }
         }
-        Err(format!("{} can't be created", dir.display()))
+        Ok(())
     }
 
     fn fill(biber: &Path, work: &Path, ready: &Path) -> Result<(), String> {
@@ -247,8 +264,8 @@ mod windows {
         Ok(())
     }
 
-    /// Run it in the sandbox, without a project.
-    fn try_out(dir: &Path) -> Result<(), String> {
+    /// Have it print its version in the sandbox, without a project.
+    fn try_out(dir: &Path) -> Result<String, String> {
         let temp = TempDir::new(&std::env::temp_dir()).map_err(|e| e.to_string())?;
         let mut env = sandbox::base_env();
         env.push(("PATH".into(), std::env::join_paths(sandbox::system_dirs()).unwrap_or_default()));
@@ -266,7 +283,7 @@ mod windows {
         let done = sandbox::run(&job, &access, &limits, &AtomicBool::new(false)).map_err(|e| e.message)?;
         let version = String::from_utf8_lossy(&done.stdout);
         if done.end == End::Exited(Some(0)) && version.contains("biber version") {
-            return Ok(());
+            return Ok(version.into_owned());
         }
         Err(format!("it didn't start ({:?}): {}", done.end, String::from_utf8_lossy(&done.stderr).trim()))
     }

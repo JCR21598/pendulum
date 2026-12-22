@@ -165,6 +165,12 @@ pub fn detect(search: &ToolchainSearch) -> Toolchain {
 }
 
 fn probe(program: Program, exe: &Path, search: &ToolchainSearch) -> Result<String, String> {
+    #[cfg(windows)]
+    if program == Program::Biber
+        && let Some(version) = biber::prepared_version(exe)
+    {
+        return Ok(version);
+    }
     let invocation = authorize(program.name(), program.version_args()).expect("version probes are on the allowlist");
     run_at(exe, &invocation, search).map_err(|e| e.message)
 }

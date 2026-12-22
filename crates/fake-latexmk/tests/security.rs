@@ -15,8 +15,11 @@ use fake_latexmk::projects::{
 use fake_latexmk::runner::{RunOutcome, run_compiler_with_env};
 use fake_latexmk::tools::{find_tools, tex_required};
 use pendulum_core::biber::Biber;
+use pendulum_core::build::{self, TexInstallation};
+use pendulum_core::error::ErrorCode;
 use pendulum_core::process::ToolchainSearch;
 use pendulum_core::sandbox::{End, Limits, plain_path};
+use pendulum_core::settings::Bibliography;
 use std::collections::BTreeMap;
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -416,6 +419,25 @@ fn a_trusted_build_cannot_change_the_prepared_biber() {
     assert!(dir.join("biber.exe").is_file() && !dir.join("lib/planted.pm").exists());
 }
 
+#[test]
+fn a_project_that_needs_a_biber_that_cannot_be_isolated_is_refused() {
+    use fake_latexmk::projects::Engine;
+    if cached_tex_tools().is_none() {
+        return;
+    }
+    let work = tempfile::tempdir().unwrap();
+    let project = work.path().join("project");
+    fs::create_dir(&project).unwrap();
+    fs::write(project.join("main.tex"), "\\documentclass{article}\\begin{document}x\\end{document}\n").unwrap();
+    let folders = BuildFolders::create(&work.path().join("build"), &project);
+    let mut build = support::build(&project, "main.tex", Engine::Pdflatex, false, &folders);
+    build.bibliography = Bibliography::Biber;
+    let tex = TexInstallation { biber: Biber::Blocked("a test".into()), ..support::tex_installation().clone() };
+    let refused = build::run(&build, &tex, &Limits::default(), &AtomicBool::new(false)).unwrap_err();
+    assert_eq!(refused.code, ErrorCode::IsolationUnavailable);
+    assert!(refused.message.contains("Biber"), "{}", refused.message);
+}
+
 /// Biber as TeX Live ships it unpacks a whole Perl into its cache and runs that.
 #[test]
 fn a_biblatex_project_builds_with_biber() {
@@ -533,5 +555,6 @@ fn temporary_a_biblatex_2025() {
     let biber = Path::new(r"C:\texlive\2025\bin\windows\biber.exe");
     let started = std::time::Instant::now();
     println!("2025: {:?} in {:.1?}", pendulum_core::biber::prepare(biber), started.elapsed());
+    println!("2025: {:?} {:?}", pendulum_core::biber::prepared_version(biber), started.elapsed());
     assert!(pendulum_core::biber::can_build(biber));
 }

@@ -322,16 +322,7 @@ jobs:
         env:
           PENDULUM_REQUIRE_TEX: "1"
           PENDULUM_REQUIRE_BIBER: "1"
-        run: cargo test -p fake-latexmk --test security --locked biblatex -- --nocapture --include-ignored
-
-      - name: Diagnose accented user names (TEMPORARY)
-        if: ${{ !cancelled() }}
-        shell: bash
-        run: |
-          for name in 'José Núñez' 'Ωμέγα'; do
-            mkdir -p "/c/People/$name"
-            LOCALAPPDATA="C:\\People\\$name" cargo test -p fake-latexmk --test security --locked temporary_ -- --nocapture || true
-          done
+        run: cargo test -p fake-latexmk --test security --locked -- --nocapture --include-ignored bib
 
       - name: Build Windows NSIS installer
         if: inputs.scope != 'sandbox'
