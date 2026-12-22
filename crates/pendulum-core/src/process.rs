@@ -214,7 +214,14 @@ pub fn run_at(exe: &Path, invocation: &Invocation, search: &ToolchainSearch) -> 
     }
 
     let args: Vec<&str> = invocation.args.iter().map(String::as_str).collect();
-    run_program(exe, name, &args, search)
+    run_program(exe, name, &args, &[], search)
+}
+
+/// Have Biber unpack itself into `dir`, which it does before it prints its version.
+#[cfg(windows)]
+pub(crate) fn print_version_unpacking_to(biber: &Path, dir: &Path) -> Result<String, CoreError> {
+    let search = ToolchainSearch { dirs: Vec::new(), timeout: Duration::from_secs(120) };
+    run_program(biber, "biber", &["--version"], &[("PAR_GLOBAL_TMPDIR", dir)], &search)
 }
 
 /// Where a TeX installation keeps its packages, fonts and settings.
@@ -237,7 +244,7 @@ pub(crate) fn texmf_trees(bins: &[PathBuf], search: &ToolchainSearch) -> Result<
     })?;
     // The answer is a search path: names it doesn't know come back as they were asked.
     let expand = |variables: &str| -> Result<Vec<PathBuf>, CoreError> {
-        let out = run_program(&exe, "kpsewhich", &[&format!("--expand-braces={variables}")], search)?;
+        let out = run_program(&exe, "kpsewhich", &[&format!("--expand-braces={variables}")], &[], search)?;
         let dirs = std::env::split_paths(out.trim()).map(|p| match p.to_str().and_then(|p| p.strip_prefix("!!")) {
             Some(rest) => PathBuf::from(rest),
             None => p,
@@ -251,8 +258,14 @@ pub(crate) fn texmf_trees(bins: &[PathBuf], search: &ToolchainSearch) -> Result<
     Ok(TexmfTrees { shared: expand(&shared)?, home: expand("$TEXMFHOME")?.into_iter().next() })
 }
 
-/// Start `exe` outside the sandbox with a cleared environment, and return its stdout.
-fn run_program(exe: &Path, name: &str, args: &[&str], search: &ToolchainSearch) -> Result<String, CoreError> {
+/// Start `exe` outside the sandbox with a cleared environment apart from `env`, and return its stdout.
+fn run_program(
+    exe: &Path,
+    name: &str,
+    args: &[&str],
+    env: &[(&str, &Path)],
+    search: &ToolchainSearch,
+) -> Result<String, CoreError> {
     let failed = |why: String| CoreError::new(ErrorCode::ProcessFailed, why);
     let mut cmd = Command::new(exe);
     cmd.args(args).env_clear().stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::null());
@@ -270,6 +283,7 @@ fn run_program(exe: &Path, name: &str, args: &[&str], search: &ToolchainSearch) 
     }
     // Untrusted projects must never run shell commands from TeX (\write18).
     cmd.env("shell_escape", "f");
+    cmd.envs(env.iter().copied());
     #[cfg(unix)]
     {
         use std::os::unix::process::CommandExt;

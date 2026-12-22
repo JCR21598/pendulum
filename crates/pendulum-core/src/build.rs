@@ -11,6 +11,7 @@
 //!
 //! This is the compile core only. Queuing, saving and publishing results are the caller's job.
 
+use crate::biber::{self, Biber};
 use crate::error::{CoreError, ErrorCode};
 use crate::process::{Program, ToolchainSearch, texmf_trees};
 use crate::sandbox::{
@@ -53,8 +54,7 @@ pub struct TexInstallation {
     pub folders: Vec<PathBuf>,
     /// The user's own packages (`TEXMFHOME`), if there are any.
     pub home_tree: Option<PathBuf>,
-    /// The sandbox lets the installed Biber start, if there is one.
-    pub biber_runs: bool,
+    pub biber: Biber,
 }
 
 /// Why a project that uses Biber can't be built when the sandbox refuses it.
@@ -119,8 +119,14 @@ impl TexInstallation {
             }
         }
         let home_tree = trees.home.as_deref().and_then(real_folder).filter(|dir| !too_broad(dir));
-        let biber_runs = toolchain.path(Program::Biber).is_none_or(sandbox::can_run);
-        Ok(Self { latexmk, bins, folders, home_tree, biber_runs })
+        #[cfg(windows)]
+        let biber = match toolchain.path(Program::Biber) {
+            Some(path) if !sandbox::can_run(path) => biber::prepare(path).map_or_else(Biber::Blocked, Biber::Prepared),
+            _ => Biber::Installed,
+        };
+        #[cfg(not(windows))]
+        let biber = Biber::Installed;
+        Ok(Self { latexmk, bins, folders, home_tree, biber })
     }
 }
 
@@ -142,7 +148,7 @@ fn check_main_file(name: &str) -> Result<(), CoreError> {
 }
 
 impl Build {
-    fn args(&self) -> Vec<OsString> {
+    fn args(&self, tex: &TexInstallation) -> Vec<OsString> {
         let mut args: Vec<OsString> = Vec::new();
         if !self.trust_settings {
             // First: latexmk reads rc files before it looks at later options.
@@ -162,6 +168,11 @@ impl Build {
         args.extend(
             ["-synctex=1", "-interaction=nonstopmode", "-halt-on-error", "-file-line-error"].map(OsString::from),
         );
+        if let Biber::Prepared(_) = tex.biber {
+            // Options a trusted project's rc file adds stay, and so does another program it names. No
+            // spaces or quotes: TeX Live's launcher passes this on.
+            args.extend(["-e", r"$biber=~s/\Abiber\b/$ENV{PENDULUM_BIBER}/"].map(OsString::from));
+        }
         let mut outdir = OsString::from("-outdir=");
         outdir.push(&self.output);
         args.push(outdir);
@@ -195,6 +206,9 @@ impl Build {
         set("PAR_GLOBAL_TMPDIR", self.cache.join("par").into());
         if let Some(tree) = &tex.home_tree {
             set("TEXMFHOME", tree.into());
+        }
+        if let Biber::Prepared(dir) = &tex.biber {
+            set("PENDULUM_BIBER", biber::command(dir).into());
         }
         set("shell_escape", if self.trust_settings { "t" } else { "f" }.into());
         // TeX's own check, as a second layer under the sandbox. Not `openin_any`, its twin for reading:
@@ -254,7 +268,7 @@ pub fn run(build: &Build, tex: &TexInstallation, limits: &Limits, cancel: &Atomi
         return Err(CoreError::path("the build folders can't contain the project"));
     }
     sandbox::check()?;
-    if build.bibliography == Bibliography::Biber && !tex.biber_runs {
+    if build.bibliography == Bibliography::Biber && matches!(tex.biber, Biber::Blocked(_)) {
         return Err(CoreError::new(ErrorCode::IsolationUnavailable, BIBER_BLOCKED));
     }
 
@@ -278,7 +292,7 @@ pub fn run(build: &Build, tex: &TexInstallation, limits: &Limits, cancel: &Atomi
     };
     let job = Job {
         program: tex.latexmk.clone(),
-        args: build.args(),
+        args: build.args(tex),
         cwd: build.project.clone(),
         env: build.env(tex, temp.path()),
     };
@@ -330,15 +344,15 @@ mod tests {
             bins: vec![],
             folders: vec![],
             home_tree: None,
-            biber_runs: true,
+            biber: Biber::Installed,
         };
         let shell_escape = |b: &Build| {
             let env = b.env(&tex, Path::new("/tmp/x"));
             env.into_iter().find(|(k, _)| k == "shell_escape").unwrap().1
         };
-        assert_eq!(build(false).args()[0], "-norc");
+        assert_eq!(build(false).args(&tex)[0], "-norc");
         assert_eq!(shell_escape(&build(false)), "f");
-        assert!(!build(true).args().contains(&"-norc".into()));
+        assert!(!build(true).args(&tex).contains(&"-norc".into()));
         assert_eq!(shell_escape(&build(true)), "t");
     }
 }

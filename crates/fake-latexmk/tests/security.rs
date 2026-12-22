@@ -14,11 +14,9 @@ use fake_latexmk::projects::{
 };
 use fake_latexmk::runner::{RunOutcome, run_compiler_with_env};
 use fake_latexmk::tools::{find_tools, tex_required};
-use pendulum_core::build;
-use pendulum_core::error::ErrorCode;
+use pendulum_core::biber::Biber;
 use pendulum_core::process::ToolchainSearch;
 use pendulum_core::sandbox::{End, Limits, plain_path};
-use pendulum_core::settings::Bibliography;
 use std::collections::BTreeMap;
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -399,18 +397,12 @@ fn a_biblatex_project_builds_with_biber() {
     fs::create_dir(&project).unwrap();
     fs::write(project.join("refs.bib"), "@book{a, title={Unpacked and Run}, author={Biber, B.}, date={2026}}\n")
         .unwrap();
-    let source = "\\documentclass{article}\n\\usepackage[backend=biber]{biblatex}\n\\addbibresource{refs.bib}\n\\begin{document}\n\\cite{a}\n\\printbibliography\n\\end{document}\n";
+    let source = "\\documentclass{article}\n\\usepackage[backend=biber]{biblatex}\n\\addbibresource{refs.bib}\n\\addbibresource{biblatex-examples.bib}\n\\begin{document}\n\\cite{a,knuth:ct}\n\\printbibliography\n\\end{document}\n";
     fs::write(project.join("main.tex"), source).unwrap();
     let folders = BuildFolders::create(&work.path().join("build"), &project);
-    if !support::tex_installation().biber_runs {
-        let mut build = support::build(&project, "main.tex", Engine::Pdflatex, false, &folders);
-        build.bibliography = Bibliography::Biber;
-        let refused = build::run(&build, support::tex_installation(), &Limits::default(), &AtomicBool::new(false));
-        let error = refused.unwrap_err();
-        assert_eq!(error.code, ErrorCode::IsolationUnavailable);
-        println!("BLOCKED biblatex with biber: {}", error.message);
-        return;
-    }
+    let biber = &support::tex_installation().biber;
+    println!("Biber: {biber:?}");
+    assert!(!matches!(biber, Biber::Blocked(_)));
     // The second build finds what the first one unpacked.
     for run in ["first", "second"] {
         fs::write(project.join("main.tex"), format!("{source}% {run}\n")).unwrap();
@@ -420,10 +412,12 @@ fn a_biblatex_project_builds_with_biber() {
         assert_eq!(done.end, End::Exited(Some(0)), "{run}\n{log}\n{}", String::from_utf8_lossy(&done.stderr));
         let text = read_pdf_text(&tools.pdftotext, &folders.output.join("main.pdf"));
         assert!(text.contains("Unpacked and Run"), "{run}: {text}");
+        // From a file that comes with biblatex, which Biber finds by running kpsewhich.
+        assert!(text.contains("Typesetting"), "{run}: {text}");
         println!("BUILT biblatex with biber, {run} time in {:.1?}", done.elapsed);
     }
     // Upstream's Biber, which CI requires, unpacks itself. The distributions' don't need to.
-    if std::env::var("PENDULUM_REQUIRE_BIBER").as_deref() == Ok("1") {
+    if std::env::var("PENDULUM_REQUIRE_BIBER").as_deref() == Ok("1") && *biber == Biber::Installed {
         assert!(
             fs::read_dir(folders.cache.join("default/par")).unwrap().next().is_some(),
             "Biber's files weren't kept"

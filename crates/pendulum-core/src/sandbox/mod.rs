@@ -332,16 +332,8 @@ pub fn check_programs(folders: &[PathBuf]) -> Result<(), Unavailable> {
     Ok(())
 }
 
-/// Whether the sandbox lets this program start. Only Windows refuses some.
-pub fn can_run(program: &Path) -> bool {
-    #[cfg(windows)]
-    return platform::can_run(program);
-    #[cfg(not(windows))]
-    {
-        let _ = program;
-        true
-    }
-}
+#[cfg(windows)]
+pub(crate) use platform::can_run;
 
 /// Starts the app only to let builds use the folders named after it. On Windows, an administrator has
 /// to do that when the user may not change the TeX installation's permissions.
@@ -360,6 +352,12 @@ pub fn open_to_builds(folders: &[PathBuf]) -> Result<(), CoreError> {
     #[cfg(windows)]
     platform::open_to_builds(folders)?;
     Ok(())
+}
+
+/// Let every build read and run what the app itself puts in this folder.
+#[cfg(windows)]
+pub(crate) fn open_to_every_build(dir: &Path) -> Result<(), CoreError> {
+    Ok(platform::open_to_every_build(dir)?)
 }
 
 /// Every later build of any project can read these, so refuse what can't be a TeX installation.

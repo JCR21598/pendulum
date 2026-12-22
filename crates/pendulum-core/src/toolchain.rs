@@ -381,7 +381,12 @@ impl Toolchain {
                 format!("{problem} {}{instead}.", package_hint(kind, program).trim_end_matches('.')),
             );
         }
-        if self.path(Program::Biber).is_some_and(|biber| !sandbox::can_run(biber)) {
+        // Checking the isolation prepared it, if that is possible.
+        #[cfg(windows)]
+        let blocked = self.path(Program::Biber).is_some_and(|path| !crate::biber::can_build(path));
+        #[cfg(not(windows))]
+        let blocked = false;
+        if blocked {
             let way_out = "If the document uses biblatex, give it the option backend=bibtex";
             match settings.bibliography {
                 Bibliography::Biber => add(

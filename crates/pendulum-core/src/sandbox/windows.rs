@@ -432,6 +432,12 @@ pub fn open_to_builds(folders: &[PathBuf]) -> Result<(), Unavailable> {
     Ok(())
 }
 
+/// Let every build read and run what is in `dir`.
+pub fn open_to_every_build(dir: &Path) -> Result<(), Unavailable> {
+    grant(dir, &Sid::programs()?, READ_AND_RUN)
+        .map_err(|e| files(format!("Windows couldn't let builds use {} ({e}).", dir.display())))
+}
+
 fn can_change_access(dir: &Path) -> bool {
     // SAFETY: the path is NUL-terminated. A folder handle needs the backup flag.
     let handle = unsafe {
@@ -762,7 +768,7 @@ fn environment(env: &[(OsString, OsString)]) -> Vec<u16> {
 }
 
 /// Whether a program can start in an AppContainer. Windows refuses ones built to run at a fixed
-/// address only, whatever the process settings say. TeX Live's Biber (as of 2026) is one.
+/// address only, whatever the process settings say. TeX Live's Biber (as of 2026) is one (see [`crate::biber`]).
 pub fn can_run(program: &Path) -> bool {
     let mut start = Vec::new();
     let read = std::fs::File::open(program).and_then(|file| file.take(4096).read_to_end(&mut start));

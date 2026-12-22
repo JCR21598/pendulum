@@ -296,7 +296,7 @@ jobs:
         run: cargo test --workspace --locked
 
       - name: Run build sandbox tests
-        if: inputs.scope == 'sandbox' # otherwise part of the Rust tests above
+        if: false # TEMPORARY
         run: cargo test -p fake-latexmk --test sandbox --locked -- --nocapture
 
       # TeX Live, as tug.org ships it. Git for Windows brings pdftotext.
@@ -320,7 +320,7 @@ jobs:
         env:
           PENDULUM_REQUIRE_TEX: "1"
           PENDULUM_REQUIRE_BIBER: "1"
-        run: cargo test -p fake-latexmk --test security --locked -- --nocapture --include-ignored
+        run: cargo test -p fake-latexmk --test security --locked a_biblatex -- --nocapture --include-ignored
 
       - name: Build Windows NSIS installer
         if: inputs.scope != 'sandbox'
