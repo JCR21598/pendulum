@@ -252,9 +252,12 @@ Known limits:
   start. For TeX outside `Program Files`, such as in `C:\texlive`, only an administrator can allow that, because the
   drive's root is one of those folders. Compile Settings then shows a command to run once,
   `pendulum.exe --open-to-builds <TeX folder>`, which changes these permissions and nothing else. There is no limit on
-  the size of a file, and builds can't open the `NUL` device. **Biber doesn't work on Windows yet:** its program has a
-  fixed address, which Windows refuses in an AppContainer. Compile Settings says so; biblatex documents can use
-  `backend=bibtex` meanwhile.
+  the size of a file, and builds can't open the `NUL` device.
+- **Biber on Windows:** Windows refuses to start TeX Live's `biber.exe` in an AppContainer, because the program has a
+  fixed address. The app has Biber unpack itself once per version into a folder of its own (about 85 MB in the user's
+  local app data, which builds can read but not change), and starts it there with a copy of the small `perl.exe` that
+  TeX Live brings for latexmk. The TeX installation isn't changed. If that fails, Compile Settings says so, and biblatex
+  documents can use `backend=bibtex`. The code is in `crates/pendulum-core/src/biber.rs`.
 
 ## Platform status
 

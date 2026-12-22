@@ -217,10 +217,10 @@ mod windows {
             return Err("its script wasn't found".into());
         };
         fs::rename(script, ready.join(SCRIPT)).map_err(|e| error("its script", e))?;
-        let extra = only_folder(&packed.join("inc/shlib"));
-        for library in files(&packed).chain(extra.iter().flat_map(|dir| files(dir))) {
+        for library in files(&packed) {
             if library.extension().is_some_and(|e| e.eq_ignore_ascii_case("dll")) {
-                fs::rename(&library, ready.join(name(&library))).map_err(|e| error("its libraries", e))?;
+                let name = name(&library);
+                fs::rename(&library, ready.join(&name)).map_err(|e| error(&name, e))?;
             }
         }
         let exe = fs::read(biber).map_err(|e| error("reading it", e))?;
