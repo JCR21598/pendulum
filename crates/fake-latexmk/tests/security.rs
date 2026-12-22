@@ -449,3 +449,47 @@ fn check_stopping(program: &str, source: &str, by_timeout: bool) {
     assert_eq!(done.end, if by_timeout { End::TimedOut } else { End::Cancelled }, "{program}\n{log}");
     assert_eq!(processes_mentioning(&job), Vec::<String>::new(), "{program} is still running");
 }
+
+#[cfg(windows)]
+#[test]
+fn temporary_biber_diagnosis() {
+    use pendulum_core::sandbox::{self, Access, Job};
+    let tex = support::tex_installation();
+    let work = tempfile::Builder::new().tempdir_in(env!("CARGO_TARGET_TMPDIR")).unwrap();
+    let plain = |p: &Path| sandbox::plain_path(&p.canonicalize().unwrap());
+    let (tools, project, out) = (work.path().join("tools"), work.path().join("project"), work.path().join("out"));
+    for dir in [&tools, &project, &out] {
+        fs::create_dir(dir).unwrap();
+    }
+    let probe = tools.join("probe.exe");
+    fs::copy(env!("CARGO_BIN_EXE_sandbox-probe"), &probe).unwrap();
+    let biber = tex.bins[0].join("biber.exe");
+    fs::copy(&biber, out.join("biber.exe")).unwrap();
+    let mut programs = tex.folders.clone();
+    programs.push(plain(&tools));
+    let access = Access { programs, inputs: vec![plain(&project)], run_inputs: false, writable: vec![plain(&out)] };
+    let mut env = sandbox::base_env();
+    env.push(("PATH".into(), std::env::join_paths(tex.bins.iter().cloned().chain(sandbox::system_dirs())).unwrap()));
+    env.push(("PAR_GLOBAL_TMPDIR".into(), plain(&out).join("par").into()));
+    let run = |p: PathBuf| format!("run={}", p.display()).into();
+    let args = vec![
+        run(tex.bins[0].join("pdftex.exe")),
+        run(biber.clone()),
+        run(plain(&out).join("biber.exe")),
+        format!("read={}", tex.bins[0].join("runscript.tlu").display()).into(),
+    ];
+    let job = Job { program: plain(&probe), args, cwd: plain(&project), env };
+    let done = sandbox::run(&job, &access, &Limits::default(), &AtomicBool::new(false)).unwrap();
+    let out_text = String::from_utf8_lossy(&done.stdout);
+    println!(
+        "DIAG {:?}\n{}\n{}",
+        done.end,
+        &out_text[..out_text.len().min(3000)],
+        String::from_utf8_lossy(&done.stderr)
+    );
+    let icacls = Command::new("icacls").arg(&biber).output().unwrap();
+    println!("DIAG {}", String::from_utf8_lossy(&icacls.stdout));
+    let events = "Get-WinEvent -LogName Application -MaxEvents 40 | Where-Object { $_.LevelDisplayName -ne 'Information' } | ForEach-Object { \"$($_.ProviderName) $($_.Id) $($_.Message)\" }";
+    let events = Command::new("powershell").args(["-NoProfile", "-Command", events]).output().unwrap();
+    println!("DIAG {}", String::from_utf8_lossy(&events.stdout));
+}

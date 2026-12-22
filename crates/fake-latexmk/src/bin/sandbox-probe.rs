@@ -47,6 +47,7 @@ fn run(action: &str, value: &str) -> io::Result<()> {
             std::env::vars().for_each(|(key, value)| println!("env {key}={value}"));
             Ok(())
         }
+        "run" => Command::new(value).arg("--version").status().map(|status| println!("{status}")),
         "exit" => std::process::exit(value.parse().expect("an exit code")),
         "sleep" => {
             std::thread::sleep(Duration::from_millis(value.parse().expect("milliseconds")));

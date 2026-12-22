@@ -280,17 +280,6 @@ jobs:
         if: inputs.scope != 'sandbox'
         run: cargo test --workspace --locked
 
-      - name: Diagnose drive permissions (temporary)
-        shell: cmd
-        run: |
-          icacls C:\
-          icacls D:\
-          icacls C:\Users
-          echo %TIME%
-          icacls C:\ /grant *S-1-15-3-1024-267023428-1685849149-3570726989-121014836-3990188406-2996598751-3300776569-2406478104:(RD,RA,S)
-          echo %TIME%
-          icacls C:\
-
       - name: Run build sandbox tests
         if: inputs.scope == 'sandbox' # otherwise part of the Rust tests above
         run: cargo test -p fake-latexmk --test sandbox --locked -- --nocapture
@@ -304,7 +293,9 @@ jobs:
           curl -fsSL -o "$RUNNER_TEMP/tinytex-setup.exe" "$TINYTEX/TinyTeX-1-windows-v2026.12.04.exe"
           echo "2b2293bfbdf03557b5a680f32a6aaee7f35ec9653a776c4e215522b83155e8c0  $RUNNER_TEMP/tinytex-setup.exe" | sha256sum -c
           7z x -y -bso0 "-o$(cygpath -w "$RUNNER_TEMP/tex")" "$(cygpath -w "$RUNNER_TEMP/tinytex-setup.exe")"
-          BIN="$RUNNER_TEMP/tex/TinyTeX/bin/windows"
+          mkdir /c/texlive # where its installer puts it
+          cp -r "$RUNNER_TEMP/tex/TinyTeX" /c/texlive/2026
+          BIN=/c/texlive/2026/bin/windows
           "$BIN/tlmgr.bat" --repository "$TEXLIVE" install biber biblatex
           cygpath -w "$BIN" >> "$GITHUB_PATH"
           cygpath -w /mingw64/bin >> "$GITHUB_PATH"
