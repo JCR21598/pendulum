@@ -134,7 +134,8 @@ describe("QA bridge", () => {
 
   it("recovers what an interrupted session left, and shows what is left to recover", async () => {
     const id = "a".repeat(32);
-    let waiting = [{ id, path: "main.tex", savedAt: 1, disk: "unchanged" as const, diskSavedAt: 1 }];
+    const diskVersion = versionOf(SAMPLE_SOURCE);
+    let waiting = [{ id, path: "main.tex", savedAt: 1, disk: "unchanged" as const, diskVersion, diskSavedAt: 1 }];
     const { send, readyState } = qaPlatform({
       listRecovery: async () => ({ edits: waiting, stranded: [] }),
       readRecovery: async () => ({ path: "main.tex", text: "% recovered\n", version: versionOf(SAMPLE_SOURCE) }),

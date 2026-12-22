@@ -232,6 +232,8 @@ fn recovery_compares_kept_text_with_the_disk() {
     fs::write(machine.file("main.tex"), "Main, from another editor\n").unwrap();
     fs::remove_dir_all(machine.file("chapters")).unwrap();
     assert_eq!(states(), [intro(DiskState::Missing), main(DiskState::Changed)]);
+    let versions: Vec<_> = store.list(&scope).into_iter().map(|e| e.disk_version).collect();
+    assert_eq!(versions, [None, Some(version_of(b"Main, from another editor\n"))]);
     assert_eq!(machine.text("main.tex"), "Main, from another editor\n");
     fs::write(machine.file("main.tex"), b"\xff\xfe").unwrap();
     assert_eq!(states(), [intro(DiskState::Missing), main(DiskState::Unreadable)]);
@@ -382,6 +384,55 @@ fn a_staging_folder_without_a_record_is_offered_too_and_an_empty_one_is_cleared(
     assert!(!machine.file(".pendulum-trash-1-1").exists());
     assert_eq!(scope.put_back(&found[0].id).unwrap(), "intro.tex");
     assert_eq!(machine.text("intro.tex"), "Intro\n");
+}
+
+#[test]
+fn a_record_that_cannot_be_true_is_not_followed() {
+    let machine = Machine::new(&[("main.tex", "Main\n")]);
+    let stage = |n: usize, record: &str| {
+        let stage = machine.file(&format!(".pendulum-trash-1-{n}"));
+        fs::create_dir(&stage).unwrap();
+        fs::write(stage.join("a.tex"), "A\n").unwrap();
+        fs::write(stage.join(".pendulum-origin.json"), record).unwrap();
+    };
+    let endless = format!(r#"{{"path":"{}a.tex"}}"#, " ".repeat(1024 * 1024));
+    let records =
+        [r#"{"path":".pendulum-trash-1-1/a.tex"}"#, r#"{"path":"../a.tex"}"#, r#"{"path":"other?.tex"}"#, &endless];
+    for (n, record) in records.into_iter().enumerate() {
+        stage(n, record);
+    }
+    let scope = machine.scope();
+    let found = scope.stranded_entries();
+    assert_eq!(found.iter().map(|e| e.path.as_deref()).collect::<Vec<_>>(), [None; 4]);
+    let back: Vec<_> = found.iter().map(|e| scope.put_back(&e.id).unwrap()).collect();
+    assert_eq!(back, ["a.tex", "a-recovered.tex", "a-recovered-2.tex", "a-recovered-3.tex"]);
+}
+
+#[cfg(unix)]
+#[test]
+fn a_record_that_is_a_pipe_or_a_link_is_never_opened() {
+    let machine = Machine::new(&[
+        ("main.tex", "Main\n"),
+        (".pendulum-trash-1-0/a.tex", "A\n"),
+        (".pendulum-trash-1-1/b.tex", "B\n"),
+        ("elsewhere.json", r#"{"path":"chapters/b.tex"}"#),
+    ]);
+    let made = Command::new("mkfifo").arg(machine.file(".pendulum-trash-1-0/.pendulum-origin.json")).status().unwrap();
+    assert!(made.success());
+    std::os::unix::fs::symlink("../elsewhere.json", machine.file(".pendulum-trash-1-1/.pendulum-origin.json")).unwrap();
+    let found = machine.scope().stranded_entries(); // would wait for ever
+    assert_eq!(
+        found.iter().map(|e| (e.name.as_str(), e.path.as_deref())).collect::<Vec<_>>(),
+        [("a.tex", None), ("b.tex", None)]
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn a_file_whose_name_no_new_file_may_have_can_still_be_copied() {
+    let machine = Machine::new(&[("aux.tex", "Theirs\n")]);
+    assert_eq!(machine.scope().create_copy("aux.tex", b"Mine\n").unwrap(), "aux-recovered.tex");
+    assert_eq!(machine.text("aux.tex"), "Theirs\n");
 }
 
 fn core(machine: &Machine) -> Core {

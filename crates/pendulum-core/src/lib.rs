@@ -10,6 +10,7 @@ pub mod contract;
 pub mod dispatch;
 pub mod error;
 pub mod files;
+mod locks;
 pub mod names;
 pub mod process;
 pub mod qa;

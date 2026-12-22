@@ -9,6 +9,7 @@
 
 use super::{Scope, check_relative, create_temp, opened};
 use crate::error::{CoreError, ErrorCode};
+use crate::locks;
 use crate::names::check_new_name;
 use cap_fs_ext::{DirExt, FollowSymlinks, MetadataExt, OpenOptionsFollowExt};
 use cap_std::ambient_authority;
@@ -16,7 +17,7 @@ use cap_std::fs::{Dir, Metadata, OpenOptions};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use std::ffi::OsStr;
-use std::io::{self, ErrorKind, Write};
+use std::io::{self, ErrorKind, Read, Write};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use ts_rs::TS;
@@ -62,6 +63,9 @@ const STAGE_PREFIX: &str = ".pendulum-trash-";
 /// Says, inside a staging folder, where its entry came from. The app holds a lock on it while it
 /// is working on the entry, so another one can tell an interrupted move from one under way.
 const ORIGIN_FILE: &str = ".pendulum-origin.json";
+
+/// Longest record read: a path of the longest kind, with every character escaped.
+const MAX_ORIGIN_BYTES: u64 = 6 * crate::contract::MAX_PATH_BYTES as u64 + 64;
 
 #[derive(Serialize, Deserialize)]
 struct Origin {
@@ -168,6 +172,8 @@ impl Scope {
             let path = folders.iter().copied().chain([name.as_str()]).collect::<Vec<_>>().join("/");
             match create(&path) {
                 Err(e) if e.code == ErrorCode::AlreadyExists => continue,
+                // An existing file can have a name no new one may (`aux.tex`); the next one can be fine.
+                Err(e) if n == 0 && e.code == ErrorCode::InvalidName => continue,
                 result => return result.map(|()| path),
             }
         }
@@ -232,10 +238,13 @@ impl Scope {
                 continue;
             }
             let Ok(stage) = self.dir.open_dir_nofollow(&stage_name) else { continue };
-            let (recorded, path) = match stage.open(ORIGIN_FILE).map(|f| f.into_std()) {
-                Ok(origin) if matches!(origin.try_lock(), Err(std::fs::TryLockError::WouldBlock)) => continue,
-                Ok(origin) => (true, serde_json::from_reader::<_, Origin>(origin).ok().map(|o| o.path)),
-                Err(_) => (false, None),
+            let (recorded, path) = match open_origin(&stage) {
+                Some(origin) if locks::is_claimed(&origin) => continue,
+                Some(origin) => {
+                    let origin = serde_json::from_reader::<_, Origin>(origin.take(MAX_ORIGIN_BYTES));
+                    (true, origin.ok().map(|o| o.path))
+                }
+                None => (false, None),
             };
             let Ok(inside) = stage.entries() else { continue };
             let mut empty = true;
@@ -253,7 +262,7 @@ impl Scope {
                     Ok(t) if t.is_dir() => EntryKind::Folder,
                     _ => EntryKind::File,
                 };
-                let path = path.clone().filter(|path| check_relative(path).is_ok());
+                let path = path.clone().filter(|path| is_origin_of(path, &name));
                 found.push(StrandedEntry { id: format!("{stage_name}/{name}"), name, path, kind });
             }
             if empty && recorded {
@@ -301,7 +310,7 @@ impl Scope {
         let mut options = OpenOptions::new();
         options.write(true).create_new(true).follow(FollowSymlinks::No);
         let mut file = stage.open_with(ORIGIN_FILE, &options).ok()?.into_std();
-        let _ = file.try_lock();
+        locks::claim(&file);
         let _ = file.write_all(&serde_json::to_vec(&Origin { path }).ok()?).and_then(|()| file.sync_all());
         Some(file)
     }
@@ -475,6 +484,25 @@ fn is_hidden(name: &str) -> bool {
         || name == ".DS_Store"
         || (name.starts_with('.') && name.contains(".pendulum-") && name.ends_with(".tmp"))
         || name.starts_with(STAGE_PREFIX)
+}
+
+/// The record in a staging folder. The project can come from anywhere, so anything but a regular file
+/// is no record: a link could lead elsewhere, and opening a pipe would wait forever.
+fn open_origin(stage: &Dir) -> Option<std::fs::File> {
+    if !stage.symlink_metadata(ORIGIN_FILE).ok()?.is_file() {
+        return None;
+    }
+    let mut options = OpenOptions::new();
+    options.read(true).follow(FollowSymlinks::No);
+    Some(stage.open_with(ORIGIN_FILE, &options).ok()?.into_std())
+}
+
+/// Whether `path`, from a record, can be where the staged entry `name` was: staging keeps the name, and
+/// nothing is ever staged from a staging folder.
+fn is_origin_of(path: &str, name: &str) -> bool {
+    check_relative(path).is_ok_and(|segments| {
+        segments.last() == Some(&name) && !segments.iter().any(|segment| segment.starts_with(STAGE_PREFIX))
+    })
 }
 
 /// Map a failed create, rename or move to an error the UI can explain.

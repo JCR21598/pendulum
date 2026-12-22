@@ -186,6 +186,10 @@ export type RecoveryEdit = { id: string, path: string,
  */
 savedAt: number, disk: DiskState, 
 /**
+ * The version on disk now, if it is text.
+ */
+diskVersion: string | null, 
+/**
  * When the file on disk was last written, in Unix milliseconds, if known.
  */
 diskSavedAt: number | null, };

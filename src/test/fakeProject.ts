@@ -78,8 +78,11 @@ export function fakeProject(
       return versionOf(text);
     },
     writeCopy: async (path, text) => {
-      const dot = path.lastIndexOf(".");
-      const to = entries.has(path) ? `${path.slice(0, dot)}-recovered${path.slice(dot)}` : path;
+      let folder = parentOf(path);
+      while (!isFolder(folder)) folder = parentOf(folder);
+      const wanted = folder === "" ? nameOf(path) : `${folder}/${nameOf(path)}`;
+      const dot = wanted.lastIndexOf(".");
+      const to = entries.has(wanted) ? `${wanted.slice(0, dot)}-recovered${wanted.slice(dot)}` : wanted;
       checkNew(to);
       entries.set(to, text);
       return { path: to, version: versionOf(text) };
@@ -94,7 +97,8 @@ export function fakeProject(
       edits: [...journal.values()].map(({ id, path, version }): RecoveryEdit => {
         const text = entries.get(path);
         const disk = typeof text !== "string" ? "missing" : versionOf(text) === version ? "unchanged" : "changed";
-        return { id, path, savedAt: 0, disk, diskSavedAt: disk === "missing" ? null : 0 };
+        const diskVersion = typeof text === "string" ? versionOf(text) : null;
+        return { id, path, savedAt: 0, disk, diskVersion, diskSavedAt: disk === "missing" ? null : 0 };
       }),
       stranded: [...stranded],
     }),

@@ -108,7 +108,7 @@ describe("Tauri platform adapter", () => {
   it("keeps, lists and recovers unsaved text", async () => {
     const id = "0".repeat(32);
     const found = {
-      edits: [{ id, path: "a.tex", savedAt: 1, disk: "missing" as const, diskSavedAt: null }],
+      edits: [{ id, path: "a.tex", savedAt: 1, disk: "missing" as const, diskVersion: null, diskSavedAt: null }],
       stranded: [{ id: "stage/b.tex", name: "b.tex", path: "b.tex", kind: "file" as const }],
     };
     const { invoke, calls } = fakeInvoke((request): Response => {

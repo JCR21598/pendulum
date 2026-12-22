@@ -952,6 +952,13 @@
             "null"
           ]
         },
+        "diskVersion": {
+          "description": "The version on disk now, if it is text.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
         "id": {
           "type": "string"
         },

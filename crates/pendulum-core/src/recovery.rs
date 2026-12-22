@@ -22,11 +22,12 @@ use crate::atomic;
 use crate::contract::TextFile;
 use crate::error::{CoreError, ErrorCode};
 use crate::files::{MAX_TEXT_BYTES, read_bytes, version_of};
+use crate::locks;
 use crate::scope::Scope;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
-use std::fs::{self, File, TryLockError};
+use std::fs::{self, File};
 use std::path::{Path, PathBuf};
 use std::sync::{Mutex, MutexGuard};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
@@ -86,6 +87,8 @@ pub struct RecoveryEdit {
     /// When the text was last kept, in Unix milliseconds.
     pub saved_at: f64,
     pub disk: DiskState,
+    /// The version on disk now, if it is text.
+    pub disk_version: Option<String>,
     /// When the file on disk was last written, in Unix milliseconds, if known.
     pub disk_saved_at: Option<f64>,
 }
@@ -186,15 +189,18 @@ impl RecoveryStore {
                 continue;
             }
             let Some(stored) = read_entry(&entry.file) else { continue };
-            let disk = match read_bytes(scope, &stored.path, MAX_TEXT_BYTES) {
+            let (disk, disk_version) = match read_bytes(scope, &stored.path, MAX_TEXT_BYTES) {
                 Ok(bytes) if bytes == stored.text.as_bytes() => {
                     let _ = fs::remove_file(&entry.file);
                     continue;
                 }
-                Ok(bytes) if version_of(&bytes) == stored.version => DiskState::Unchanged,
-                Ok(bytes) if std::str::from_utf8(&bytes).is_ok() => DiskState::Changed,
-                Err(e) if e.code == ErrorCode::NotFound => DiskState::Missing,
-                _ => DiskState::Unreadable,
+                Ok(bytes) if std::str::from_utf8(&bytes).is_ok() => {
+                    let version = version_of(&bytes);
+                    let unchanged = version == stored.version;
+                    (if unchanged { DiskState::Unchanged } else { DiskState::Changed }, Some(version))
+                }
+                Err(e) if e.code == ErrorCode::NotFound => (DiskState::Missing, None),
+                _ => (DiskState::Unreadable, None),
             };
             let modified = scope.open(&stored.path).and_then(|f| {
                 f.metadata().and_then(|m| m.modified()).map_err(|_| CoreError::new(ErrorCode::Io, "no time"))
@@ -204,6 +210,7 @@ impl RecoveryStore {
                 path: stored.path,
                 saved_at: stored.saved_at as f64,
                 disk,
+                disk_version,
                 disk_saved_at: modified.ok().map(millis),
             });
         }
@@ -249,16 +256,13 @@ impl RecoveryStore {
     fn lock_session(&self) -> std::io::Result<File> {
         fs::create_dir_all(&self.dir)?;
         let file = File::create(self.lock_file(&self.session))?;
-        // A disk without locks only means another running app might offer these entries too.
-        let _ = file.try_lock();
+        locks::claim(&file);
         Ok(file)
     }
 
     /// Whether a running app, this one included, is using the session's entries.
     fn in_use(&self, session: &str) -> bool {
-        session == self.session
-            || File::open(self.lock_file(session))
-                .is_ok_and(|file| matches!(file.try_lock(), Err(TryLockError::WouldBlock)))
+        session == self.session || File::open(self.lock_file(session)).is_ok_and(|file| locks::is_claimed(&file))
     }
 
     /// Every entry's file, of all projects and sessions.
