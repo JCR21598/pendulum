@@ -280,6 +280,17 @@ jobs:
         if: inputs.scope != 'sandbox'
         run: cargo test --workspace --locked
 
+      - name: Diagnose drive permissions (temporary)
+        shell: cmd
+        run: |
+          icacls C:\
+          icacls D:\
+          icacls C:\Users
+          echo %TIME%
+          icacls C:\ /grant *S-1-15-3-1024-267023428-1685849149-3570726989-121014836-3990188406-2996598751-3300776569-2406478104:(RD,RA,S)
+          echo %TIME%
+          icacls C:\
+
       - name: Run build sandbox tests
         if: inputs.scope == 'sandbox' # otherwise part of the Rust tests above
         run: cargo test -p fake-latexmk --test sandbox --locked -- --nocapture
