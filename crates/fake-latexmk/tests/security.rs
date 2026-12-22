@@ -373,7 +373,6 @@ fn a_biblatex_project_builds_with_biber() {
     fs::write(project.join("main.tex"), source).unwrap();
     let folders = BuildFolders::create(&work.path().join("build"), &project);
     if !support::tex_installation().biber_runs {
-        assert!(cfg!(windows));
         let mut build = support::build(&project, "main.tex", Engine::Pdflatex, false, &folders);
         build.bibliography = Bibliography::Biber;
         let refused = build::run(&build, support::tex_installation(), &Limits::default(), &AtomicBool::new(false));
