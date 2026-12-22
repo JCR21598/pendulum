@@ -197,9 +197,9 @@ impl Build {
             set("TEXMFHOME", tree.into());
         }
         set("shell_escape", if self.trust_settings { "t" } else { "f" }.into());
-        // TeX's own checks, as a second layer under the sandbox.
+        // TeX's own check, as a second layer under the sandbox. Not `openin_any`, its twin for reading:
+        // with it, TeX Live 2025's LuaLaTeX can't open its own packages, and later releases ignore it.
         set("openout_any", "p".into());
-        set("openin_any", "p".into());
         env
     }
 }
