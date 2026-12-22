@@ -17,7 +17,7 @@ use fake_latexmk::tools::{find_tools, tex_required};
 use pendulum_core::build;
 use pendulum_core::error::ErrorCode;
 use pendulum_core::process::ToolchainSearch;
-use pendulum_core::sandbox::{End, Limits};
+use pendulum_core::sandbox::{End, Limits, plain_path};
 use pendulum_core::settings::Bibliography;
 use std::collections::BTreeMap;
 use std::fs;
@@ -272,8 +272,8 @@ fn project_write_outside() {
     check_security_project("write-outside");
 }
 
-/// Trusting a project turns on its rc file and shell escape. Neither gets out of the sandbox.
-#[cfg(unix)]
+/// Trusting a project turns on its rc file and shell escape. Neither gets out of the sandbox, or
+/// into what untrusted builds of the project use.
 #[test]
 fn trusting_a_project_runs_its_settings_inside_the_sandbox() {
     use fake_latexmk::projects::Engine;
@@ -281,7 +281,7 @@ fn trusting_a_project_runs_its_settings_inside_the_sandbox() {
         return;
     }
     let sandbox = tempfile::tempdir().unwrap();
-    let root = sandbox.path().canonicalize().unwrap();
+    let root = plain_path(&sandbox.path().canonicalize().unwrap());
     let project = root.join("project");
     fs::create_dir(&project).unwrap();
     let network = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
@@ -290,35 +290,38 @@ fn trusting_a_project_runs_its_settings_inside_the_sandbox() {
     fs::write(
         project.join(".latexmkrc"),
         format!(
-            r#"use IO::Socket::INET;
-mkdir $ENV{{XDG_CACHE_HOME}};
-sub note {{ open(my $f, '>', $_[0]) or return 0; print $f $_[1]; close($f); return 1; }}
-my $wrote = note('../rc-escaped', 'x') || note('rc-in-project', 'x');
-my $online = IO::Socket::INET->new(PeerAddr => '127.0.0.1:{port}', Timeout => 5) ? 1 : 0;
-note("$ENV{{XDG_CACHE_HOME}}/rc-ran", "wrote=$wrote online=$online");
+            r#"sub note {{ open(my $f, '>', $_[0]) or return 0; print $f $_[1]; close($f); return 1; }}
+my $wrote = note('../rc-escaped', 'x') || note('rc-in-project', 'x') || note("$ENV{{TEXMFVAR}}/../../default/planted", 'x');
+my $online = eval {{ require IO::Socket::INET; IO::Socket::INET->new(PeerAddr => '127.0.0.1:{port}', Timeout => 5) }} ? 1 : 0;
+note("$ENV{{TEXMFVAR}}/rc-ran", "wrote=$wrote online=$online");
 "#
         ),
     )
     .unwrap();
-    fs::write(
-        project.join("main.tex"),
-        "\\documentclass{article}\n\\begin{document}\nTrusted.\n\\immediate\\write18{touch ../shell-escaped; mkdir -p \"$XDG_CACHE_HOME\"; touch \"$XDG_CACHE_HOME/shell-ran\"}\n\\end{document}\n",
-    )
-    .unwrap();
+    let folders = BuildFolders::create(&root.join("build"), &project);
 
     for trusted in [false, true] {
-        let folders = BuildFolders::create(&root.join(format!("build-{trusted}")), &project);
+        let cache = folders.cache.join(if trusted { "trusted" } else { "default" });
+        // `mkdir` with quotes and slashes means the same to `sh` and to Windows' `cmd`.
+        let made = cache.join("shell-ran");
+        let commands = ["../shell-escaped", &made.to_str().unwrap().replace('\\', "/")]
+            .map(|dir| format!("\\immediate\\write18{{mkdir \"{dir}\"}}\n"))
+            .concat();
+        let source =
+            format!("\\documentclass{{article}}\n\\begin{{document}}\nTrusted.\n{commands}\\end{{document}}\n");
+        fs::write(project.join("main.tex"), source).unwrap();
+
         let cancel = AtomicBool::new(false);
         let done = app_build(&project, "main.tex", Engine::Pdflatex, trusted, &folders, &Limits::default(), &cancel);
         let log = String::from_utf8_lossy(&done.stdout);
         assert_eq!(done.end, End::Exited(Some(0)), "trusted: {trusted}\n{log}");
         assert!(folders.output.join("main.pdf").is_file());
-        let rc = fs::read_to_string(folders.cache.join("xdg/rc-ran")).ok();
+        let rc = fs::read_to_string(cache.join("texmf-var/rc-ran")).ok();
         assert_eq!(rc.as_deref(), trusted.then_some("wrote=0 online=0"), "trusted: {trusted}\n{log}");
-        assert_eq!(folders.cache.join("xdg/shell-ran").exists(), trusted, "trusted: {trusted}\n{log}");
+        assert_eq!(made.exists(), trusted, "trusted: {trusted}\n{log}");
     }
     assert!(network.accept().is_err(), "a connection arrived");
-    for escaped in ["rc-escaped", "shell-escaped", "project/rc-in-project"] {
+    for escaped in ["rc-escaped", "shell-escaped", "project/rc-in-project", "build/cache/default/planted"] {
         assert!(!root.join(escaped).exists(), "{escaped}");
     }
 }
@@ -391,6 +394,13 @@ fn a_biblatex_project_builds_with_biber() {
         let text = read_pdf_text(&tools.pdftotext, &folders.output.join("main.pdf"));
         assert!(text.contains("Unpacked and Run"), "{run}: {text}");
         println!("BUILT biblatex with biber, {run} time in {:.1?}", done.elapsed);
+    }
+    // Upstream's Biber, which CI requires, unpacks itself. The distributions' don't need to.
+    if std::env::var("PENDULUM_REQUIRE_BIBER").as_deref() == Ok("1") {
+        assert!(
+            fs::read_dir(folders.cache.join("default/par")).unwrap().next().is_some(),
+            "Biber's files weren't kept"
+        );
     }
 }
 

@@ -30,7 +30,9 @@ const SYSTEM_DATA: &[&str] = &[
     "/etc/locale.alias",
     "/etc/localtime",
     "/etc/nsswitch.conf",
+    "/etc/paper.d",
     "/etc/papersize",
+    "/etc/paperspecs",
     "/etc/passwd",
     "/etc/perl",
     "/etc/texmf",
@@ -147,6 +149,9 @@ fn ruleset(access: &Access) -> io::Result<OwnedFd> {
     for dir in &access.programs {
         allow(&rules, dir, READ | RUN)?;
     }
+    for dir in &access.shared {
+        allow(&rules, dir, READ)?;
+    }
     for dir in &access.inputs {
         allow(&rules, dir, if access.run_inputs { READ | RUN } else { READ })?;
     }
@@ -218,10 +223,44 @@ const REFUSED: &[libc::c_long] = &[
     libc::SYS_chown,
     #[cfg(target_arch = "x86_64")]
     libc::SYS_lchown,
-    // Other processes and the kernel itself.
+    // Signals: older kernels (before 6.12) can't limit them to the build's own processes, and killing
+    // the app would leave the build without its limits.
+    libc::SYS_kill,
+    libc::SYS_tkill,
+    libc::SYS_tgkill,
+    libc::SYS_rt_sigqueueinfo,
+    libc::SYS_rt_tgsigqueueinfo,
+    libc::SYS_pidfd_send_signal,
+    // Other processes' memory, open files and share of the processor. See also `prlimit64` in `filter`.
     libc::SYS_ptrace,
     libc::SYS_process_vm_readv,
     libc::SYS_process_vm_writev,
+    libc::SYS_process_madvise,
+    libc::SYS_process_mrelease,
+    libc::SYS_pidfd_open,
+    libc::SYS_pidfd_getfd,
+    libc::SYS_kcmp,
+    libc::SYS_setpriority,
+    libc::SYS_ioprio_set,
+    libc::SYS_sched_setaffinity,
+    libc::SYS_sched_setattr,
+    libc::SYS_sched_setparam,
+    libc::SYS_sched_setscheduler,
+    // Memory and messages shared by number or name instead of through a file.
+    libc::SYS_shmget,
+    libc::SYS_shmat,
+    libc::SYS_shmctl,
+    libc::SYS_msgget,
+    libc::SYS_msgsnd,
+    libc::SYS_msgrcv,
+    libc::SYS_msgctl,
+    libc::SYS_semget,
+    libc::SYS_semop,
+    libc::SYS_semtimedop,
+    libc::SYS_semctl,
+    libc::SYS_mq_open,
+    libc::SYS_mq_unlink,
+    // The kernel itself.
     libc::SYS_bpf,
     libc::SYS_perf_event_open,
     libc::SYS_userfaultfd,
@@ -230,6 +269,13 @@ const REFUSED: &[libc::c_long] = &[
     libc::SYS_keyctl,
     libc::SYS_mount,
     libc::SYS_umount2,
+    libc::SYS_open_tree,
+    libc::SYS_move_mount,
+    libc::SYS_fsopen,
+    libc::SYS_fsconfig,
+    libc::SYS_fsmount,
+    libc::SYS_fspick,
+    libc::SYS_mount_setattr,
     libc::SYS_unshare,
     libc::SYS_setns,
 ];
@@ -250,7 +296,7 @@ const SYS_REMOVEXATTRAT: libc::c_long = 466;
 const SYS_FILE_SETATTR: libc::c_long = 469;
 
 /// The seccomp program: end the process if it uses another architecture's calls, refuse
-/// [`REFUSED`], skip [`IGNORED`], allow the rest.
+/// [`REFUSED`] and changing another process's limits, skip [`IGNORED`], allow the rest.
 fn filter(arch: u32) -> Vec<libc::sock_filter> {
     const LOAD: u16 = (libc::BPF_LD | libc::BPF_W | libc::BPF_ABS) as u16;
     const IF_EQUAL: u16 = (libc::BPF_JMP | libc::BPF_JEQ | libc::BPF_K) as u16;
@@ -259,6 +305,7 @@ fn filter(arch: u32) -> Vec<libc::sock_filter> {
     /// Offsets in `struct seccomp_data`.
     const NUMBER: u32 = 0;
     const ARCHITECTURE: u32 = 4;
+    const FIRST_ARGUMENT: u32 = 16; // its low half, on the little-endian processors in `ARCH`
     /// x86-64's second set of call numbers (x32), which would slip past the list.
     const X32: u32 = 0x4000_0000;
 
@@ -280,7 +327,14 @@ fn filter(arch: u32) -> Vec<libc::sock_filter> {
             program.push(step(RETURN, answer, 0, 0));
         }
     }
-    program.push(step(RETURN, libc::SECCOMP_RET_ALLOW, 0, 0));
+    program.extend([
+        // libc sets a process's own limits with this, as process 0. Another's could be set to end it.
+        step(IF_EQUAL, libc::SYS_prlimit64 as u32, 0, 3),
+        step(LOAD, FIRST_ARGUMENT, 0, 0),
+        step(IF_EQUAL, 0, 1, 0),
+        step(RETURN, refuse, 0, 0),
+        step(RETURN, libc::SECCOMP_RET_ALLOW, 0, 0),
+    ]);
     program
 }
 
@@ -355,6 +409,8 @@ fn confine(rules: &OwnedFd, program: &mut [libc::sock_filter]) -> io::Result<()>
         // Files the app has open must not reach the build: Landlock doesn't check open files.
         done(libc::syscall(libc::SYS_close_range, 3u32, u32::MAX, libc::CLOSE_RANGE_CLOEXEC))?;
         done(libc::prctl(libc::PR_SET_NO_NEW_PRIVS, 1, 0, 0, 0) as i64)?;
+        // latexmk doesn't outlive the app if that crashes, so it starts nothing more.
+        done(libc::prctl(libc::PR_SET_PDEATHSIG, libc::SIGKILL, 0, 0, 0) as i64)?;
         done(libc::syscall(libc::SYS_landlock_restrict_self, rules.as_raw_fd(), 0u32))?;
         let filter = libc::sock_fprog { len: program.len() as u16, filter: program.as_mut_ptr() };
         done(libc::prctl(libc::PR_SET_SECCOMP, libc::SECCOMP_MODE_FILTER, &raw const filter, 0, 0) as i64)

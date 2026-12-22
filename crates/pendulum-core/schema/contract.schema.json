@@ -1435,7 +1435,7 @@
           "description": "The installation the project's engine comes from (or, without it, the first tool whose\nbanner names one)."
         },
         "isolated": {
-          "description": "Builds can run in the sandbox on this computer. When not, every build is refused, and\n`issues` says which protection is missing. Not checked without latexmk.",
+          "description": "Builds can run in the sandbox on this computer. When not, every build is refused, and\n`issues` says which protection is missing.",
           "type": "boolean"
         },
         "issues": {

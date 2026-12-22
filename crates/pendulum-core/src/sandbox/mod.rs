@@ -101,6 +101,8 @@ impl From<Unavailable> for CoreError {
 pub struct Access {
     /// Read and run programs: the TeX installation.
     pub programs: Vec<PathBuf>,
+    /// Read only: the user's own packages and fonts, the same for every project.
+    pub shared: Vec<PathBuf>,
     /// Read only: the project.
     pub inputs: Vec<PathBuf>,
     /// Whether programs in `inputs` may be run directly. Windows always allows it.
@@ -251,7 +253,7 @@ impl Collected {
 
 /// Every folder must be exactly what it says: a link here would open up wherever it points.
 fn check_access(access: &Access) -> Result<(), CoreError> {
-    for dir in access.programs.iter().chain(&access.inputs).chain(&access.writable) {
+    for dir in access.programs.iter().chain(&access.shared).chain(&access.inputs).chain(&access.writable) {
         if dir.parent().is_none() {
             return Err(CoreError::path("a build can't be given access to the whole disk"));
         }
@@ -276,9 +278,9 @@ pub fn plain_path(path: &Path) -> PathBuf {
 
 /// Check that builds can be isolated here, by trying it: a sandboxed program must be able to read
 /// a file it was given and unable to read the one next to it.
-pub fn check() -> Result<(), Unavailable> {
+pub fn check() -> Result<(), CoreError> {
     platform::check_support()?;
-    let broken = |why: &str| Unavailable::new(IsolationCapability::Files, why);
+    let broken = |why: &str| CoreError::from(Unavailable::new(IsolationCapability::Files, why));
     let setup = |_| broken("A temporary folder for the check could not be created.");
     let dir = TempDir::new(&std::env::temp_dir()).map_err(setup)?;
     let given = dir.path().join("given");
@@ -290,8 +292,11 @@ pub fn check() -> Result<(), Unavailable> {
     let job = Job { program, args, cwd: given.clone(), env: platform::base_env() };
     let access = Access { inputs: vec![given], ..Access::default() };
     let limits = Limits { time: Duration::from_secs(20), ..Limits::default() };
-    let done = run(&job, &access, &limits, &AtomicBool::new(false))
-        .map_err(|e| broken(&format!("The sandbox could not be started ({}).", e.message)))?;
+    let done = run(&job, &access, &limits, &AtomicBool::new(false)).map_err(|e| match e.code {
+        // Already names what is missing.
+        ErrorCode::IsolationUnavailable => e,
+        _ => broken(&format!("The sandbox could not be started ({}).", e.message)),
+    })?;
     let output = String::from_utf8_lossy(&done.stdout);
     if output.contains("pendulum-secret") {
         return Err(broken("The sandbox started but didn't block a file outside the build's folders."));
@@ -302,6 +307,20 @@ pub fn check() -> Result<(), Unavailable> {
         return Err(broken(&format!("The sandbox could not run a simple program ({detail}).")));
     }
     Ok(())
+}
+
+/// The folder's real path, if it is one.
+pub(crate) fn real_folder(dir: &Path) -> Option<PathBuf> {
+    dir.canonicalize().ok().filter(|d| d.is_dir()).map(|d| plain_path(&d))
+}
+
+fn home() -> Option<PathBuf> {
+    std::env::home_dir().and_then(|home| real_folder(&home))
+}
+
+/// Whether access to `dir` would include the user's whole home folder.
+pub(crate) fn too_broad(dir: &Path) -> bool {
+    dir.parent().is_none() || home().is_some_and(|home| home.starts_with(dir))
 }
 
 /// Check that a TeX installation in these folders can be opened to builds. Only Windows needs its
@@ -337,9 +356,26 @@ pub fn open_to_builds_request(args: impl IntoIterator<Item = OsString>) -> Optio
 /// Let builds read and run what is in `folders`. This starts no other program, so it is safe to do as
 /// an administrator. Does nothing on other platforms, whose sandboxes need no such permission.
 pub fn open_to_builds(folders: &[PathBuf]) -> Result<(), CoreError> {
-    check_access(&Access { programs: folders.to_vec(), ..Access::default() })?;
+    check_can_open(folders)?;
     #[cfg(windows)]
     platform::open_to_builds(folders)?;
+    Ok(())
+}
+
+/// Every later build of any project can read these, so refuse what can't be a TeX installation.
+fn check_can_open(folders: &[PathBuf]) -> Result<(), CoreError> {
+    if folders.is_empty() {
+        return Err(CoreError::path(format!("name the TeX installation's folder after {OPEN_TO_BUILDS}")));
+    }
+    check_access(&Access { programs: folders.to_vec(), ..Access::default() })?;
+    let home = home();
+    for dir in folders {
+        // Next to the user's own home folder are other people's.
+        let someones_home = home.as_ref().is_some_and(|home| home.parent() == dir.parent());
+        if !dir.is_dir() || too_broad(dir) || someones_home {
+            return Err(CoreError::path(format!("{} isn't the folder of a TeX installation", dir.display())));
+        }
+    }
     Ok(())
 }
 
@@ -394,4 +430,22 @@ impl Drop for TempDir {
 fn random_name() -> String {
     use std::hash::{BuildHasher, RandomState};
     format!("{:016x}{:016x}", RandomState::new().hash_one(0), RandomState::new().hash_one(std::process::id()))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn only_a_folder_of_its_own_can_be_opened_to_every_build() {
+        let temp = TempDir::new(&std::env::temp_dir()).unwrap();
+        let file = temp.path().join("file");
+        std::fs::write(&file, "").unwrap();
+        assert!(check_can_open(&[temp.path().into()]).is_ok());
+        let home = home().unwrap();
+        for bad in [file, temp.path().join("missing"), home.parent().unwrap().into(), home] {
+            assert!(check_can_open(&[temp.path().into(), bad.clone()]).is_err(), "{}", bad.display());
+        }
+        assert!(check_can_open(&[]).is_err());
+    }
 }

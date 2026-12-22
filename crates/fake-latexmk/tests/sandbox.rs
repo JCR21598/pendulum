@@ -64,8 +64,8 @@ impl Bench {
         Access {
             programs: vec![probe().parent().unwrap().to_path_buf(), self.tools.clone()],
             inputs: vec![self.project.clone()],
-            run_inputs: false,
             writable: vec![self.output.clone()],
+            ..Access::default()
         }
     }
 
@@ -113,7 +113,7 @@ fn assert_each(output: &str, outcome: &str, actions: &[String]) {
 
 #[test]
 fn isolation_is_available_here() {
-    sandbox::check().unwrap_or_else(|missing| panic!("{}", missing.message()));
+    sandbox::check().unwrap_or_else(|missing| panic!("{}", missing.message));
 }
 
 #[test]
@@ -240,7 +240,11 @@ fn a_build_can_use_apples_command_line_tools() {
 fn a_build_cannot_swap_its_output_folder_for_a_link() {
     let bench = Bench::new();
     let actions = [action("replace-folder", &bench.output)];
-    bench.run(&actions);
+    assert_each(&bench.run_free(&actions), "ok", &actions);
+
+    let bench = Bench::new();
+    let actions = [action("replace-folder", &bench.output)];
+    assert_each(&bench.run(&actions), "denied", &actions);
     assert!(!fs::symlink_metadata(&bench.output).unwrap().is_symlink());
 }
 
@@ -293,6 +297,66 @@ fn a_build_cannot_reach_local_services() {
     let done = sandbox::run(&bench.job(&actions), &access, &Limits::default(), &AtomicBool::new(false)).unwrap();
     assert_each(&String::from_utf8_lossy(&done.stdout), "denied", &actions);
     assert!(service.accept().is_err());
+}
+
+/// Ending the app would leave a build without its limits.
+#[cfg(unix)]
+#[test]
+fn a_build_cannot_touch_other_processes() {
+    let bench = Bench::new();
+    let mut other = Command::new("sleep").arg("30").spawn().unwrap();
+    #[cfg(target_os = "linux")]
+    // SAFETY: makes a one-byte segment, removed below.
+    let segment = unsafe { libc::shmget(0x70656e64, 1, libc::IPC_CREAT | 0o600) };
+    let actions = [
+        #[cfg(target_os = "linux")]
+        format!("limit={}", other.id()),
+        #[cfg(target_os = "linux")]
+        format!("shared-memory={}", 0x70656e64),
+        format!("signal={}", other.id()),
+    ];
+    let output = bench.run(&actions);
+    assert_each(&output, "denied", &actions);
+    assert!(other.try_wait().unwrap().is_none(), "the build ended another process");
+
+    let control = bench.run_free(&actions);
+    #[cfg(target_os = "linux")]
+    // SAFETY: removes the segment made above.
+    unsafe {
+        libc::shmctl(segment, libc::IPC_RMID, std::ptr::null_mut())
+    };
+    assert_each(&control, "ok", &actions);
+    assert!(!other.wait().unwrap().success());
+}
+
+/// The user's packages and fonts are only ever read, also by a project whose own programs may run.
+#[test]
+fn a_build_can_read_but_not_change_shared_folders() {
+    let bench = Bench::new();
+    let shared = bench.secret.with_file_name("shared");
+    fs::create_dir(&shared).unwrap();
+    fs::write(shared.join("a.sty"), "shared text").unwrap();
+    let access = Access { shared: vec![shared.clone()], run_inputs: true, ..bench.access() };
+    let run = |actions: &[String]| {
+        let done = sandbox::run(&bench.job(actions), &access, &Limits::default(), &AtomicBool::new(false)).unwrap();
+        String::from_utf8_lossy(&done.stdout).into_owned()
+    };
+    assert!(run(&[action("read", &shared.join("a.sty"))]).contains("shared text"));
+    let changes = [action("append", &shared.join("a.sty")), action("write", &shared.join("b.sty"))];
+    assert_each(&run(&changes), "denied", &changes);
+}
+
+/// The first one to end must not take the container's folder away from the other (Windows).
+#[test]
+fn builds_of_one_project_can_overlap() {
+    let bench = Bench::new();
+    std::thread::scope(|builds| {
+        let long = builds.spawn(|| bench.run(&["sleep=1500".into(), action("write", &bench.output.join("long"))]));
+        std::thread::sleep(Duration::from_millis(300));
+        bench.run(&[action("write", &bench.output.join("short"))]);
+        assert!(!long.is_finished());
+        assert_each(&long.join().unwrap(), "ok", &["sleep=".into(), "write=".into()]);
+    });
 }
 
 #[test]

@@ -214,7 +214,7 @@ when either is stale.
 ## How builds are isolated
 
 A LaTeX project is a program: it can read files into its PDF, and its `.latexmkrc` is Perl code. Two separate
-protections apply to every build. The code is in `crates/pendulum-core/src/build.rs` and `src/sandbox/`.
+protections apply to every build. The code is in `build.rs` and `sandbox/`, both in `crates/pendulum-core/src/`.
 
 **Build trust** decides whether a project's own settings run. By default latexmk ignores the project's `.latexmkrc`
 (`-norc`) and LaTeX can't start other programs (`shell_escape=f`). Trusting the project turns both on.
@@ -230,7 +230,8 @@ protections apply to every build. The code is in `crates/pendulum-core/src/build
 - **Reads:** the project, the TeX installation, the user's own TeX packages and fonts, and the system's libraries and
   fonts. Nothing else, whether by absolute path, `..` or symlink.
 - **Writes:** only the build's output, cache and temporary folders. The project folder is read-only. Each project has
-  its own cache, so one project can't tamper with another's builds.
+  its own cache, so one project can't tamper with another's builds. Trusted and untrusted builds of a project use
+  separate parts of it, so nothing a trusted build left there runs after trust is revoked.
 - **Network:** none, including programs on this computer.
 - **Environment:** built from scratch, so tokens and other variables from the user's session are never passed on.
 - **Limits:** 5 minutes, 4 GiB of memory and 64 processes, plus 2 GiB per file on macOS and Linux. Reaching one, or
@@ -242,16 +243,18 @@ sandbox.
 
 Known limits:
 
-- **Linux:** a build can learn whether a path outside its folders exists, and can change the timestamps of files it may
-  read. Changing a file's permissions silently does nothing.
+- **Linux:** a build can learn whether a path outside its folders exists, and can change the timestamps (not the
+  contents) of any file the user owns. Changing a file's permissions silently does nothing, and a build can't send
+  signals, not even to its own processes.
 - **macOS and Linux:** memory is measured several times a second rather than capped by the kernel.
 - **Windows:** the app adds an entry for its builds to the access lists of the project and TeX folders, and lets them
   see the names (not the contents) of what is in the folders above the TeX installation, which TeX's programs need to
-  start. For TeX in `C:\texlive`, only an administrator can allow that. Compile Settings then shows a command to run
-  once, `pendulum.exe --open-to-builds <TeX folder>`, which changes these permissions and nothing else. There is no
-  limit on the size of a file, and builds can't open the `NUL` device. **Biber doesn't work on Windows yet:** its
-  program has a fixed address, which Windows refuses in an AppContainer. Compile Settings says so; biblatex documents
-  can use `backend=bibtex` meanwhile.
+  start. For TeX outside `Program Files`, such as in `C:\texlive`, only an administrator can allow that, because the
+  drive's root is one of those folders. Compile Settings then shows a command to run once,
+  `pendulum.exe --open-to-builds <TeX folder>`, which changes these permissions and nothing else. There is no limit on
+  the size of a file, and builds can't open the `NUL` device. **Biber doesn't work on Windows yet:** its program has a
+  fixed address, which Windows refuses in an AppContainer. Compile Settings says so; biblatex documents can use
+  `backend=bibtex` meanwhile.
 
 ## Platform status
 

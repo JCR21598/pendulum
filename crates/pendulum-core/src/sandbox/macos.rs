@@ -241,6 +241,9 @@ fn profile(access: &Access, marker: &Marker) -> (String, Vec<(String, OsString)>
     for dir in &access.programs {
         allow(&format!("{READ}|{RUN}"), dir);
     }
+    for dir in &access.shared {
+        allow(READ, dir);
+    }
     for dir in &access.inputs {
         allow(READ, dir);
         if access.run_inputs {

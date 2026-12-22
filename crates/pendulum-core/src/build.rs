@@ -13,7 +13,9 @@
 
 use crate::error::{CoreError, ErrorCode};
 use crate::process::{Program, ToolchainSearch, texmf_trees};
-use crate::sandbox::{self, Access, Finished, IsolationCapability, Job, Limits, TempDir, Unavailable, plain_path};
+use crate::sandbox::{
+    self, Access, Finished, IsolationCapability, Job, Limits, TempDir, Unavailable, real_folder, too_broad,
+};
 use crate::settings::{Bibliography, Engine};
 use crate::toolchain::Toolchain;
 use std::ffi::OsString;
@@ -33,9 +35,13 @@ pub struct Build {
     /// Where latexmk writes the PDF, logs and auxiliary files. Must exist.
     pub output: PathBuf,
     /// Font caches and unpacked tools, kept between builds. Must exist. Each project needs its own:
-    /// a build can change what is in it, and later builds run some of it.
+    /// a build can change what is in it, and later builds run some of it. Trusted and untrusted
+    /// builds use separate folders in it, so nothing a trusted build left runs once trust is revoked.
     pub cache: PathBuf,
 }
+
+/// The folders in a build's cache. Biber only unpacks into one that exists.
+const CACHES: [&str; 4] = ["texmf-var", "texmf-config", "xdg", "par"];
 
 /// The parts of a TeX installation a build uses.
 #[derive(Debug, Clone)]
@@ -105,9 +111,8 @@ impl TexInstallation {
         for dir in wanted {
             let Some(dir) = real_folder(&dir) else { continue };
             if too_broad(&dir) {
-                return Err(CoreError::path(
-                    "the TeX installation says its files are in your home folder itself, so builds can't be isolated",
-                ));
+                let why = "The TeX installation says its files are in your home folder itself, so a build could read everything in it.";
+                return Err(Unavailable { capability: IsolationCapability::Files, why: why.into() }.into());
             }
             if !folders.contains(&dir) {
                 folders.push(dir);
@@ -117,16 +122,6 @@ impl TexInstallation {
         let biber_runs = toolchain.path(Program::Biber).is_none_or(sandbox::can_run);
         Ok(Self { latexmk, bins, folders, home_tree, biber_runs })
     }
-}
-
-fn real_folder(dir: &Path) -> Option<PathBuf> {
-    dir.canonicalize().ok().filter(|d| d.is_dir()).map(|d| plain_path(&d))
-}
-
-/// Whether access to `dir` would include the user's whole home folder.
-fn too_broad(dir: &Path) -> bool {
-    let home = std::env::home_dir().and_then(|h| real_folder(&h));
-    dir.parent().is_none() || home.is_some_and(|home| home.starts_with(dir))
 }
 
 /// Check a main file name before it goes on a command line. It can come from the project's own
@@ -248,28 +243,36 @@ pub fn run(build: &Build, tex: &TexInstallation, limits: &Limits, cancel: &Atomi
     // the exact paths given. Only links above them are resolved here.
     let folder = |dir: &Path| -> Option<PathBuf> { Some(real_folder(dir.parent()?)?.join(dir.file_name()?)) };
     let missing = || CoreError::new(ErrorCode::NotFound, "the build folders don't exist");
+    let cache = folder(&build.cache).ok_or_else(missing)?;
     let build = Build {
         project: project.clone(),
         output: folder(&build.output).ok_or_else(missing)?,
-        cache: folder(&build.cache).ok_or_else(missing)?,
+        cache: cache.join(if build.trust_settings { "trusted" } else { "default" }),
         ..build.clone()
     };
-    if [&build.output, &build.cache].iter().any(|dir| project.starts_with(dir)) {
+    if [&build.output, &cache].iter().any(|dir| project.starts_with(dir)) {
         return Err(CoreError::path("the build folders can't contain the project"));
     }
-    if let Err(missing) = sandbox::check() {
-        return Err(missing.into());
-    }
+    sandbox::check()?;
     if build.bibliography == Bibliography::Biber && !tex.biber_runs {
         return Err(CoreError::new(ErrorCode::IsolationUnavailable, BIBER_BLOCKED));
     }
 
+    for dir in std::iter::once(build.cache.clone()).chain(CACHES.map(|name| build.cache.join(name))) {
+        match std::fs::create_dir(&dir) {
+            Err(e) if e.kind() != std::io::ErrorKind::AlreadyExists => {
+                return Err(CoreError::new(ErrorCode::Io, "the build's cache folder could not be created"));
+            }
+            _ => {}
+        }
+    }
     let no_temp = |_| CoreError::new(ErrorCode::Io, "a temporary folder for the build could not be created");
     let temp = TempDir::new(&std::env::temp_dir()).map_err(no_temp)?;
     let fonts = make_home(temp.path()).map_err(no_temp)?;
     let access = Access {
         programs: tex.folders.clone(),
-        inputs: std::iter::once(project).chain(tex.home_tree.clone()).chain(fonts).collect(),
+        shared: tex.home_tree.iter().cloned().chain(fonts).collect(),
+        inputs: vec![project],
         run_inputs: build.trust_settings,
         writable: vec![build.output.clone(), build.cache.clone(), temp.path().to_path_buf()],
     };

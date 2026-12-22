@@ -115,17 +115,20 @@ fn print_report(report: &DiagnosticsReport, started: Instant) {
 }
 
 /// Do what an administrator started the app for (see [`sandbox::OPEN_TO_BUILDS`]) and say how it went.
-fn open_to_builds(folders: &[std::path::PathBuf]) {
-    let (level, text) = match sandbox::open_to_builds(folders) {
+fn open_to_builds(folders: &[std::path::PathBuf]) -> bool {
+    let result = sandbox::open_to_builds(folders);
+    let done = result.is_ok();
+    let (level, text) = match result {
         Ok(()) => (rfd::MessageLevel::Info, "Builds can use the TeX installation now.".to_string()),
         Err(e) => (rfd::MessageLevel::Error, e.message),
     };
     rfd::MessageDialog::new().set_level(level).set_title("Pendulum").set_description(text).show();
+    done
 }
 
 pub fn run() {
     if let Some(folders) = sandbox::open_to_builds_request(std::env::args_os().skip(1)) {
-        return open_to_builds(&folders);
+        std::process::exit(if open_to_builds(&folders) { 0 } else { 1 });
     }
     let started = Instant::now();
     let mode = DiagnosticsMode::from_env();

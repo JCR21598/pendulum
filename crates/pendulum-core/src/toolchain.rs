@@ -33,7 +33,7 @@ pub struct ToolchainStatus {
     /// Pendulum supports, so some project can be built.
     pub compatible: bool,
     /// Builds can run in the sandbox on this computer. When not, every build is refused, and
-    /// `issues` says which protection is missing. Not checked without latexmk.
+    /// `issues` says which protection is missing.
     pub isolated: bool,
     /// What stops or limits building this project, most serious first.
     pub issues: Vec<ToolchainIssue>,

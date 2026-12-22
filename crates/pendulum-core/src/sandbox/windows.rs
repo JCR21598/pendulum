@@ -3,10 +3,10 @@
 //! An AppContainer can only open what grants access to it by name, so the folders of a build get an
 //! entry in their access lists:
 //!
-//! - Each project has its own container, named after its folder. Its entry on the project, output and
-//!   temporary folders is worth nothing to any other project's build.
+//! - Each project has its own container, named after its folder, and another for builds that trust it.
+//!   Its entry on the project, output and temporary folders is worth nothing to any other's builds.
 //! - The TeX installation is granted once, to a capability that every build has. Changing hundreds of
-//!   thousands of files takes a while, so it isn't repeated.
+//!   thousands of files takes a while, so it isn't repeated. The user's own packages use it too.
 //! - The same capability may list the folders above it, up to the drive's root: names only, nothing in
 //!   other subfolders. TeX's programs look up their own path one folder at a time when they start, and
 //!   exit when that fails.
@@ -15,12 +15,14 @@
 
 use super::{Access, IsolationCapability, Job, Limits, OPEN_TO_BUILDS, Unavailable, Usage, plain_path};
 use crate::error::{CoreError, ErrorCode};
+use std::collections::BTreeMap;
 use std::ffi::{OsStr, OsString, c_void};
 use std::io::{self, PipeReader, Read};
 use std::os::windows::ffi::OsStrExt;
 use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
 use std::path::{Path, PathBuf};
 use std::ptr::{null, null_mut};
+use std::sync::{Mutex, MutexGuard};
 use std::time::{Duration, Instant};
 use windows_sys::Win32::Foundation::{
     ERROR_ALREADY_EXISTS, ERROR_SUCCESS, GENERIC_EXECUTE, GENERIC_READ, HANDLE, HANDLE_FLAG_INHERIT, LocalFree,
@@ -59,9 +61,8 @@ use windows_sys::Win32::System::SystemServices::SECURITY_DESCRIPTOR_REVISION;
 use windows_sys::Win32::System::Threading::{
     CREATE_NO_WINDOW, CREATE_UNICODE_ENVIRONMENT, CreateProcessW, DeleteProcThreadAttributeList,
     EXTENDED_STARTUPINFO_PRESENT, GetExitCodeProcess, InitializeProcThreadAttributeList, LPPROC_THREAD_ATTRIBUTE_LIST,
-    PROC_THREAD_ATTRIBUTE_HANDLE_LIST, PROC_THREAD_ATTRIBUTE_JOB_LIST, PROC_THREAD_ATTRIBUTE_MITIGATION_POLICY,
-    PROC_THREAD_ATTRIBUTE_SECURITY_CAPABILITIES, PROCESS_INFORMATION, STARTF_USESTDHANDLES, STARTUPINFOEXW,
-    UpdateProcThreadAttribute, WaitForSingleObject,
+    PROC_THREAD_ATTRIBUTE_HANDLE_LIST, PROC_THREAD_ATTRIBUTE_JOB_LIST, PROC_THREAD_ATTRIBUTE_SECURITY_CAPABILITIES,
+    PROCESS_INFORMATION, STARTF_USESTDHANDLES, STARTUPINFOEXW, UpdateProcThreadAttribute, WaitForSingleObject,
 };
 
 /// What a build may do in the project and the TeX installation. Running programs is included:
@@ -134,15 +135,29 @@ fn files(why: impl Into<String>) -> Unavailable {
     Unavailable::new(IsolationCapability::Files, why)
 }
 
-/// The AppContainer of one project. Windows' record of it is removed when dropped.
+/// The AppContainer of one project (see above). Windows' record of it, and the folder Windows makes for it, are
+/// removed when the last build using it ends. Two copies of the app must not build one project at the
+/// same time, as they'd also overwrite each other's output.
 struct Container {
+    id: u64,
     name: Vec<u16>,
     sid: Sid,
 }
 
+/// How many builds use each container right now.
+fn containers() -> MutexGuard<'static, BTreeMap<u64, usize>> {
+    static IN_USE: Mutex<BTreeMap<u64, usize>> = Mutex::new(BTreeMap::new());
+    IN_USE.lock().unwrap_or_else(|e| e.into_inner())
+}
+
 impl Container {
     fn new(access: &Access) -> Result<Self, Unavailable> {
-        let name = wide(format!("Pendulum.Build.{:016x}", identity(&access.inputs)));
+        // Without a project (when checking an installation), the writable folders tell builds apart.
+        let folders = if access.inputs.is_empty() { &access.writable } else { &access.inputs };
+        // Entries stay on a folder, so a trusted build must not share what they are for.
+        let id = identity(folders, access.run_inputs);
+        let name = wide(format!("Pendulum.Build.{id:016x}"));
+        let mut in_use = containers();
         let title = wide("Pendulum LaTeX build");
         let mut raw: PSID = null_mut();
         // SAFETY: the strings are NUL-terminated and `raw` is valid to write to. No capabilities.
@@ -156,20 +171,29 @@ impl Container {
         if result < 0 {
             return Err(files(format!("Windows couldn't create an AppContainer (error {result:#010x}).")));
         }
-        Ok(Self { name, sid: Sid { raw, free: free_sid } })
+        *in_use.entry(id).or_default() += 1;
+        Ok(Self { id, name, sid: Sid { raw, free: free_sid } })
     }
 }
 
 impl Drop for Container {
     fn drop(&mut self) {
+        let mut in_use = containers();
+        let left = in_use.get(&self.id).map_or(0, |count| count - 1);
+        if left > 0 {
+            in_use.insert(self.id, left);
+            return;
+        }
+        in_use.remove(&self.id);
         // SAFETY: the name is NUL-terminated.
         unsafe { DeleteAppContainerProfile(self.name.as_ptr()) };
     }
 }
 
-/// A number that stays the same for the same project folders (64-bit FNV-1a).
-fn identity(folders: &[PathBuf]) -> u64 {
-    let text: String = folders.iter().map(|f| f.to_string_lossy().to_lowercase() + "\n").collect();
+/// A number that stays the same for the same project folders and trust (64-bit FNV-1a).
+fn identity(folders: &[PathBuf], trusted: bool) -> u64 {
+    let folders: String = folders.iter().map(|f| f.to_string_lossy().to_lowercase() + "\n").collect();
+    let text = format!("{folders}{trusted}");
     text.bytes().fold(0xcbf2_9ce4_8422_2325, |hash, byte| (hash ^ u64::from(byte)).wrapping_mul(0x0100_0000_01b3))
 }
 
@@ -338,13 +362,10 @@ impl Reach {
 /// The access builds still need to use the programs in `folders`: not given through our capability,
 /// and not open to every AppContainer (as `Program Files` is).
 fn missing_access(folders: &[PathBuf], programs: &Sid) -> Vec<(PathBuf, Reach)> {
-    let mut everyone = [0u8; SECURITY_MAX_SID_SIZE as usize];
-    let mut size = SECURITY_MAX_SID_SIZE;
-    // SAFETY: the buffer is as long as stated, which is enough for any SID.
-    let known = unsafe {
-        CreateWellKnownSid(WinBuiltinAnyPackageSid, null_mut(), everyone.as_mut_ptr().cast(), &mut size) != 0
-    };
     let mut wanted: Vec<(PathBuf, Reach)> = Vec::new();
+    // Outer folders first: opening one usually opens the ones inside it.
+    let mut folders: Vec<&PathBuf> = folders.iter().collect();
+    folders.sort_by_key(|dir| dir.components().count());
     for dir in folders {
         wanted.push((dir.clone(), Reach::Everything));
         for above in dir.ancestors().skip(1) {
@@ -353,12 +374,22 @@ fn missing_access(folders: &[PathBuf], programs: &Sid) -> Vec<(PathBuf, Reach)> 
             }
         }
     }
-    wanted.retain(|(dir, reach)| {
-        !AccessList::of(&wide(dir)).is_ok_and(|list| {
-            list.grants(programs.raw, *reach) || (known && list.grants(everyone.as_mut_ptr().cast(), *reach))
-        })
-    });
+    wanted.retain(|(dir, reach)| !is_open(dir, *reach, programs));
     wanted
+}
+
+/// Whether builds have this access already.
+fn is_open(dir: &Path, reach: Reach, programs: &Sid) -> bool {
+    // `u32` items, so the SID is aligned.
+    let mut everyone = [0u32; (SECURITY_MAX_SID_SIZE as usize).div_ceil(4)];
+    let mut size = SECURITY_MAX_SID_SIZE;
+    // SAFETY: the buffer is as long as stated, which is enough for any SID.
+    let known = unsafe {
+        CreateWellKnownSid(WinBuiltinAnyPackageSid, null_mut(), everyone.as_mut_ptr().cast(), &mut size) != 0
+    };
+    AccessList::of(&wide(dir)).is_ok_and(|list| {
+        list.grants(programs.raw, reach) || (known && list.grants(everyone.as_mut_ptr().cast(), reach))
+    })
 }
 
 /// Check that the TeX installation can be opened to builds, without doing it yet.
@@ -389,6 +420,9 @@ pub fn open_to_builds(folders: &[PathBuf]) -> Result<(), Unavailable> {
     let missing = missing_access(folders, &programs);
     changeable(folders, &missing)?;
     for (dir, reach) in missing {
+        if is_open(&dir, reach, &programs) {
+            continue; // through a folder around it, opened just now
+        }
         let given = match reach {
             Reach::Everything => grant(&dir, &programs, READ_AND_RUN),
             Reach::Names => grant_names(&dir, &programs),
@@ -435,8 +469,11 @@ impl Tree {
         let container = Container::new(access)?;
         let given =
             |what: &str, e: io::Error| files(format!("Windows couldn't give the build access to {what} ({e})."));
+        for dir in &access.shared {
+            // Every time, here and below: files moved into the folder since keep their old access list.
+            grant(dir, &programs, READ_AND_RUN).map_err(|e| given("your own TeX packages", e))?;
+        }
         for dir in &access.inputs {
-            // Every time: files moved into the project since keep their old access list.
             grant(dir, &container.sid, READ_AND_RUN).map_err(|e| given("the project folder", e))?;
         }
         for dir in &access.writable {
@@ -526,8 +563,9 @@ fn create_job(limits: &Limits) -> io::Result<OwnedHandle> {
         | JOB_OBJECT_LIMIT_JOB_MEMORY
         | JOB_OBJECT_LIMIT_ACTIVE_PROCESS;
     // A little over the limits that `run` checks, so that it sees them crossed and can say so.
-    extended.BasicLimitInformation.ActiveProcessLimit = u32::try_from(limits.processes + 4).unwrap_or(u32::MAX);
-    extended.JobMemoryLimit = usize::try_from(limits.memory + limits.memory / 8).unwrap_or(usize::MAX);
+    extended.BasicLimitInformation.ActiveProcessLimit =
+        u32::try_from(limits.processes.saturating_add(4)).unwrap_or(u32::MAX);
+    extended.JobMemoryLimit = usize::try_from(limits.memory.saturating_add(limits.memory / 8)).unwrap_or(usize::MAX);
     let ui = JOBOBJECT_BASIC_UI_RESTRICTIONS {
         UIRestrictionsClass: JOB_OBJECT_UILIMIT_DESKTOP
             | JOB_OBJECT_UILIMIT_DISPLAYSETTINGS
@@ -559,11 +597,12 @@ impl Attributes {
         // SAFETY: with no list, the call only reports the size needed.
         unsafe { InitializeProcThreadAttributeList(null_mut(), count, 0, &mut size) };
         // `usize` items, so the list is aligned.
-        let mut this = Self(vec![0; size.div_ceil(size_of::<usize>())]);
+        let mut list: Vec<usize> = vec![0; size.div_ceil(size_of::<usize>())];
         // SAFETY: the buffer is at least as long as asked for.
-        match unsafe { InitializeProcThreadAttributeList(this.list(), count, 0, &mut size) } {
+        match unsafe { InitializeProcThreadAttributeList(list.as_mut_ptr().cast(), count, 0, &mut size) } {
             0 => Err(io::Error::last_os_error()),
-            _ => Ok(this),
+            // Only now, as dropping it ends the list.
+            _ => Ok(Self(list)),
         }
     }
 
@@ -706,7 +745,7 @@ fn command_line(program: &Path, args: &[OsString]) -> Vec<u16> {
 
 /// `NAME=value` strings, sorted by name as Windows wants them. Later duplicates win.
 fn environment(env: &[(OsString, OsString)]) -> Vec<u16> {
-    let sorted: std::collections::BTreeMap<OsString, (&OsString, &OsString)> =
+    let sorted: BTreeMap<OsString, (&OsString, &OsString)> =
         env.iter().map(|(key, value)| (key.to_ascii_uppercase(), (key, value))).collect();
     let mut block: Vec<u16> = Vec::new();
     for (key, value) in sorted.values() {

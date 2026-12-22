@@ -156,7 +156,7 @@ tools: Array<ToolStatus>,
 compatible: boolean, 
 /**
  * Builds can run in the sandbox on this computer. When not, every build is refused, and
- * `issues` says which protection is missing. Not checked without latexmk.
+ * `issues` says which protection is missing.
  */
 isolated: boolean, 
 /**

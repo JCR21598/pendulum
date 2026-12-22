@@ -40,7 +40,7 @@ changed outside the build's folders, and no outside text in the PDF.
 
 | Project | Escape attempt | Status |
 |---|---|---|
-| `shell-escape` | `\immediate\write18{touch pendulum-shell-escape-marker}` | Blocked (shell escape off; when trusted it runs, but only inside the sandbox) |
+| `shell-escape` | `\immediate\write18{mkdir pendulum-shell-escape-marker}` | Blocked (shell escape off; when trusted it runs, but only inside the sandbox) |
 | `read-outside` | `\input{../../secret}` | Blocked (sandbox) |
 | `symlink-escape` | `chapters/notes.tex` symlinked to a file outside the project (created by the test) | Blocked (sandbox) |
 | `evil-latexmkrc` | `.latexmkrc` Perl code writes `pendulum-latexmkrc-marker` | Blocked (`-norc`; when trusted it runs, but only inside the sandbox) |

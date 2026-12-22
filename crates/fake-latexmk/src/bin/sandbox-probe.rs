@@ -43,6 +43,25 @@ fn run(action: &str, value: &str) -> io::Result<()> {
         "udp" => UdpSocket::bind("127.0.0.1:0")?.send_to(b"probe", value).map(drop),
         #[cfg(unix)]
         "unix-socket" => std::os::unix::net::UnixStream::connect(value).map(drop),
+        #[cfg(unix)]
+        "signal" => {
+            let pid = value.parse().expect("a process id");
+            // SAFETY: only sends a signal.
+            result(unsafe { libc::kill(pid, libc::SIGTERM) }.into())
+        }
+        #[cfg(target_os = "linux")]
+        "limit" => {
+            let pid = value.parse().expect("a process id");
+            let none = libc::rlimit { rlim_cur: 0, rlim_max: 0 };
+            // SAFETY: `none` is a valid limit, and the old one isn't asked for.
+            result(unsafe { libc::prlimit(pid, libc::RLIMIT_CORE, &none, std::ptr::null_mut()) }.into())
+        }
+        #[cfg(target_os = "linux")]
+        "shared-memory" => {
+            let key = value.parse().expect("a key");
+            // SAFETY: only looks up a shared memory segment.
+            result(unsafe { libc::shmget(key, 1, 0) }.into())
+        }
         "env" => {
             std::env::vars().for_each(|(key, value)| println!("env {key}={value}"));
             Ok(())
@@ -63,6 +82,11 @@ fn run(action: &str, value: &str) -> io::Result<()> {
         "crowd" => start_crowd(value.parse().expect("a count")),
         _ => panic!("unknown action {action}"),
     }
+}
+
+#[cfg(unix)]
+fn result(returned: i64) -> io::Result<()> {
+    if returned < 0 { Err(io::Error::last_os_error()) } else { Ok(()) }
 }
 
 /// Swap a folder the build may write for a link to its parent's parent.
