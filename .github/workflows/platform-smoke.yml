@@ -29,7 +29,7 @@ permissions:
   contents: read
 
 concurrency:
-  group: ${{ github.workflow }}-${{ github.ref }}
+  group: ${{ github.workflow }}-${{ github.ref }}-${{ inputs.platform || 'all' }}
   cancel-in-progress: true
 
 env:
@@ -114,6 +114,7 @@ jobs:
         run: cargo test -p fake-latexmk --test sandbox --locked -- --nocapture
 
       - name: Run LaTeX build security tests in the sandbox
+        if: ${{ !cancelled() }} # shows both results in one run
         env:
           PENDULUM_REQUIRE_TEX: "1"
           PENDULUM_REQUIRE_BIBER: "1"
@@ -197,6 +198,7 @@ jobs:
         run: cargo test -p fake-latexmk --test sandbox --locked -- --nocapture
 
       - name: Run LaTeX build security tests in the sandbox
+        if: ${{ !cancelled() }} # shows both results in one run
         env:
           PENDULUM_REQUIRE_TEX: "1"
           PENDULUM_REQUIRE_BIBER: "1"
@@ -276,9 +278,9 @@ jobs:
       - name: Install TeX Live
         shell: bash
         run: |
-          curl -fsSL -o "$RUNNER_TEMP/tex.exe" "$TINYTEX/TinyTeX-1-windows-v2026.12.04.exe"
-          echo "2b2293bfbdf03557b5a680f32a6aaee7f35ec9653a776c4e215522b83155e8c0  $RUNNER_TEMP/tex.exe" | sha256sum -c
-          7z x -y -bso0 "-o$(cygpath -w "$RUNNER_TEMP/tex")" "$(cygpath -w "$RUNNER_TEMP/tex.exe")"
+          curl -fsSL -o "$RUNNER_TEMP/tinytex-setup.exe" "$TINYTEX/TinyTeX-1-windows-v2026.12.04.exe"
+          echo "2b2293bfbdf03557b5a680f32a6aaee7f35ec9653a776c4e215522b83155e8c0  $RUNNER_TEMP/tinytex-setup.exe" | sha256sum -c
+          7z x -y -bso0 "-o$(cygpath -w "$RUNNER_TEMP/tex")" "$(cygpath -w "$RUNNER_TEMP/tinytex-setup.exe")"
           BIN="$RUNNER_TEMP/tex/TinyTeX/bin/windows"
           "$BIN/tlmgr.bat" install biber biblatex
           cygpath -w "$BIN" >> "$GITHUB_PATH"
@@ -289,6 +291,7 @@ jobs:
         run: cargo test -p fake-latexmk --test sandbox --locked -- --nocapture
 
       - name: Run LaTeX build security tests in the sandbox
+        if: ${{ !cancelled() }} # shows both results in one run
         env:
           PENDULUM_REQUIRE_TEX: "1"
           PENDULUM_REQUIRE_BIBER: "1"
