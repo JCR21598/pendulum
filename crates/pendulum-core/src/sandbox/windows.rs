@@ -9,7 +9,8 @@
 //!   thousands of files takes a while, so it isn't repeated.
 //! - The same capability may list the folders above it, up to the drive's root: names only, nothing in
 //!   other subfolders. TeX's programs look up their own path one folder at a time when they start, and
-//!   exit when that fails.
+//!   exit when that fails. Recent versions of Windows already have a capability for listing `C:\` and
+//!   `C:\Users`, which builds then get instead.
 //!
 //! Windows' own files and `Program Files` are readable to every AppContainer already.
 
@@ -34,17 +35,17 @@ use windows_sys::Win32::Security::Isolation::{
     CreateAppContainerProfile, DeleteAppContainerProfile, DeriveAppContainerSidFromAppContainerName,
 };
 use windows_sys::Win32::Security::{
-    ACCESS_ALLOWED_ACE, ACE_HEADER, ACL, CreateWellKnownSid, DACL_SECURITY_INFORMATION, DeriveCapabilitySidsFromName,
-    EqualSid, FreeSid, GetAce, GetSecurityDescriptorControl, InitializeSecurityDescriptor, NO_INHERITANCE,
-    PSECURITY_DESCRIPTOR, PSID, SE_DACL_AUTO_INHERIT_REQ, SE_DACL_AUTO_INHERITED, SE_DACL_PROTECTED,
-    SECURITY_CAPABILITIES, SECURITY_DESCRIPTOR, SECURITY_MAX_SID_SIZE, SID_AND_ATTRIBUTES,
-    SUB_CONTAINERS_AND_OBJECTS_INHERIT, SetFileSecurityW, SetSecurityDescriptorControl, SetSecurityDescriptorDacl,
-    WinBuiltinAnyPackageSid,
+    ACCESS_ALLOWED_ACE, ACE_HEADER, ACL, CopySid, CreateWellKnownSid, DACL_SECURITY_INFORMATION,
+    DeriveCapabilitySidsFromName, EqualSid, FreeSid, GetAce, GetLengthSid, GetSecurityDescriptorControl,
+    InitializeSecurityDescriptor, NO_INHERITANCE, PSECURITY_DESCRIPTOR, PSID, SE_DACL_AUTO_INHERIT_REQ,
+    SE_DACL_AUTO_INHERITED, SE_DACL_PROTECTED, SECURITY_CAPABILITIES, SECURITY_DESCRIPTOR, SECURITY_MAX_SID_SIZE,
+    SID_AND_ATTRIBUTES, SUB_CONTAINERS_AND_OBJECTS_INHERIT, SetFileSecurityW, SetSecurityDescriptorControl,
+    SetSecurityDescriptorDacl, WinBuiltinAnyPackageSid,
 };
 use windows_sys::Win32::Storage::FileSystem::{
     CreateFileW, FILE_DELETE_CHILD, FILE_FLAG_BACKUP_SEMANTICS, FILE_GENERIC_EXECUTE, FILE_GENERIC_READ,
-    FILE_GENERIC_WRITE, FILE_LIST_DIRECTORY, FILE_READ_ATTRIBUTES, FILE_SHARE_DELETE, FILE_SHARE_READ,
-    FILE_SHARE_WRITE, OPEN_EXISTING, READ_CONTROL, SYNCHRONIZE, WRITE_DAC,
+    FILE_GENERIC_WRITE, FILE_LIST_DIRECTORY, FILE_READ_ATTRIBUTES, FILE_READ_EA, FILE_SHARE_DELETE, FILE_SHARE_READ,
+    FILE_SHARE_WRITE, FILE_TRAVERSE, OPEN_EXISTING, READ_CONTROL, SYNCHRONIZE, WRITE_DAC,
 };
 use windows_sys::Win32::System::JobObjects::{
     CreateJobObjectW, JOB_OBJECT_LIMIT_ACTIVE_PROCESS, JOB_OBJECT_LIMIT_DIE_ON_UNHANDLED_EXCEPTION,
@@ -55,6 +56,7 @@ use windows_sys::Win32::System::JobObjects::{
     JOBOBJECT_EXTENDED_LIMIT_INFORMATION, JobObjectBasicAccountingInformation, JobObjectBasicUIRestrictions,
     JobObjectExtendedLimitInformation, QueryInformationJobObject, SetInformationJobObject, TerminateJobObject,
 };
+use windows_sys::Win32::System::Memory::{LPTR, LocalAlloc};
 use windows_sys::Win32::System::SystemServices::SECURITY_DESCRIPTOR_REVISION;
 use windows_sys::Win32::System::Threading::{
     CREATE_NO_WINDOW, CREATE_UNICODE_ENVIRONMENT, CreateProcessW, DeleteProcThreadAttributeList,
@@ -128,18 +130,34 @@ impl Sid {
         }
     }
 
-    fn text(&self) -> String {
-        let mut raw = null_mut();
-        // SAFETY: the SID is valid, and the text is freed after it is copied.
+    /// A copy of a valid SID that belongs to something else.
+    fn copy(sid: PSID) -> Option<Self> {
+        // SAFETY: the SID is valid, and the copy has as much room as it needs.
         unsafe {
-            if ConvertSidToStringSidW(self.raw, &mut raw) == 0 {
-                return "unknown".into();
-            }
-            let length = (0..).take_while(|&i| *raw.add(i) != 0).count();
-            let text = String::from_utf16_lossy(std::slice::from_raw_parts(raw, length));
-            LocalFree(raw.cast());
-            text
+            let size = GetLengthSid(sid);
+            let raw = LocalAlloc(LPTR, size as usize);
+            let copy = Self { raw, free: free_local };
+            (!raw.is_null() && CopySid(size, raw, sid) != 0).then_some(copy)
         }
+    }
+
+    fn text(&self) -> String {
+        // SAFETY: the SID is valid.
+        unsafe { sid_text(self.raw) }
+    }
+}
+
+unsafe fn sid_text(sid: PSID) -> String {
+    let mut raw = null_mut();
+    // SAFETY: the caller passes a valid SID, and the text is freed after it is copied.
+    unsafe {
+        if ConvertSidToStringSidW(sid, &mut raw) == 0 {
+            return "unknown".into();
+        }
+        let length = (0..).take_while(|&i| *raw.add(i) != 0).count();
+        let text = String::from_utf16_lossy(std::slice::from_raw_parts(raw, length));
+        LocalFree(raw.cast());
+        text
     }
 }
 
@@ -192,6 +210,14 @@ struct AccessList {
     list: *mut ACL,
 }
 
+/// One entry of an access list, valid as long as the list is.
+struct Entry {
+    sid: PSID,
+    rights: u32,
+    /// Also applies to every file and folder inside.
+    for_everything: bool,
+}
+
 impl Drop for AccessList {
     fn drop(&mut self) {
         // SAFETY: GetNamedSecurityInfoW allocated it for us.
@@ -221,34 +247,58 @@ impl AccessList {
     /// Whether an entry gives `sid` at least this access.
     fn grants(&self, sid: PSID, access: Reach) -> bool {
         let rights = access.rights();
+        self.entries().any(|entry| {
+            // Installers often use the generic names for the same rights.
+            let generic = entry.rights & (GENERIC_READ | GENERIC_EXECUTE) == GENERIC_READ | GENERIC_EXECUTE;
+            (entry.rights & rights == rights || generic)
+                && (entry.for_everything || access == Reach::Names)
+                // SAFETY: both SIDs are valid.
+                && unsafe { EqualSid(entry.sid, sid) != 0 }
+        })
+    }
+
+    /// A capability that lets its holder list this folder and do nothing else.
+    fn listing_capability(&self) -> Option<Sid> {
+        const LIST: u32 = FILE_LIST_DIRECTORY | SYNCHRONIZE;
+        const HARMLESS: u32 = LIST | FILE_TRAVERSE | FILE_READ_ATTRIBUTES | FILE_READ_EA | READ_CONTROL;
+        self.entries()
+            .find(|entry| {
+                // SAFETY: the SID is valid.
+                let text = unsafe { sid_text(entry.sid) };
+                entry.rights & LIST == LIST
+                    && entry.rights & !HARMLESS == 0
+                    && !entry.for_everything
+                    && text.starts_with("S-1-15-3-")
+            })
+            .and_then(|entry| Sid::copy(entry.sid))
+    }
+
+    /// The entries that allow something on the folder itself.
+    fn entries(&self) -> impl Iterator<Item = Entry> {
         const ALLOWED: u8 = 0;
         const INHERIT_ONLY: u8 = 8;
-        if self.list.is_null() {
-            return false;
-        }
-        // SAFETY: `list` is a valid access list, GetAce only returns entries inside it, and allow
-        // entries hold a SID from `SidStart` on.
-        unsafe {
-            (0..u32::from((*self.list).AceCount)).any(|index| {
-                let mut entry: *mut c_void = null_mut();
+        // SAFETY: `list` is null or a valid access list.
+        let count = if self.list.is_null() { 0 } else { unsafe { (*self.list).AceCount } };
+        (0..u32::from(count)).filter_map(|index| {
+            let mut entry: *mut c_void = null_mut();
+            // SAFETY: GetAce only returns entries inside the list, and allow entries hold a SID from
+            // `SidStart` on. It is valid as long as `self` is.
+            unsafe {
                 if GetAce(self.list, index, &mut entry) == 0 {
-                    return false;
+                    return None;
                 }
                 let header = &*entry.cast::<ACE_HEADER>();
-                let everything = header.AceFlags & 3 == 3;
-                if header.AceType != ALLOWED
-                    || header.AceFlags & INHERIT_ONLY != 0
-                    || (access == Reach::Everything && !everything)
-                {
-                    return false;
+                if header.AceType != ALLOWED || header.AceFlags & INHERIT_ONLY != 0 {
+                    return None;
                 }
                 let allowed = entry.cast::<ACCESS_ALLOWED_ACE>();
-                let mask = (*allowed).Mask;
-                // Installers often use the generic names for the same rights.
-                let generic = mask & (GENERIC_READ | GENERIC_EXECUTE) == GENERIC_READ | GENERIC_EXECUTE;
-                (mask & rights == rights || generic) && EqualSid((&raw mut (*allowed).SidStart).cast(), sid) != 0
-            })
-        }
+                Some(Entry {
+                    sid: (&raw mut (*allowed).SidStart).cast(),
+                    rights: (*allowed).Mask,
+                    for_everything: header.AceFlags & 3 == 3,
+                })
+            }
+        })
     }
 }
 
@@ -343,7 +393,7 @@ impl Reach {
     fn rights(self) -> u32 {
         match self {
             Self::Everything => READ_AND_RUN,
-            Self::Names => FILE_LIST_DIRECTORY | FILE_READ_ATTRIBUTES | SYNCHRONIZE,
+            Self::Names => FILE_LIST_DIRECTORY | SYNCHRONIZE,
         }
     }
 
@@ -352,15 +402,21 @@ impl Reach {
         let folder = if dir.parent().is_none() { dir.display().to_string() } else { format!("\"{}\"", dir.display()) };
         let rights = match self {
             Self::Everything => "(OI)(CI)RX",
-            Self::Names => "(RD,RA,S)",
+            Self::Names => "(RD,S)",
         };
         format!("icacls {folder} /grant *{}:{rights}", programs.text())
     }
 }
 
-/// The access builds still need to use the programs in `folders`: not given through our capability,
-/// and not open to every AppContainer (as `Program Files` is).
-fn missing_access(folders: &[PathBuf], programs: &Sid) -> Vec<(PathBuf, Reach)> {
+/// The access builds still need to use the programs in `folders`, and the capabilities that already
+/// give them some of it.
+struct Needed {
+    /// Not given through our capability, and not open to every AppContainer (as `Program Files` is).
+    missing: Vec<(PathBuf, Reach)>,
+    capabilities: Vec<Sid>,
+}
+
+fn needed_access(folders: &[PathBuf], programs: &Sid) -> Needed {
     let mut everyone = [0u8; SECURITY_MAX_SID_SIZE as usize];
     let mut size = SECURITY_MAX_SID_SIZE;
     // SAFETY: the buffer is as long as stated, which is enough for any SID.
@@ -376,18 +432,24 @@ fn missing_access(folders: &[PathBuf], programs: &Sid) -> Vec<(PathBuf, Reach)> 
             }
         }
     }
+    let mut capabilities = Vec::new();
     wanted.retain(|(dir, reach)| {
-        !AccessList::of(&wide(dir)).is_ok_and(|list| {
-            list.grants(programs.raw, *reach) || (known && list.grants(everyone.as_mut_ptr().cast(), *reach))
-        })
+        let Ok(list) = AccessList::of(&wide(dir)) else { return true };
+        if list.grants(programs.raw, *reach) || (known && list.grants(everyone.as_mut_ptr().cast(), *reach)) {
+            return false;
+        }
+        let capability = if *reach == Reach::Names { list.listing_capability() } else { None };
+        let given = capability.is_some();
+        capabilities.extend(capability);
+        !given
     });
-    wanted
+    Needed { missing: wanted, capabilities }
 }
 
 /// Check that the TeX installation can be opened to builds, without doing it yet.
 pub fn check_programs(folders: &[PathBuf]) -> Result<(), Unavailable> {
     let programs = Sid::programs()?;
-    changeable(&missing_access(folders, &programs), &programs)
+    changeable(&needed_access(folders, &programs).missing, &programs)
 }
 
 /// Fail with the commands for an administrator when this user may not make one of these changes.
@@ -401,14 +463,15 @@ fn changeable(missing: &[(PathBuf, Reach)], programs: &Sid) -> Result<(), Unavai
         return Ok(());
     }
     Err(files(format!(
-        "Windows doesn't let builds use the TeX installation yet, and changing that needs an administrator. Run this once in a Command Prompt opened as administrator, then choose Check Again: {}",
+        "Windows doesn't let builds use the TeX installation yet, and changing that needs an administrator. Run this once in a Command Prompt opened as administrator (it can take several minutes), then choose Check Again: {}",
         commands.join(" & ")
     )))
 }
 
-/// Open the TeX installation to builds. Changes nothing when part of it needs an administrator.
-fn open_programs(folders: &[PathBuf], programs: &Sid) -> Result<(), Unavailable> {
-    let missing = missing_access(folders, programs);
+/// Open the TeX installation to builds, and return the other capabilities they need for it. Changes
+/// nothing when part of it needs an administrator.
+fn open_programs(folders: &[PathBuf], programs: &Sid) -> Result<Vec<Sid>, Unavailable> {
+    let Needed { missing, capabilities } = needed_access(folders, programs);
     changeable(&missing, programs)?;
     for (dir, reach) in missing {
         let given = match reach {
@@ -417,7 +480,7 @@ fn open_programs(folders: &[PathBuf], programs: &Sid) -> Result<(), Unavailable>
         };
         given.map_err(|e| files(format!("Windows couldn't let builds use {} ({e}).", dir.display())))?;
     }
-    Ok(())
+    Ok(capabilities)
 }
 
 fn can_change_access(dir: &Path) -> bool {
@@ -453,7 +516,8 @@ pub struct Tree {
 impl Tree {
     pub fn spawn(job: &Job, access: &Access, limits: &Limits) -> Result<Self, CoreError> {
         let programs = Sid::programs()?;
-        open_programs(&access.programs, &programs)?;
+        let mut capabilities = open_programs(&access.programs, &programs)?;
+        capabilities.push(programs);
         let container = Container::new(access)?;
         let given =
             |what: &str, e: io::Error| files(format!("Windows couldn't give the build access to {what} ({e})."));
@@ -470,7 +534,7 @@ impl Tree {
         let failed = |e: io::Error| {
             CoreError::new(ErrorCode::ProcessFailed, format!("the sandboxed build could not be started ({e})"))
         };
-        let (process, stdout, stderr) = start(job, &container, &programs, &tree_job).map_err(failed)?;
+        let (process, stdout, stderr) = start(job, &container, &capabilities, &tree_job).map_err(failed)?;
         Ok(Self { job: tree_job, process, stdout: Some(stdout), stderr: Some(stderr), _container: container })
     }
 
@@ -621,7 +685,7 @@ impl Drop for Attributes {
 fn start(
     job: &Job,
     container: &Container,
-    programs: &Sid,
+    capabilities: &[Sid],
     tree_job: &OwnedHandle,
 ) -> io::Result<(OwnedHandle, PipeReader, PipeReader)> {
     let (stdout, stdout_end) = io::pipe()?;
@@ -635,11 +699,12 @@ fn start(
         }
     }
 
-    let mut capabilities = [SID_AND_ATTRIBUTES { Sid: programs.raw, Attributes: SE_GROUP_ENABLED }];
+    let mut capabilities: Vec<SID_AND_ATTRIBUTES> =
+        capabilities.iter().map(|sid| SID_AND_ATTRIBUTES { Sid: sid.raw, Attributes: SE_GROUP_ENABLED }).collect();
     let security = [SECURITY_CAPABILITIES {
         AppContainerSid: container.sid.raw,
         Capabilities: capabilities.as_mut_ptr(),
-        CapabilityCount: 1,
+        CapabilityCount: capabilities.len() as u32,
         Reserved: 0,
     }];
     let jobs = [tree_job.as_raw_handle()];
