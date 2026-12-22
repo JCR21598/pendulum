@@ -2,7 +2,7 @@
 import { act, cleanup, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import type { Platform } from "../platform";
+import { type Platform, PlatformError } from "../platform";
 import { versionOf } from "../test/fakePlatform";
 import { type FakeProject, fakeProject } from "../test/fakeProject";
 import { contextMenu, editor, editorView, expandPath, item, openWorkspace, typeInEditor } from "../test/workspace";
@@ -153,6 +153,45 @@ describe("autosave", () => {
     await userEvent.click(button("Move to Trash", await dialog("Move chapters to the Trash?")));
     await screen.findByText(/Changes to chapters\/intro\.tex that couldn't be saved are kept for recovery/);
     expect(keptTexts(p)).toEqual({ "chapters/intro.tex": "% mine\nIntro\n" });
+    await userEvent.click(await screen.findByRole("button", { name: "Recover…" })); // without a restart
+    await userEvent.click(button("Restore File: chapters/intro.tex", await dialog("Recover your work")));
+    await waitFor(() => expect(p.entries.get("intro.tex")).toBe("% mine\nIntro\n"));
+  });
+
+  it("doesn't trash a file whose changes can be neither saved nor kept", async () => {
+    const p = await openWorkspace(
+      fakeProject(FILES, { writeRecovery: () => Promise.reject(new Error("the disk is full")) }),
+      NEVER_SAVED,
+    );
+    await openFile("chapters/intro.tex");
+    await typeInEditor("chapters/intro.tex", "% mine\n");
+    p.entries.set("chapters/intro.tex", "Theirs\n");
+    await contextMenu("chapters", /move to trash/i);
+    await userEvent.click(button("Move to Trash", await dialog("Move chapters to the Trash?")));
+    await screen.findByText(/chapters wasn't moved to the Trash, because changes to chapters\/intro\.tex can't be saved or kept/);
+    expect(p.trashed).toEqual([]);
+    expect(await text("chapters/intro.tex")).toBe("% mine\nIntro\n");
+    expect(tabs()).toContain("intro.tex, unsaved changes");
+  });
+
+  it("doesn't trash a file when cancelled while its changes are being saved", async () => {
+    const p = fakeProject(FILES);
+    const writeText = p.platform.writeText;
+    let finish = () => {};
+    p.platform.writeText = async (...args) => {
+      await new Promise<void>((resolve) => (finish = resolve));
+      return writeText(...args);
+    };
+    await openWorkspace(p, NEVER_SAVED);
+    await openFile("chapters/intro.tex");
+    await typeInEditor("chapters/intro.tex", "% mine\n");
+    await contextMenu("chapters", /move to trash/i);
+    const box = await dialog("Move chapters to the Trash?");
+    await userEvent.click(button("Move to Trash", box));
+    await userEvent.click(button("Cancel", box));
+    await act(async () => finish());
+    await waitFor(() => expect(tabs()).toEqual(["main.tex", "intro.tex"]));
+    expect(p.trashed).toEqual([]);
   });
 
   it("holds a save back while its file is being moved, then writes it to the new path", async () => {
@@ -273,6 +312,28 @@ describe("a file changed on disk under unsaved edits", () => {
     expect(p.entries.get("main.tex")).toBe("Theirs\n");
   });
 
+  it("can be kept as a copy when the version on disk can't be read as text", async () => {
+    const p = fakeProject(FILES);
+    const readText = p.platform.readText;
+    let binary = false;
+    p.platform.readText = async (path) => {
+      if (binary && path === "main.tex") throw new PlatformError("notText", "main.tex is not UTF-8 text");
+      return readText(path);
+    };
+    await openWorkspace(p, QUICK);
+    binary = true;
+    p.entries.set("main.tex", "\u0000");
+    await typeInEditor("main.tex", "% mine\n");
+    await userEvent.click(await screen.findByRole("button", { name: "Resolve main.tex…" }));
+    const box = await dialog("Which version of main.tex?");
+    await userEvent.click(await within(box).findByRole("button", { name: "Keep Both" }));
+    await noDialog();
+    expect(p.entries.get("main.tex")).toBe("\u0000");
+    expect(p.entries.get("main-recovered.tex")).toBe("% mine\nMain\n");
+    await waitFor(() => expect(tabs()).toEqual(["main-recovered.tex"]));
+    expect(screen.queryByRole("alert", { name: "Files changed outside Pendulum" })).toBeNull();
+  });
+
   it("is not brought back by a save when it was deleted, only by Restore File", async () => {
     const { p, alert, box } = await conflict(null);
     expect(alert.textContent).toMatch(/main\.tex was deleted or moved outside Pendulum/);
@@ -360,6 +421,35 @@ describe("recovery after a crash", () => {
     await userEvent.click(button("Decide Later", box));
     await userEvent.click(button("Save"));
     await waitFor(() => expect(p.entries.get("main.tex")).toBe("% main\nMain\n"));
+  });
+
+  it.each(["chapters/intro.tex", "main.tex"])("never puts edits to %s over a version the user hasn't seen", async (path) => {
+    // One of them is open in a tab already, the other isn't.
+    const p = await crashed();
+    cleanup();
+    const next = await openWorkspace(fakeProject(FILES, {}, p), QUICK);
+    const box = await dialog("Recover your work");
+    next.entries.set(path, "Newer\n"); // after it was listed as unchanged
+    await userEvent.click(button(`Restore: ${path}`, box));
+    expect((await within(box).findByRole("alert")).textContent).toMatch(/was changed on disk just now/);
+    await within(box).findByRole("button", { name: `Keep Both: ${path}` }); // listed as changed now
+    next.entries.set(path, "Newest\n");
+    await userEvent.click(button(`Use Unsaved Edits: ${path}`, box));
+    await new Promise((resolve) => setTimeout(resolve, 100));
+    expect(next.entries.get(path)).toBe("Newest\n");
+    expect(next.journal.size).toBe(2);
+    // Now it is what the list says, so choosing the edits is the user's call.
+    await waitFor(() => expect(button(`Use Unsaved Edits: ${path}`, box)).toHaveProperty("disabled", false));
+    await userEvent.click(button(`Use Unsaved Edits: ${path}`, box));
+    await waitFor(() => expect(next.entries.get(path)).toMatch(/^% (intro|main)\n/));
+  });
+
+  it("looks at the files again when the list is brought back", async () => {
+    const p = await restart(await crashed());
+    await userEvent.click(button("Decide Later", await dialog("Recover your work")));
+    p.entries.set("chapters/intro.tex", "Newer\n");
+    await userEvent.click(button("Recover…"));
+    await within(await dialog("Recover your work")).findByRole("button", { name: "Keep Both: chapters/intro.tex" });
   });
 
   it("restores a file that is gone", async () => {

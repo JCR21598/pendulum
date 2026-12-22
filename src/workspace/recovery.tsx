@@ -151,7 +151,7 @@ export function RecoveryDialog({
   return (
     <Modal title="Recover your work" wide onCancel={onLater}>
       <div className="dialog-body">
-        {edits.length > 0 && <p>Pendulum closed before these edits were saved.</p>}
+        {edits.length > 0 && <p>These edits were never saved.</p>}
         {edits.some((edit) => edit.disk === "changed") && (
           <p>
             <strong>Keep Both</strong> writes the unsaved edits to a new file next to the one on disk.
@@ -217,7 +217,7 @@ export function Conflicts({ conflicts, onResolve }: { conflicts: ReadonlyMap<str
   );
 }
 
-/** What to do about a file changed on disk (`null`: gone) while it has unsaved changes. */
+/** What to do about a file changed on disk (`null`: gone, or unreadable) while it has unsaved changes. */
 export type Resolution = "keepBoth" | "mine" | "disk";
 
 export function ConflictDialog({
@@ -263,8 +263,17 @@ export function ConflictDialog({
   let body: ReactNode;
   let actions: ReactNode = null;
   if (disk === null) body = <p role="status">Reading the version on disk…</p>;
-  else if ("error" in disk) body = <p className="dialog-error">The version on disk can't be read: {disk.error}</p>;
-  else if (disk.file === null) {
+  else if ("error" in disk) {
+    body = (
+      <>
+        <p className="dialog-error">The version on disk can't be read: {disk.error}</p>
+        <p>
+          <strong>Keep Both</strong> writes your version to a new file and leaves the one on disk as it is.
+        </p>
+      </>
+    );
+    actions = action("Keep Both", "keepBoth", null, "primary");
+  } else if (disk.file === null) {
     body = <p>{path} was deleted or moved outside Pendulum. Your version is only in the editor.</p>;
     actions = (
       <>

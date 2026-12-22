@@ -852,9 +852,19 @@ export function Workspace({ timings = AUTOSAVE_TIMINGS }: { timings?: AutosaveTi
 
   const trash = async (path: string) => {
     setBusy(true);
+    const at = project.current;
+    const dialogAt = dialogs.current;
     // Unsaved changes go to the Trash with the file. Any that can't be saved are left for recovery.
     if (documents) await Promise.allSettled(unsaved(path).map((p) => saveDocument(documents, p, projectWriter())));
-    await Promise.all(unsaved(path).map((p) => autosave.current?.keepNow(p)));
+    const kept = await Promise.all(unsaved(path).map(async (p) => [p, await autosave.current?.keepNow(p)] as const));
+    if (project.current !== at || dialogs.current !== dialogAt) return; // cancelled meanwhile
+    const lost = kept.filter(([p, safe]) => !safe && documents?.has(p) && documents.isDirty(p)).map(([p]) => p);
+    if (lost.length > 0) {
+      closeDialog();
+      const text = `${path} wasn't moved to the Trash, because changes to ${lost.join(", ")} can't be saved or kept for recovery. Close without saving first if you don't need them.`;
+      setNotice({ tone: "error", text });
+      return;
+    }
     void changePlace(
       path,
       () => platform.trashEntry(path),
@@ -866,8 +876,9 @@ export function Workspace({ timings = AUTOSAVE_TIMINGS }: { timings?: AutosaveTi
         const active = live.current.activePath;
         if (active !== null && isWithin(active, path)) activate(null);
         setSelected(parentOf(path) || null);
-        const kept = left.length === 0 ? "" : ` Changes to ${left.join(", ")} that couldn't be saved are kept for recovery.`;
-        setNotice({ tone: "info", text: `Moved ${path} to the Trash. You can restore it from there.${kept}` });
+        const note = left.length === 0 ? "" : ` Changes to ${left.join(", ")} that couldn't be saved are kept for recovery.`;
+        setNotice({ tone: "info", text: `Moved ${path} to the Trash. You can restore it from there.${note}` });
+        if (left.length > 0) void refreshRecovery().catch(() => {});
       },
       (text) => {
         setNotice({ tone: "error", text });
@@ -1055,11 +1066,19 @@ export function Workspace({ timings = AUTOSAVE_TIMINGS }: { timings?: AutosaveTi
         } else {
           const opened = await openFile(path);
           if (opened === null) throw new Error(`${path} could not be opened`);
-          if (documents.isDirty(opened)) {
-            throw new Error(`${opened} has other unsaved changes in the editor. Save or close it first, or keep both`);
+          // The text replaces what the user was told is on disk, and nothing newer: the next save
+          // will take whatever version the buffer is based on as seen.
+          const disk = await platform.readText(opened);
+          if (disk.version !== edit.diskVersion) {
+            throw new Error(`${opened} was changed on disk just now. Look at the versions again`);
           }
+          if (!documents.has(opened) || documents.isDirty(opened)) {
+            throw new Error(`${opened} has other unsaved changes in the editor. Save or close it first`);
+          }
+          documents.reload(opened, disk.text, disk.version);
           const { state } = documents.state(opened).update({
             changes: { from: 0, to: documents.state(opened).doc.length, insert: text },
+            userEvent: "recover", // a step of its own to undo
           });
           documents.replace(opened, state);
           setNotice({ tone: "info", text: `Restored the unsaved edits to ${opened}. Undo goes back to the file on disk.` });
@@ -1098,7 +1117,7 @@ export function Workspace({ timings = AUTOSAVE_TIMINGS }: { timings?: AutosaveTi
         else if (disk === null) dropTab(path);
         else documents.takeDisk(path, disk.text, disk.version);
         if (disk === null && copy.path !== path) void openFile(copy.path);
-        setNotice({ tone: "info", text: disk === null ? `Restored ${copy.path}.` : `Your version of ${path} is in ${copy.path}.` });
+        setNotice({ tone: "info", text: disk === null && copy.path === path ? `Restored ${path}.` : `Your version of ${path} is in ${copy.path}.` });
       } else if (disk === null) dropTab(path);
       else if (resolution === "disk") documents.takeDisk(path, disk.text, disk.version);
       else {
@@ -1282,8 +1301,15 @@ export function Workspace({ timings = AUTOSAVE_TIMINGS }: { timings?: AutosaveTi
       <footer className="status-bar">
         {countRecovery(recovery) > 0 && !recovering && (
           <p className="notice">
-            <span>Work from an earlier session is waiting to be recovered.</span>
-            <button type="button" className="link-button" onClick={() => setRecovering(true)}>
+            <span>Unsaved work is waiting to be recovered.</span>
+            <button
+              type="button"
+              className="link-button"
+              onClick={() => {
+                setRecovering(true);
+                void refreshRecovery().catch(() => {}); // the files may have changed since
+              }}
+            >
               Recover…
             </button>
           </p>
