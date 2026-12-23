@@ -57,4 +57,18 @@ describe("PdfPane document lifecycle", () => {
     unmount();
     expect(mocks.tasks[0]!.destroy).toHaveBeenCalledTimes(1);
   });
+
+  it("keeps the document on screen until a newer one can take its place", async () => {
+    const { rerender, unmount } = render(<PdfPane name="main.pdf" data={data} />);
+    await act(async () => mocks.tasks[0]!.resolve({ numPages: 2 }));
+    rerender(<PdfPane name="main.pdf" data={data.slice()} />);
+    rerender(<PdfPane name="main.pdf" data={data.slice()} />);
+    expect(mocks.tasks.map(({ destroy }) => destroy.mock.calls.length)).toEqual([0, 1, 0]);
+    await act(async () => mocks.tasks[2]!.resolve({ numPages: 2 }));
+    await act(async () => mocks.tasks[1]!.resolve({ numPages: 2 })); // too late
+    expect(mocks.create).toHaveBeenCalledTimes(2);
+    expect(mocks.tasks.map(({ destroy }) => destroy.mock.calls.length)).toEqual([1, 1, 0]);
+    unmount();
+    expect(mocks.tasks[2]!.destroy).toHaveBeenCalledTimes(1);
+  });
 });

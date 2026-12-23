@@ -1,6 +1,6 @@
 // The real viewer driven by a fake pdf.js page, to check how it handles render failures.
 import type { PDFDocumentProxy, RenderTask } from "pdfjs-dist";
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 vi.mock("pdfjs-dist", () => ({ getDocument: vi.fn(), GlobalWorkerOptions: {} }));
 vi.mock("pdfjs-dist/build/pdf.renderer.min.mjs?url", () => ({ default: "renderer.js" }));
@@ -24,6 +24,8 @@ beforeEach(() => {
   vi.stubGlobal("IntersectionObserver", IntersectionObserverStub);
 });
 
+afterEach(() => void vi.restoreAllMocks());
+
 /** A render that fails at once; after 40 calls it never settles, so an endless retry loop ends. */
 function failing(message: string) {
   let calls = 0;
@@ -38,12 +40,16 @@ function cancelledError() {
   return Object.assign(new Error("Rendering cancelled"), { name: "RenderingCancelledException" });
 }
 
-async function open(render: () => RenderTask, pages = 1) {
+function fakeDocument(render: () => RenderTask, pages: number) {
   const page = { getViewport: ({ scale }: { scale: number }) => ({ width: 100 * scale, height: 130 * scale }), render };
-  const doc = { numPages: pages, getPage: async () => page } as unknown as PDFDocumentProxy;
+  return { numPages: pages, getPage: async () => page } as unknown as PDFDocumentProxy;
+}
+
+async function open(render: () => RenderTask, pages = 1) {
+  const doc = fakeDocument(render, pages);
   const container = document.createElement("div");
   document.body.append(container);
-  const viewer = await PdfViewer.create(container, doc);
+  const viewer = (await PdfViewer.create(container, doc))!;
   const elements = [...container.querySelectorAll(".pdf-page")];
   intersect(elements.map((target) => ({ target, isIntersecting: true })));
   return { viewer, elements };
@@ -104,5 +110,52 @@ describe("PdfViewer current page", () => {
     expect(viewer.currentPage).toBe(2);
     elements[0]!.getBoundingClientRect = rect(112, 700);
     expect(viewer.currentPage).toBe(1);
+  });
+});
+
+describe("PdfViewer in place of an earlier version", () => {
+  const done = () => ({ promise: Promise.resolve(), cancel() {}, isWorkerRendering: false }) as never;
+  const pending = () => ({ promise: new Promise(() => {}), cancel() {}, isWorkerRendering: false }) as never;
+
+  /** Three pages, each 100 high, with the preview scrolled halfway down the second one, at another zoom. */
+  async function reading() {
+    const { viewer, elements } = await open(vi.fn(done), 3);
+    const container = elements[0]!.parentElement!.parentElement!;
+    viewer.setScale(1.5);
+    await settle();
+    container.getBoundingClientRect = () => ({ top: 0, bottom: 100 }) as DOMRect;
+    elements.forEach((el, i) => (el.getBoundingClientRect = () => ({ top: i * 100 - 150, bottom: i * 100 - 50, height: 100 }) as DOMRect));
+    // jsdom lays nothing out.
+    vi.spyOn(HTMLElement.prototype, "offsetHeight", "get").mockReturnValue(100);
+    vi.spyOn(HTMLElement.prototype, "offsetTop", "get").mockImplementation(function (this: HTMLElement) {
+      return this.dataset.page ? (Number(this.dataset.page) - 1) * 100 : 0;
+    });
+    return { viewer, container };
+  }
+
+  it("opens at the same place and zoom, with the old pages in view until the new ones are drawn", async () => {
+    const { viewer, container } = await reading();
+    const old = container.querySelectorAll("canvas")[1]!;
+    const next = (await PdfViewer.create(container, fakeDocument(vi.fn(pending), 4), { previous: () => viewer }))!;
+    viewer.destroy();
+    expect(container.scrollTop).toBe(150);
+    expect([next.scale, next.fitWidth, next.pageCount]).toEqual([1.5, false, 4]);
+    expect(container.querySelectorAll(".pdf-pages")).toHaveLength(1);
+    expect(container.querySelectorAll(".pdf-page")[1]!.contains(old)).toBe(true);
+    expect(old.width).toBeGreaterThan(0); // not released with the old viewer
+  });
+
+  it("goes to the end when the document has become shorter", async () => {
+    const { viewer, container } = await reading();
+    vi.spyOn(container, "scrollHeight", "get").mockReturnValue(100);
+    await PdfViewer.create(container, fakeDocument(vi.fn(pending), 1), { previous: () => viewer });
+    expect(container.scrollTop).toBe(100);
+  });
+
+  it("leaves the preview alone when it is no longer wanted", async () => {
+    const { viewer, container } = await reading();
+    const next = await PdfViewer.create(container, fakeDocument(vi.fn(pending), 1), { previous: () => viewer, wanted: () => false });
+    expect(next).toBeNull();
+    expect(container.querySelectorAll(".pdf-page")).toHaveLength(3);
   });
 });

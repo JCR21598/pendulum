@@ -32,6 +32,8 @@ export class FakeCore {
   readonly checks: { session: number; task: number }[] = [];
   /** The `project.watch` commands taken so far. */
   readonly watches: { session: number; task: number }[] = [];
+  /** The `build.start` commands taken so far. */
+  readonly builds: { session: number; task: number }[] = [];
   /** The files unsaved text was kept of, for recovery. */
   readonly kept: string[] = [];
   /** What the page answered QA commands with. */
@@ -126,6 +128,10 @@ export class FakeCore {
       case "recovery.write":
         this.kept.push(request.args.path);
         return { kind: "ack" };
+      case "build.start":
+        this.builds.push({ session: this.session, task: request.args.task });
+        return { kind: "ack" };
+      case "build.cancel":
       case "recovery.discard":
       case "app.close":
         return { kind: "ack" };

@@ -15,7 +15,10 @@ import {
   type WorkspaceInfo,
 } from "../platform";
 import type { QaTarget } from "../qa/bridge";
+import { type AutoCompile, keepAutoCompile, readAutoCompile } from "./autoCompile";
 import { Autosave, AUTOSAVE_TIMINGS, type AutosaveTimings } from "./autosave";
+import { BuildControls, BuildLogDialog, BuildMessage } from "./BuildControls";
+import { Builds } from "./builds";
 import { CompileSettingsDialog, ToolchainBadge } from "./CompileSettings";
 import { ClosingDialog, ConfirmDialog, PathDialog, SaveChangesDialog } from "./dialogs";
 import { Documents, NO_OPEN_FILES, type OnDisk, type OpenFiles, type TakeTurn, type WriteText } from "./documents";
@@ -42,7 +45,10 @@ export interface LoadTimings {
 }
 
 /** The compiled PDF as loaded: its bytes, or why there are none to show. */
-export type PdfSource = { status: "loaded"; data: Uint8Array } | { status: "missing" | "error"; message: string };
+export type PdfSource =
+  /** `build`: the number of the build that made it; `null` when it was in the project already. */
+  | { status: "loaded"; data: Uint8Array; build: number | null }
+ | { status: "missing" | "error"; message: string };
 
 export interface Loaded {
   session: ProjectSession;
@@ -54,6 +60,7 @@ export interface Loaded {
   pdf: PdfSource;
   timings: LoadTimings;
   documents: Documents;
+  builds: Builds;
   /** What an interrupted session left behind, until it is settled. */
   recovery: Recovery;
 }
@@ -83,6 +90,7 @@ type Dialog =
   | { kind: "trash"; path: string; entry: EntryKind; unsaved: string[] }
   | { kind: "discard"; unsaved: string[]; run: () => void }
   | { kind: "compile" }
+  | { kind: "log" }
   | { kind: "conflict"; path: string }
   | { kind: "close"; path: string };
 
@@ -107,10 +115,12 @@ function message(error: unknown) {
   return error instanceof Error ? error.message : String(error);
 }
 
-async function readPdf(core: ProjectPlatform, path: string | null): Promise<PdfSource> {
-  if (path === null) return { status: "missing", message: "The project has no main file yet." };
+/** The last PDF the app made of the main file. Before there is one, what the project came with. */
+async function readPdf(core: ProjectPlatform, { builtPdf, pdfFile }: WorkspaceInfo): Promise<PdfSource> {
+  if (pdfFile === null) return { status: "missing", message: "The project has no main file yet." };
   try {
-    return { status: "loaded", data: await core.readPdf(path) };
+    if (builtPdf) return { status: "loaded", data: await core.readBuiltPdf(builtPdf.build), build: builtPdf.build };
+    return { status: "loaded", data: await core.readPdf(pdfFile), build: null };
   } catch (error) {
     // The source still opens without a PDF; the preview says why there is none.
     return { status: fileProblem(error) === "missing" ? "missing" : "error", message: message(error) };
@@ -137,7 +147,7 @@ async function loadWorkspace(platform: Platform, begin: (info: WorkspaceInfo) =>
   const documents = new Documents();
   const [[read, sourceMs], [pdf, pdfMs], recovery] = await Promise.all([
     timed(readSource(session.core, info.mainFile)),
-    timed(readPdf(session.core, info.pdfFile)),
+    timed(readPdf(session.core, info)),
     // What there is may be what the window that has the project open is keeping right now.
     (info.readOnly ? Promise.resolve(NOTHING_TO_RECOVER) : readRecovery(platform, session.core, documents)).catch((error: unknown) => {
       console.error("What the last session left behind can't be listed:", error);
@@ -147,7 +157,7 @@ async function loadWorkspace(platform: Platform, begin: (info: WorkspaceInfo) =>
   const source = typeof read === "string" ? null : read;
   const sourceError = typeof read === "string" ? read : null;
   if (source) documents.open(source.path, createEditorState(source.path, source.text), source.version);
-  return { session, info, source, sourceError, pdf, timings: { workspaceMs, sourceMs, pdfMs }, documents, recovery };
+  return { session, info, source, sourceError, pdf, timings: { workspaceMs, sourceMs, pdfMs }, documents, builds: new Builds(), recovery };
 }
 
 function useLayoutStorage(): Storage | undefined {
@@ -175,6 +185,7 @@ interface FileCommands {
   save(): void;
   saveAll(): void;
   closeTab(): void;
+  compile(): void;
   /** Show the next (1) or previous (-1) tab. */
   cycleTab(step: 1 | -1): void;
 }
@@ -188,6 +199,7 @@ const letterOf = (event: KeyboardEvent) =>
  * CodeMirror:
  * - Mod+0 files, Mod+1 editor, Mod+2 preview, from every pane, so no pane may give them another use;
  *   F6 and Shift+F6 cycle files, tabs, editor and preview.
+ * - Mod+Enter compile.
  * - Mod+S save, Mod+Alt+S save all, Mod+W close the tab, Ctrl+Tab and Ctrl+Shift+Tab switch tabs.
  *
  * While a modal dialog is open they do nothing.
@@ -218,6 +230,7 @@ function useWorkspaceKeys(
       else if (event.key === "F6" && !mod && !event.altKey) run = () => cycleFocus(event.shiftKey ? -1 : 1);
       else if (plainMod && letter === "s") run = () => commands.current.save();
       else if (mod && event.altKey && !event.shiftKey && letter === "s") run = () => commands.current.saveAll();
+      else if (plainMod && event.key === "Enter") run = () => commands.current.compile();
       else if (plainMod && letter === "w") run = () => commands.current.closeTab();
       else if (event.ctrlKey && !event.metaKey && !event.altKey && event.key === "Tab") {
         run = () => commands.current.cycleTab(event.shiftKey ? -1 : 1);
@@ -253,7 +266,7 @@ function PdfUnavailable({ name, pdf }: { name: string | null; pdf: Exclude<PdfSo
     name === null
       ? "Choose a main file (right-click a .tex file in Files) to preview its PDF."
       : pdf.status === "missing"
-        ? "No PDF yet. It appears here once the project is compiled."
+        ? "No PDF yet. Compile the project to see it here."
         : `The PDF could not be loaded: ${pdf.message}`;
   return (
     <section className="pane" aria-labelledby="preview-title">
@@ -381,13 +394,16 @@ export function Workspace({ timings = AUTOSAVE_TIMINGS }: { timings?: AutosaveTi
   const { refresh: refreshTree } = tree;
   // Its problems depend on the project's settings, so changing those checks it again.
   const { recheck: recheckToolchain, ...toolchain } = useToolchain(openSession);
-  /** The same, for QA commands, which run outside of rendering. */
+  const [autoCompile, setAutoCompile] = useState(() => readAutoCompile(storage));
+  /** Counts reads of the PDF, so an older one never replaces a newer one. */
+  const pdfLoads = useRef(0);
+  /** The same, for QA commands and builds, which run outside of rendering. */
   const latestToolchain = useRef(toolchain);
   useEffect(() => {
     latestToolchain.current = toolchain;
   });
 
-  const commands = useRef<FileCommands>({ modal: false, save() {}, saveAll() {}, closeTab() {}, cycleTab() {} });
+  const commands = useRef<FileCommands>({ modal: false, save() {}, saveAll() {}, compile() {}, closeTab() {}, cycleTab() {} });
   useWorkspaceKeys(treeRef, tabsRef, editorRef, pdfRef, commands);
   useEffect(() => {
     switchingRef.current = switching;
@@ -464,11 +480,13 @@ export function Workspace({ timings = AUTOSAVE_TIMINGS }: { timings?: AutosaveTi
     setState((prev) => (prev.status === "ready" ? next : prev));
   }, []);
 
-  /** Read the PDF again, or what it is now, unless another one is the project's by then. */
+  /** Read the PDF again, or what it is now. */
   const loadPdf = useCallback(
-    async (at: ProjectSession, file: string | null) => {
-      const pdf = await readPdf(at.core, file);
-      if (session.current !== at || live.current.load.status !== "ready" || live.current.load.loaded.info.pdfFile !== file) return;
+    async (at: ProjectSession) => {
+      if (live.current.load.status !== "ready") return;
+      const ticket = ++pdfLoads.current;
+      const pdf = await readPdf(at.core, live.current.load.loaded.info);
+      if (session.current !== at || pdfLoads.current !== ticket) return;
       if (pdf.status !== "loaded") live.current.pdf = pdf;
       else if (live.current.pdf.status !== "loading") live.current.pdf = { status: "loading" };
       patchLoaded((l) => ({ ...l, pdf }));
@@ -476,27 +494,50 @@ export function Workspace({ timings = AUTOSAVE_TIMINGS }: { timings?: AutosaveTi
     [patchLoaded],
   );
 
+  /** Tell the builds what they depend on now. */
+  const configureBuilds = useCallback(() => {
+    if (live.current.load.status !== "ready") return;
+    const { info, builds } = live.current.load.loaded;
+    const { mainFile, engine, bibliography } = info.settings;
+    const { result } = latestToolchain.current;
+    // Without LaTeX every one of them would fail. Compiling by hand says what is missing.
+    const ready = result !== null && result !== "error" && result.issues.every(({ severity }) => severity !== "error");
+    // Building saves the open files, so where they aren't saved by themselves it waits to be asked.
+    const mayWrite = info.autosave && !info.readOnly;
+    builds.configure({
+      automatic: autoCompile.enabled && info.buildTrusted && mayWrite && ready && mainFile !== null,
+      idleMs: autoCompile.idleMs,
+      settings: JSON.stringify([mainFile, engine, bibliography, info.buildTrusted]),
+    });
+  }, [autoCompile]);
+
   /**
-   * Take in what the core says the workspace is now. Reload the PDF if the main file changed, and
+   * Take in what the core says the workspace is now. Load the PDF if it is another one now, and
    * check the toolchain again if what the project needs from it did.
    */
   const applyInfo = useCallback(
     (info: WorkspaceInfo) => {
       infos.current++;
       const current = live.current.load.status === "ready" ? live.current.load.loaded : null;
+      const built = current?.info.builtPdf;
+      // It was on its way since before the last build ended.
+      if (built && current.info.mainFile === info.mainFile && built.build > (info.builtPdf?.build ?? 0)) info = { ...info, builtPdf: built };
       patchLoaded((l) => ({ ...l, info }));
       const before = current?.info.settings;
       if (before && (before.engine !== info.settings.engine || before.bibliography !== info.settings.bibliography)) {
         recheckToolchain();
       }
+      configureBuilds();
       const at = session.current;
-      if (at && current && current.info.pdfFile !== info.pdfFile) {
+      if (at && current && (current.info.pdfFile !== info.pdfFile || built?.build !== info.builtPdf?.build)) {
         live.current.pdf = { status: "loading" };
-        void loadPdf(at, info.pdfFile);
+        void loadPdf(at);
       }
     },
-    [patchLoaded, loadPdf, recheckToolchain],
+    [patchLoaded, loadPdf, recheckToolchain, configureBuilds],
   );
+  const loadedInfo = loaded?.info;
+  useEffect(configureBuilds, [configureBuilds, loadedInfo, toolchain.result]);
 
   /** The open documents now, whatever was on screen when the caller was made. */
   const openDocuments = useCallback(
@@ -657,8 +698,10 @@ export function Workspace({ timings = AUTOSAVE_TIMINGS }: { timings?: AutosaveTi
       const news = changes.paths.filter((path) => !known.has(path));
       if (changes.all) void refreshTree();
       else if (news.length > 0) void refreshTree(news);
-      const { info, pdf } = live.current.load.status === "ready" ? live.current.load.loaded : {};
+      const { info, pdf, builds } = live.current.load.status === "ready" ? live.current.load.loaded : {};
       if (!info) return;
+      // The settings count once they are read. A PDF next to the source is what builds make, not what they use.
+      builds?.changed(news.filter((path) => ![info.settings.file, SETTINGS_FILE, info.pdfFile].includes(path)));
       const { mainFile, file, issues } = info.settings;
       /** Whether the settings, or which file is the main one, can depend on `path`. */
       const matters = (path: string) =>
@@ -666,9 +709,8 @@ export function Workspace({ timings = AUTOSAVE_TIMINGS }: { timings?: AutosaveTi
       const unsettled = mainFile === null || issues.length > 0;
       if (changes.all || changes.shared || news.some((path) => unsettled || matters(path))) await refreshInfo();
       // A PDF on screen stays as it is, and so does the place in it; one that wasn't there may be now.
-      if (session.current === at && info.pdfFile !== null && pdf?.status !== "loaded" && touches(info.pdfFile)) {
-        await loadPdf(at, info.pdfFile);
-      }
+      const none = info.builtPdf === null && pdf?.status !== "loaded";
+      if (session.current === at && info.pdfFile !== null && none && touches(info.pdfFile)) await loadPdf(at);
     },
     [openDocuments, settingsPath, activate, refreshTree, refreshInfo, loadPdf],
   );
@@ -744,6 +786,49 @@ export function Workspace({ timings = AUTOSAVE_TIMINGS }: { timings?: AutosaveTi
       if (autosave.current === current) autosave.current = null;
     };
   }, [platform, openedDocuments, loadedSession, saveDocument, projectWriter, timings]);
+
+  /** Save all that is unsaved before a build. Resolves why there can't be one, or `null`. */
+  const saveForBuild = useCallback(
+    async (documents: Documents) => {
+      if (switchingRef.current) return `Not compiled, because ${SWITCHING}.`;
+      const { dirty, conflicts } = documents.files();
+      const blocked = [...dirty].filter((path) => conflicts.has(path));
+      if (blocked.length > 0) {
+        return `Not compiled, because something else changed ${blocked.join(", ")} on disk. Choose which version to keep first.`;
+      }
+      const paths = [...dirty];
+      const write = projectWriter();
+      const results = await Promise.allSettled(paths.map((path) => saveDocument(documents, path, write)));
+      const problems = results.flatMap((result, i) => {
+        if (result.status === "rejected") return `${paths[i]} couldn't be saved: ${message(result.reason)}`;
+        return result.value ? [] : `${paths[i]} was closed before it was saved`;
+      });
+      if (problems.length > 0) return `Not compiled, because ${problems.join("; ")}.`;
+      if (paths.includes(settingsPath())) await refreshInfo(); // so this build is known to be made with them
+      return null;
+    },
+    [projectWriter, saveDocument, settingsPath, refreshInfo],
+  );
+
+  const openedBuilds = state.status === "ready" ? state.loaded.builds : null;
+  useEffect(() => {
+    if (!openedBuilds || !openedDocuments || !loadedSession || platform.diagnostics !== "off") return;
+    const at = loadedSession;
+    const unlisten = at.listen((event) => openedBuilds.heard(event));
+    const stop = openedBuilds.start(openedDocuments, {
+      save: () => saveForBuild(openedDocuments),
+      start: (task, trigger) => at.core.startBuild(task, trigger),
+      cancel: () => at.core.cancelBuild(),
+      finished: ({ mainFile, built }) => {
+        const info = live.current.load.status === "ready" ? live.current.load.loaded.info : null;
+        if (session.current === at && built && info?.mainFile === mainFile) applyInfo({ ...info, builtPdf: built });
+      },
+    });
+    return () => {
+      unlisten();
+      stop();
+    };
+  }, [platform, openedBuilds, openedDocuments, loadedSession, saveForBuild, applyInfo]);
 
   /** Look again at what there is to recover, after some of it was settled. Resolves to how much. */
   const refreshRecovery = useCallback(async () => {
@@ -1131,6 +1216,16 @@ export function Workspace({ timings = AUTOSAVE_TIMINGS }: { timings?: AutosaveTi
     recheckToolchain();
   };
 
+  const chooseAutoCompile = (choice: AutoCompile) => {
+    keepAutoCompile(storage, choice);
+    setAutoCompile(choice);
+  };
+
+  const showLog = () => {
+    setDialogError(null);
+    setDialog({ kind: "log" });
+  };
+
   const openCompileSettings = () => {
     setDialogError(null);
     setDialog({ kind: "compile" });
@@ -1475,7 +1570,8 @@ export function Workspace({ timings = AUTOSAVE_TIMINGS }: { timings?: AutosaveTi
   const asking = dialog?.kind === "close" || dialog?.kind === "discard" || dialog?.kind === "conflict" || quit.closing !== null || showRecovery;
   useEffect(() => {
     autosave.current?.hold(switching ? "all" : asking ? "saves" : "none");
-  }, [switching, asking, openedDocuments, timings]); // those two: every new `Autosave` has to be told
+    openedBuilds?.hold(switching || asking);
+  }, [switching, asking, openedDocuments, openedBuilds, timings]); // those: every new `Autosave` has to be told
 
   // Once recovery is out of the way, the user can go on writing where the edits end.
   const recoveryShown = useRef(false);
@@ -1491,6 +1587,9 @@ export function Workspace({ timings = AUTOSAVE_TIMINGS }: { timings?: AutosaveTi
       modal: dialog !== null || quit.closing !== null || showRecovery,
       save: () => void (shownPath && documents?.isDirty(shownPath) && saveFiles([shownPath])),
       saveAll: () => void saveFiles(unsaved()),
+      compile: () => {
+        if (openedBuilds && !readOnly && !switching) void openedBuilds.compile();
+      },
       closeTab: () => shownPath && closeTab(shownPath),
       cycleTab: (step) => {
         if (shownPath === null || openPaths.length < 2) return;
@@ -1520,6 +1619,7 @@ export function Workspace({ timings = AUTOSAVE_TIMINGS }: { timings?: AutosaveTi
           {state.status !== "error" && (
             <ToolchainBadge status={toolchain.checking ? null : toolchain.result} disabled={switching} onOpen={openCompileSettings} />
           )}
+          {loaded && <BuildControls builds={loaded.builds} disabled={switching || readOnly} onShowLog={showLog} />}
         </div>
       </header>
       {readOnly && <ReadOnlyNotice busy={claiming || switching} onClaim={() => void claim()} />}
@@ -1614,8 +1714,11 @@ export function Workspace({ timings = AUTOSAVE_TIMINGS }: { timings?: AutosaveTi
             <Panel id="preview" minSize="20%" defaultSize="40%">
               {loaded.pdf.status === "loaded" && loaded.info.pdfFile ? (
                 <PdfPane
+                  key={loaded.info.mainFile}
                   ref={pdfRef}
                   name={loaded.info.pdfFile}
+                  // The sample's came with the app.
+                  note={loaded.pdf.build === null && loaded.info.autosave ? "From your project folder" : undefined}
                   data={loaded.pdf.data}
                   onReady={onPdfReady}
                   onError={onPdfError}
@@ -1650,6 +1753,7 @@ export function Workspace({ timings = AUTOSAVE_TIMINGS }: { timings?: AutosaveTi
             </button>
           </p>
         )}
+        {loaded && <BuildMessage builds={loaded.builds} onShowLog={showLog} />}
         {notice && (
           <p className={`notice notice-${notice.tone}`} role={notice.tone === "error" ? "alert" : "status"}>
             <span>{notice.text}</span>
@@ -1737,14 +1841,17 @@ export function Workspace({ timings = AUTOSAVE_TIMINGS }: { timings?: AutosaveTi
           toolchain={toolchain.result}
           checking={toolchain.checking}
           progress={toolchain.progress}
+          autoCompile={autoCompile}
           busy={busy}
           error={dialogError}
           onSave={saveCompileSettings}
           onTrust={setBuildTrust}
+          onAutoCompile={chooseAutoCompile}
           onRecheck={checkAgain}
           onCancel={closeDialog}
         />
       )}
+      {dialog?.kind === "log" && loaded && <BuildLogDialog key={loaded.session.id} core={loaded.session.core} onClose={closeDialog} />}
       {dialog?.kind === "close" && (
         <SaveChangesDialog
           title={`Save changes to ${nameOf(dialog.path)}?`}

@@ -1,4 +1,4 @@
-import type { Program, ProjectChanges, SessionEvent, ToolchainStatus, WorkspaceInfo } from "../platform/bindings";
+import type { BuildReport, BuildTrigger, Program, ProjectChanges, SessionEvent, ToolchainStatus, WorkspaceInfo } from "../platform/bindings";
 import { type Platform, PlatformError, type ProjectPlatform } from "../platform/platform";
 
 export const SAMPLE_SOURCE = "\\documentclass[11pt]{article}\n\\begin{document}\nHello\n\\end{document}\n";
@@ -14,6 +14,7 @@ export function sampleWorkspace(overrides: Partial<WorkspaceInfo> = {}): Workspa
     location: "/projects/sample",
     mainFile: "main.tex",
     pdfFile: "main.pdf",
+    builtPdf: null,
     settings: {
       mainFile: "main.tex",
       engine: "pdflatex",
@@ -57,6 +58,11 @@ export function sampleToolchain(missing: Program[] = [], overrides: Partial<Tool
   };
 }
 
+/** What the core reports about a build that worked, with any fields replaced. */
+export function sampleBuild(overrides: Partial<BuildReport> = {}): BuildReport {
+  return { outcome: "succeeded", mainFile: "main.tex", message: null, diagnostics: [], built: { build: 1 }, elapsedMs: 1200, ...overrides };
+}
+
 const unsupported = async (): Promise<never> => {
   throw new PlatformError("forbidden", "Not supported by this fake; use fakeProject.");
 };
@@ -66,6 +72,8 @@ export type FakePlatform = Platform &
   ProjectPlatform & {
     /** What `detectToolchain` finds, or fails with. It reports that as an event, as the core does. */
     checkToolchain(): Promise<ToolchainStatus>;
+    /** What `startBuild` comes to, or fails with. It reports that as an event, as the core does. */
+    build(trigger: BuildTrigger): Promise<BuildReport>;
     /** Say that files changed, as the core does once it watches the project. */
     filesChanged(changes: Partial<ProjectChanges>): void;
   };
@@ -77,6 +85,8 @@ export function fakePlatform(overrides: Partial<FakePlatform> = {}): FakePlatfor
     for (const listener of [...listeners]) listener({ session: 1, task, event });
   };
   let watch: number | null = null;
+  /** The build under way: only that one is heard of. */
+  let building: number | null = null;
   const fake: FakePlatform = {
     project: () => fake,
     readInfo: () => fake.openWorkspace(),
@@ -125,6 +135,23 @@ export function fakePlatform(overrides: Partial<FakePlatform> = {}): FakePlatfor
         (error: unknown) => send(task, { kind: "toolchain.failed", data: { code: "io", message: String(error) } }),
       );
     },
+    build: async () => sampleBuild(),
+    startBuild: async (task, trigger) => {
+      building = task;
+      const tell = (event: SessionEvent["event"]) => {
+        if (building !== task) return;
+        building = null;
+        send(task, event);
+      };
+      send(task, { kind: "build.started", data: { mainFile: "main.tex" } });
+      fake.build(trigger).then(
+        (report) => tell({ kind: "build.finished", data: report }),
+        (error: unknown) => tell({ kind: "build.failed", data: { code: "processFailed", message: String(error) } }),
+      );
+    },
+    cancelBuild: async () => void (building = null),
+    readBuiltPdf: async (build) => new TextEncoder().encode(`%PDF-1.7 build ${build}\n%%EOF`),
+    readBuildLog: async () => ({ text: "This is pdfTeX", next: null }),
     onEvent: (handler) => {
       listeners.add(handler);
       return () => void listeners.delete(handler);

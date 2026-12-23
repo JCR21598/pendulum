@@ -10,6 +10,7 @@ import type {
   ToolStatus,
   WorkspaceInfo,
 } from "../platform";
+import { type AutoCompile, IDLE_CHOICES_MS } from "./autoCompile";
 import { Modal } from "./dialogs";
 import { Select } from "./Select";
 
@@ -145,10 +146,12 @@ export function CompileSettingsDialog({
   toolchain,
   checking,
   progress,
+  autoCompile,
   busy,
   error,
   onSave,
   onTrust,
+  onAutoCompile,
   onRecheck,
   onCancel,
 }: {
@@ -158,11 +161,14 @@ export function CompileSettingsDialog({
   checking: boolean;
   /** How far the check under way is, if that is known. */
   progress: ToolchainProgress | null;
+  autoCompile: AutoCompile;
   busy: boolean;
   error: string | null;
   onSave(update: SettingsUpdate): void;
   /** Trust the project's own build settings, or stop. Takes effect at once. */
   onTrust(trusted: boolean): void;
+  /** Choose when trusted projects compile by themselves. Takes effect at once. */
+  onAutoCompile(choice: AutoCompile): void;
   onRecheck(): void;
   onCancel(): void;
 }) {
@@ -173,7 +179,7 @@ export function CompileSettingsDialog({
   const engine = edits.engine ?? settings.engine;
   const bibliography = edits.bibliography ?? settings.bibliography;
   const edit = (change: Partial<SettingsUpdate>) => setEdits((prev) => ({ ...prev, ...change }));
-  const ids = { main: useId(), engine: useId(), bib: useId(), hint: useId(), tools: useId(), trust: useId(), trustHint: useId() };
+  const ids = { main: useId(), engine: useId(), bib: useId(), hint: useId(), tools: useId(), trust: useId(), trustHint: useId(), auto: useId(), autoHint: useId() };
 
   // The files offered as main: the current one and, when a choice is needed, every candidate.
   const mains = [...new Set([settings.mainFile, ...settings.mainCandidates, mainFile].filter((m): m is string => !!m))];
@@ -274,6 +280,36 @@ export function CompileSettingsDialog({
             Runs its .latexmkrc and lets LaTeX start other programs (shell escape). Turn this on only if you trust
             whoever wrote the project. Either way, builds run in a sandbox: they can&apos;t change your files, use the
             network, or read outside the project, your TeX packages and fonts.
+          </p>
+        </section>
+
+        <section className="dialog-section" aria-labelledby={ids.auto}>
+          <h3 id={ids.auto} className="section-title">
+            Automatic compiling<span className="section-detail"> · all trusted projects on this computer</span>
+          </h3>
+          <div className="auto-compile">
+            <label className="check-field">
+              <input
+                type="checkbox"
+                checked={autoCompile.enabled && info.buildTrusted}
+                disabled={!info.buildTrusted}
+                aria-describedby={ids.autoHint}
+                onChange={(event) => onAutoCompile({ ...autoCompile, enabled: event.target.checked })}
+              />
+              Compile when I stop typing for
+            </label>
+            <Select
+              labelledBy={ids.auto}
+              value={String(autoCompile.idleMs)}
+              options={IDLE_CHOICES_MS.map((ms) => ({ value: String(ms), label: ms === 1000 ? "1 second" : `${ms / 1000} seconds` }))}
+              disabled={!info.buildTrusted || !autoCompile.enabled}
+              onChange={(ms) => onAutoCompile({ ...autoCompile, idleMs: Number(ms) })}
+            />
+          </div>
+          <p id={ids.autoHint} className="dialog-hint">
+            {info.buildTrusted
+              ? "Also compiles when the project opens, and when its files change outside Pendulum."
+              : "Only for projects you trust, so turn that on first. The Compile button works for every project."}
           </p>
         </section>
 

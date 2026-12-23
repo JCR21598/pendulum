@@ -23,6 +23,9 @@ function afterEvent(check: Check, event: ProjectEvent, round: number): Check {
       return { result: event.data, round, progress: null };
     case "toolchain.failed":
       return { result: "error", round, progress: null };
+    case "build.started":
+    case "build.finished":
+    case "build.failed":
     case "files.changed":
     case "files.watchFailed":
       return check; // another task's
