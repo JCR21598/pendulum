@@ -6,6 +6,8 @@
 use super::{Access, IsolationCapability, Job, Limits, Unavailable, Usage, unix};
 use crate::error::{CoreError, ErrorCode};
 use std::ffi::{CString, OsString};
+use std::io::{self, PipeWriter};
+use std::os::fd::{AsRawFd, RawFd};
 use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::{Child, ChildStderr, ChildStdout};
@@ -69,7 +71,7 @@ const BASE: &str = r#"(version 1)
 
 pub struct Tree {
     child: Child,
-    watchdog: unix::Watchdog,
+    watchdog: Watchdog,
     marker: Marker,
 }
 
@@ -83,7 +85,10 @@ struct Marker {
 }
 
 const SANDBOX_FILTER_GLOBAL_NAME: libc::c_int = 2;
+const PROC_PGRP_ONLY: u32 = 2;
 const PROC_UID_ONLY: u32 = 4;
+/// More than macOS lets one user have.
+const MAX_PROCESSES: usize = 32_768;
 
 unsafe extern "C" {
     static SANDBOX_CHECK_NO_REPORT: libc::c_int;
@@ -111,21 +116,104 @@ impl Marker {
 
     /// Every live process of this build.
     fn processes(&self) -> Vec<libc::pid_t> {
-        // SAFETY: getuid has no preconditions. A null buffer asks for the size needed, in bytes.
-        let (uid, size) = unsafe {
-            let uid = libc::getuid();
-            (uid, libc::proc_listpids(PROC_UID_ONLY, uid, std::ptr::null_mut(), 0))
+        self.among(&mut vec![0; MAX_PROCESSES]).collect()
+    }
+
+    /// The same, with room for them that the caller made. Only makes system calls.
+    fn among(&self, room: &mut [libc::pid_t]) -> impl Iterator<Item = libc::pid_t> {
+        // SAFETY: getuid has no preconditions.
+        let ours = list(PROC_UID_ONLY, unsafe { libc::getuid() }, room);
+        ours.filter(|&pid| Self::may_look_up(pid, &self.ours) && !Self::may_look_up(pid, &self.nobody))
+    }
+}
+
+/// The ids of the processes of a user or group, by way of `room`. Only makes system calls.
+fn list(kind: u32, of: u32, room: &mut [libc::pid_t]) -> impl Iterator<Item = libc::pid_t> {
+    // SAFETY: the buffer is as long as stated, in bytes.
+    let size = unsafe { libc::proc_listpids(kind, of, room.as_mut_ptr().cast(), size_of_val(room) as libc::c_int) };
+    let count = usize::try_from(size).unwrap_or(0) / size_of::<libc::pid_t>();
+    room.iter().take(count).copied().filter(|&pid| pid > 0)
+}
+
+fn kill(pid: libc::pid_t) {
+    // SAFETY: only sends a signal, to a process that was just found to be of this build.
+    unsafe { libc::kill(pid, libc::SIGKILL) };
+}
+
+/// Leads the process group that a build runs in, and ends the build when the app is gone, if it crashes in
+/// the middle of one, say. It is there before the build, so nothing ever runs without it.
+///
+/// A copy of the app that runs no other program, since only the app can ask which processes have a marker.
+struct Watchdog(libc::pid_t, #[expect(dead_code, reason = "closed when the app is gone")] PipeWriter);
+
+impl Watchdog {
+    fn start(marker: &Marker) -> Result<Self, Unavailable> {
+        let failed = |e: io::Error| {
+            let why = format!("The process that ends a build when Pendulum crashes could not be started ({e}).");
+            Unavailable::new(IsolationCapability::Processes, why)
         };
-        const ITEM: usize = size_of::<libc::pid_t>();
-        // Room for processes started since.
-        let mut pids: Vec<libc::pid_t> = vec![0; usize::try_from(size).unwrap_or(0) / ITEM + 256];
-        // SAFETY: the buffer is as long as stated.
-        let size = unsafe {
-            libc::proc_listpids(PROC_UID_ONLY, uid, pids.as_mut_ptr().cast(), (pids.len() * ITEM) as libc::c_int)
+        let (gone, app) = io::pipe().map_err(failed)?;
+        let mut room = vec![0; MAX_PROCESSES];
+        // SAFETY: the new process only makes system calls, on memory prepared before, and never returns.
+        match unsafe { libc::fork() } {
+            -1 => Err(failed(io::Error::last_os_error())),
+            0 => watch(gone.as_raw_fd(), marker, &mut room),
+            pid => {
+                // It does this too. Whoever is first, the group is there before the build is.
+                // SAFETY: only makes a system call.
+                unsafe { libc::setpgid(pid, pid) };
+                Ok(Self(pid, app))
+            }
+        }
+    }
+}
+
+impl Drop for Watchdog {
+    fn drop(&mut self) {
+        kill(self.0);
+        let reaped = || {
+            // SAFETY: a child of ours that nothing else reaps. No status is asked for.
+            let rc = unsafe { libc::waitpid(self.0, std::ptr::null_mut(), 0) };
+            rc != -1 || io::Error::last_os_error().kind() != io::ErrorKind::Interrupted
         };
-        pids.truncate(usize::try_from(size).unwrap_or(0) / ITEM);
-        pids.retain(|&pid| pid > 0 && Self::may_look_up(pid, &self.ours) && !Self::may_look_up(pid, &self.nobody));
-        pids
+        while !reaped() {}
+    }
+}
+
+/// What the watchdog does. Other threads of the app may have held any lock when this copy of it was made,
+/// so nothing here takes one: no allocating, no panicking, only system calls.
+fn watch(gone: RawFd, marker: &Marker, room: &mut [libc::pid_t]) -> ! {
+    // SAFETY: only makes system calls. Unused descriptor numbers just fail.
+    let group = unsafe {
+        libc::setpgid(0, 0);
+        // The app's files, with the locks on them, must not stay open when the app is gone. Nor can this
+        // wait for itself.
+        for fd in (0..max_open_files()).filter(|&fd| fd != gone) {
+            libc::close(fd);
+        }
+        libc::getpid()
+    };
+    let mut byte = 0u8;
+    // Nothing is ever written: this returns 0 once only the app's end is closed.
+    // SAFETY: the buffer has room for the one byte asked for.
+    while unsafe { libc::read(gone, (&raw mut byte).cast(), 1) } == -1
+        && io::Error::last_os_error().kind() == io::ErrorKind::Interrupted
+    {}
+    // One that isn't in the sandbox yet is still in the group. This process is too, so not all at once.
+    let deadline = Instant::now() + Duration::from_secs(5);
+    loop {
+        let mut left = false;
+        let mut end = |pid| {
+            left = true;
+            kill(pid);
+        };
+        list(PROC_PGRP_ONLY, group as u32, room).filter(|&pid| pid != group).for_each(&mut end);
+        marker.among(room).for_each(&mut end);
+        if !left || Instant::now() >= deadline {
+            // SAFETY: ends this process, without running anything of the app's.
+            unsafe { libc::_exit(0) }
+        }
+        std::thread::sleep(Duration::from_millis(2));
     }
 }
 
@@ -134,8 +222,8 @@ impl Tree {
         check_support()?;
         let marker = Marker::new();
         let (profile, params) = profile(access, &marker);
-        let watchdog = unix::Watchdog::start()?;
-        let mut cmd = unix::command(Path::new(SANDBOX_EXEC), job, &watchdog);
+        let watchdog = Watchdog::start(&marker)?;
+        let mut cmd = unix::command(Path::new(SANDBOX_EXEC), job, watchdog.0);
         for (key, value) in params {
             let mut param = OsString::from(format!("{key}="));
             param.push(value);
@@ -165,7 +253,7 @@ impl Tree {
         self.child.stderr.take().expect("stderr is piped")
     }
 
-    pub fn has_exited(&mut self) -> std::io::Result<bool> {
+    pub fn has_exited(&mut self) -> io::Result<bool> {
         unix::has_exited(&self.child)
     }
 
@@ -176,15 +264,13 @@ impl Tree {
 
     /// Kill every process of the build, reap the first one and return its exit code.
     pub fn kill(&mut self) -> Option<i32> {
-        unix::kill_group(self.watchdog.group() as i32);
+        // SAFETY: only sends a signal. The group's leader, the watchdog, hasn't been reaped, so the id is ours.
+        unsafe { libc::killpg(self.watchdog.0, libc::SIGKILL) };
         // Processes that left the group, repeated in case one was forking meanwhile.
         let deadline = Instant::now() + Duration::from_secs(5);
         loop {
             let left = self.marker.processes();
-            for &pid in &left {
-                // SAFETY: only sends a signal, to a process the kernel says is in this sandbox.
-                unsafe { libc::kill(pid, libc::SIGKILL) };
-            }
+            left.iter().copied().for_each(kill);
             if left.is_empty() || Instant::now() >= deadline {
                 break;
             }
@@ -194,12 +280,23 @@ impl Tree {
     }
 }
 
+impl Drop for Tree {
+    /// Also when the thread that runs the build panics. Ending it twice does no harm.
+    fn drop(&mut self) {
+        self.kill();
+    }
+}
+
+fn max_open_files() -> RawFd {
+    // SAFETY: has no preconditions.
+    unsafe { libc::getdtablesize() }.clamp(256, 65_536)
+}
+
 /// Files the app has open must not reach the build: the sandbox doesn't check files already open.
 fn close_inherited_on_exec() {
     // SAFETY: only makes system calls. Unused descriptor numbers just fail.
     unsafe {
-        let open_max = libc::getdtablesize().clamp(256, 65_536);
-        for fd in 3..open_max {
+        for fd in 3..max_open_files() {
             let flags = libc::fcntl(fd, libc::F_GETFD);
             if flags >= 0 {
                 libc::fcntl(fd, libc::F_SETFD, flags | libc::FD_CLOEXEC);

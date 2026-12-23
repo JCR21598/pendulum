@@ -7,7 +7,7 @@ use pendulum_core::sandbox::{self, Access, End, Finished, Job, Limits, plain_pat
 use std::fs;
 use std::net::{TcpListener, UdpSocket};
 use std::path::{Path, PathBuf};
-use std::process::Command;
+use std::process::{Command, Stdio};
 use std::sync::OnceLock;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
@@ -28,6 +28,9 @@ const SECRET: &str = "pendulum outside secret 7702";
 fn probe() -> &'static Path {
     static PROBE: OnceLock<PathBuf> = OnceLock::new();
     PROBE.get_or_init(|| {
+        if let Some(probe) = std::env::var_os("TEST_PROBE") {
+            return probe.into(); // of the test that runs this one as a child process
+        }
         let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join("sandbox-probe");
         let _ = fs::remove_dir_all(&dir); // never overwritten in place: macOS remembers its last check
         fs::create_dir_all(&dir).unwrap();
@@ -392,13 +395,14 @@ fn wait_for_beats(dir: &Path) {
 
 #[track_caller]
 fn assert_no_beats(dir: &Path, done: &Finished) {
+    assert_silent(dir, &String::from_utf8_lossy(&done.stdout));
+}
+
+#[track_caller]
+fn assert_silent(dir: &Path, output: &str) {
     let sizes = || ["child", "escapee"].map(|name| fs::metadata(dir.join(name)).map(|m| m.len()).unwrap_or(0));
     let before = sizes();
-    assert!(
-        before.iter().all(|&size| size > 0),
-        "both processes ran: {before:?} {}",
-        String::from_utf8_lossy(&done.stdout)
-    );
+    assert!(before.iter().all(|&size| size > 0), "both processes ran: {before:?} {output}");
     std::thread::sleep(Duration::from_millis(300));
     assert_eq!(sizes(), before, "a process survived");
 }
@@ -425,6 +429,44 @@ fn timeouts_and_cancelling_stop_every_process() {
         assert_eq!(done.end, End::Cancelled);
         assert_no_beats(&bench.output, &done);
     });
+}
+
+#[test]
+#[ignore = "run by another test as a child process"]
+fn app_that_crashes() {
+    let bench = Bench { output: std::env::var_os("TEST_OUTPUT").unwrap().into(), ..Bench::new() };
+    let actions = [action("tree", &bench.output), "sleep=30000".into()];
+    bench.run_with(&actions, &Limits::default(), &AtomicBool::new(false));
+}
+
+#[test]
+fn a_crash_of_the_app_stops_every_process() {
+    let bench = Bench::new();
+    let mut app = Command::new(std::env::current_exe().unwrap())
+        .args(["--ignored", "--exact", "app_that_crashes"])
+        .envs([("TEST_OUTPUT", &*bench.output), ("TEST_PROBE", probe())])
+        .stdout(Stdio::null())
+        .spawn()
+        .unwrap();
+    wait_for_beats(&bench.output);
+    app.kill().unwrap();
+    app.wait().unwrap();
+    std::thread::sleep(Duration::from_millis(500)); // the app can't tell when it is done
+    assert_silent(&bench.output, "");
+}
+
+#[test]
+fn a_panic_in_the_app_stops_every_process() {
+    let bench = Bench::new();
+    let actions = [action("tree", &bench.output), "sleep=30000".into()];
+    // Panics once the build runs: there is no such time.
+    let limits = Limits { time: Duration::MAX, ..Limits::default() };
+    let run = || bench.run_with(&actions, &limits, &AtomicBool::new(false));
+    assert!(std::panic::catch_unwind(std::panic::AssertUnwindSafe(run)).is_err());
+    let beats = || fs::read_dir(&bench.output).unwrap().map(|f| f.unwrap().metadata().unwrap().len()).sum::<u64>();
+    let before = beats();
+    std::thread::sleep(Duration::from_secs(1));
+    assert_eq!(beats(), before, "a process survived");
 }
 
 #[test]
