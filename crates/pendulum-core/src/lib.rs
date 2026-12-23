@@ -27,3 +27,4 @@ pub mod session;
 pub mod settings;
 pub mod toolchain;
 pub mod trust;
+mod watch;

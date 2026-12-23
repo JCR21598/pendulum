@@ -479,7 +479,8 @@ fn shown(rel: &str) -> &str {
     if rel.is_empty() { "The project folder" } else { rel }
 }
 
-fn is_hidden(name: &str) -> bool {
+/// Entries the UI never shows: Git's, and ones that are only there while something is under way.
+pub(crate) fn is_hidden(name: &str) -> bool {
     name.eq_ignore_ascii_case(".git")
         || name == ".DS_Store"
         || (name.starts_with('.') && name.contains(".pendulum-") && name.ends_with(".tmp"))

@@ -93,6 +93,11 @@ export interface ProjectPlatform {
   /** Trust the open project's own build settings, or stop. Kept on this computer only. */
   setBuildTrust(trusted: boolean): Promise<WorkspaceInfo>;
   /**
+   * Say when files of the project change, as `files.changed` events with this `task` number, a new one
+   * each time. The first comes once the project is watched.
+   */
+  watchFiles(task: number): Promise<void>;
+  /**
    * Start checking the TeX installation, in place of a check still under way. Resolves once it has
    * started; how it goes comes as `toolchain.*` events with this `task` number, a new one each time.
    */

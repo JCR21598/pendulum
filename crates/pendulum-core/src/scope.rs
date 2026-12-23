@@ -13,6 +13,7 @@ use std::path::{Component, Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 
 mod entries;
+pub(crate) use entries::is_hidden;
 pub use entries::{EntryKind, Listing, MAX_LIST_ENTRIES, StrandedEntry};
 
 #[derive(Debug)]

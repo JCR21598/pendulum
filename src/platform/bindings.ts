@@ -1,6 +1,6 @@
 // Generated from crates/pendulum-core by `npm run contract`. Do not edit by hand.
 
-export type Request = { "command": "workspace.open" } | { "command": "file.readText", "args": FileArgs } | { "command": "file.readPdf", "args": FileArgs } | { "command": "file.writeText", "args": TextFile } | { "command": "file.writeCopy", "args": CopyArgs } | { "command": "folder.list", "args": FileArgs } | { "command": "file.create", "args": FileArgs } | { "command": "folder.create", "args": FileArgs } | { "command": "entry.move", "args": MoveArgs } | { "command": "entry.trash", "args": FileArgs } | { "command": "entry.putBack", "args": IdArgs } | { "command": "recovery.list" } | { "command": "recovery.read", "args": IdArgs } | { "command": "recovery.write", "args": RecoveryWrite } | { "command": "recovery.discard", "args": IdArgs } | { "command": "project.choose" } | { "command": "project.recent" } | { "command": "project.openRecent", "args": ProjectArgs } | { "command": "project.claim" } | { "command": "project.forgetRecent", "args": ProjectArgs } | { "command": "project.updateSettings", "args": SettingsUpdate } | { "command": "project.setBuildTrust", "args": TrustArgs } | { "command": "toolchain.detect", "args": TaskArgs } | { "command": "app.close", "args": CloseArgs } | { "command": "diagnostics.report", "args": DiagnosticsReport } | { "command": "qa.reply", "args": QaReply };
+export type Request = { "command": "workspace.open" } | { "command": "file.readText", "args": FileArgs } | { "command": "file.readPdf", "args": FileArgs } | { "command": "file.writeText", "args": TextFile } | { "command": "file.writeCopy", "args": CopyArgs } | { "command": "folder.list", "args": FileArgs } | { "command": "file.create", "args": FileArgs } | { "command": "folder.create", "args": FileArgs } | { "command": "entry.move", "args": MoveArgs } | { "command": "entry.trash", "args": FileArgs } | { "command": "entry.putBack", "args": IdArgs } | { "command": "recovery.list" } | { "command": "recovery.read", "args": IdArgs } | { "command": "recovery.write", "args": RecoveryWrite } | { "command": "recovery.discard", "args": IdArgs } | { "command": "project.choose" } | { "command": "project.recent" } | { "command": "project.openRecent", "args": ProjectArgs } | { "command": "project.claim" } | { "command": "project.forgetRecent", "args": ProjectArgs } | { "command": "project.updateSettings", "args": SettingsUpdate } | { "command": "project.setBuildTrust", "args": TrustArgs } | { "command": "project.watch", "args": TaskArgs } | { "command": "toolchain.detect", "args": TaskArgs } | { "command": "app.close", "args": CloseArgs } | { "command": "diagnostics.report", "args": DiagnosticsReport } | { "command": "qa.reply", "args": QaReply };
 
 export type FileArgs = { 
 /**
@@ -304,13 +304,28 @@ export type SessionEvent = { session: number,
  */
 task: number, event: ProjectEvent, };
 
-export type ProjectEvent = { "kind": "toolchain.progress", "data": ToolchainProgress } | { "kind": "toolchain.detected", "data": ToolchainStatus } | { "kind": "toolchain.failed", "data": CoreError };
+export type ProjectEvent = { "kind": "toolchain.progress", "data": ToolchainProgress } | { "kind": "toolchain.detected", "data": ToolchainStatus } | { "kind": "toolchain.failed", "data": CoreError } | { "kind": "files.changed", "data": ProjectChanges } | { "kind": "files.watchFailed", "data": CoreError };
 
 export type ToolchainProgress = { 
 /**
  * How many of the programs found have answered, or failed to.
  */
 checked: number, total: number, };
+
+export type ProjectChanges = { 
+/**
+ * Project-relative paths of files and folders that were created, changed, moved or removed. For a
+ * folder, all that is in it may have changed.
+ */
+paths: Array<string>, 
+/**
+ * Anything in the project may have changed; `paths` is empty.
+ */
+all: boolean, 
+/**
+ * The recent projects or the trusted ones may have changed.
+ */
+shared: boolean, };
 
 export type CoreError = { code: ErrorCode, 
 /**

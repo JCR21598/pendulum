@@ -62,6 +62,8 @@ impl Drop for Running {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum TaskKind {
     Toolchain,
+    /// Doesn't finish by itself.
+    Watch,
 }
 
 impl TaskKind {
@@ -69,6 +71,7 @@ impl TaskKind {
     fn failed(self, error: CoreError) -> ProjectEvent {
         match self {
             TaskKind::Toolchain => ProjectEvent::ToolchainFailed(error),
+            TaskKind::Watch => ProjectEvent::FilesWatchFailed(error),
         }
     }
 }

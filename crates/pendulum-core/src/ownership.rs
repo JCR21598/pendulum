@@ -13,7 +13,7 @@ use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex, PoisonError, Weak};
 
-/// Where the lock files are, inside the app's data folder.
+/// The folder for the lock files, inside the app's data folder.
 const LOCKS_FOLDER: &str = "projects";
 
 /// Owning a project, until the last copy of this is dropped.
@@ -22,6 +22,7 @@ pub(crate) type Ownership = Arc<Held>;
 /// The projects this app owns.
 #[derive(Debug)]
 pub struct Owners {
+    /// Where the lock files are.
     dir: PathBuf,
     /// A project that is opened again is claimed again before its earlier opening lets go of it.
     /// Locks don't tell an app's own from another's, so it has to know.

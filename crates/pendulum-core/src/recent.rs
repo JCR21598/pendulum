@@ -51,6 +51,10 @@ pub struct RecentStore {
 }
 
 impl RecentStore {
+    pub(crate) fn dir(&self) -> &Path {
+        &self.dir
+    }
+
     pub fn new(app_data_dir: impl Into<PathBuf>) -> Self {
         Self { dir: app_data_dir.into() }
     }

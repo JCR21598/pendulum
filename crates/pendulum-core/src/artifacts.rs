@@ -4,8 +4,8 @@
 
 use crate::contract::{
     CloseArgs, CloseStep, CopyArgs, DiagnosticsReport, FileArgs, FolderEntry, FolderListing, IdArgs, MoveArgs,
-    ProjectArgs, ProjectEvent, Recovery, Request, Response, SessionEvent, TaskArgs, TextFile, ToolchainProgress,
-    TrustArgs, WorkspaceInfo, WrittenFile,
+    ProjectArgs, ProjectChanges, ProjectEvent, Recovery, Request, Response, SessionEvent, TaskArgs, TextFile,
+    ToolchainProgress, TrustArgs, WorkspaceInfo, WrittenFile,
 };
 use crate::error::{CoreError, ErrorCode};
 use crate::process::Program;
@@ -71,6 +71,7 @@ pub fn typescript_bindings() -> String {
         SessionEvent::decl(&cfg),
         ProjectEvent::decl(&cfg),
         ToolchainProgress::decl(&cfg),
+        ProjectChanges::decl(&cfg),
         CoreError::decl(&cfg),
         ErrorCode::decl(&cfg),
         QaUiCommand::decl(&cfg),

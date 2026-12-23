@@ -1,8 +1,8 @@
 //! The single entry point for every transport: validate a request, run it, return a typed reply.
 
 use crate::contract::{
-    CloseStep, DiagnosticsReport, FolderEntry, FolderListing, ProjectEvent, Recovery, Reply, Request, Response,
-    SessionId, TextFile, ToolchainProgress, WorkspaceInfo, WrittenFile, parse_request,
+    CloseStep, DiagnosticsReport, FolderEntry, FolderListing, ProjectChanges, ProjectEvent, Recovery, Reply, Request,
+    Response, SessionId, TextFile, ToolchainProgress, WorkspaceInfo, WrittenFile, parse_request,
 };
 use crate::error::{CoreError, ErrorCode};
 use crate::files::{MAX_PDF_BYTES, MAX_TEXT_BYTES, read_pdf, read_text, version_of, write_text};
@@ -16,6 +16,7 @@ use crate::session::{Background, EventSink, Session, Task, TaskKind};
 use crate::settings::{self, ProjectSettings, SETTINGS_FILE, SettingsUpdate};
 use crate::toolchain;
 use crate::trust::TrustStore;
+use crate::watch::{Folders, watch};
 use std::io;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU32, Ordering};
@@ -436,6 +437,17 @@ impl Core {
                 let project = self.project_in(session)?;
                 store.set(&project.config.project_root, args.trusted)?;
                 json(Response::Workspace(self.info(&project)))
+            }
+            Request::ProjectWatch(args) => {
+                let project = self.project_in(session)?;
+                let app_data = self.recent.as_ref().map(RecentStore::dir).or(self.trust.as_ref().map(TrustStore::dir));
+                let folders = Folders::new(project.sources.root(), app_data);
+                let work = move |task: &Task| {
+                    watch(&folders, task.cancel_token(), |changes| task.send(ProjectEvent::FilesChanged(changes)));
+                    Ok(ProjectEvent::FilesChanged(ProjectChanges::default())) // cancelled, so nobody hears this
+                };
+                project.session.start(TaskKind::Watch, args.task, work)?;
+                json(Response::Ack)
             }
             Request::ToolchainDetect(args) => {
                 let project = self.project_in(session)?;
