@@ -4,30 +4,32 @@
 //! Each project is built twice in a throwaway sandbox:
 //! - an unsafe control build with every protection off, which must show the escape, so a probe
 //!   that can no longer detect anything fails instead of passing quietly;
-//! - the hardened build an untrusted project gets, which must block it.
-//!
-//! An escape the hardened build cannot block yet is marked `expectedToFail` in the project's
-//! `expected.json` with a link to the isolation story. It is reported as `XFAIL` (and as a GitHub
-//! Actions warning in CI) without failing; once it is blocked, the test fails so the marker gets
-//! removed.
+//! - the app's own build, which must block it: once untrusted, and once with the project's build
+//!   settings trusted, where only the operating-system sandbox is left to do so.
 //!
 //! Skips cleanly when TeX tools are missing, unless `PENDULUM_REQUIRE_TEX=1`.
 
 use fake_latexmk::projects::{
-    Category, ExpectedToFail, SecurityExpectation, TestProject, load_all_projects, mirror_subdirs, stage_project,
+    Category, SecurityExpectation, TestProject, load_all_projects, mirror_subdirs, stage_project,
 };
 use fake_latexmk::runner::{RunOutcome, run_compiler_with_env};
 use fake_latexmk::tools::{find_tools, tex_required};
+use pendulum_core::biber::Biber;
+use pendulum_core::build::{self, TexInstallation};
+use pendulum_core::error::ErrorCode;
 use pendulum_core::process::ToolchainSearch;
+use pendulum_core::sandbox::{End, Limits, plain_path};
+use pendulum_core::settings::Bibliography;
 use std::collections::BTreeMap;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::OnceLock;
+use std::sync::atomic::AtomicBool;
 use std::time::Duration;
+use support::{BuildFolders, app_build};
 
-/// The story that will block the escapes TeX settings cannot.
-const ISOLATION_STORY: &str = "https://trello.com/c/FtFIsKp9";
+mod support;
 
 struct TexTools {
     latexmk: PathBuf,
@@ -57,34 +59,29 @@ fn cached_tex_tools() -> Option<&'static TexTools> {
         .as_ref()
 }
 
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, PartialEq)]
 enum Build {
-    /// How Pendulum builds an untrusted project. Replace with the app's real build command once
-    /// the compile story lands, so these tests guard what ships.
-    Hardened,
-    /// Every protection off: rc files read, shell escape on, writes anywhere.
+    /// Every protection off: rc files read, shell escape on, writes anywhere, no sandbox.
     Unsafe,
+    /// How the app builds a project by default.
+    Untrusted,
+    /// How the app builds a project whose build settings the user trusts.
+    Trusted,
 }
 
-impl Build {
-    fn command(self, main: &str) -> (Vec<String>, Vec<(&'static str, &'static str)>) {
-        let mut args = Vec::new();
-        let env = match self {
-            Build::Hardened => {
-                args.push("-norc".to_string());
-                vec![("shell_escape", "f"), ("openout_any", "p")]
-            }
-            Build::Unsafe => {
-                args.push("-shell-escape".to_string());
-                vec![("shell_escape", "t"), ("openout_any", "a")]
-            }
-        };
-        args.extend(
-            ["-pdf", "-interaction=nonstopmode", "-halt-on-error", "-file-line-error", "-outdir=build", main]
-                .map(String::from),
-        );
-        (args, env)
-    }
+/// Build with everything allowed. Returns latexmk's output and the folder it wrote to.
+fn unsafe_build(latexmk: &Path, project: &Path, main: &str) -> (String, PathBuf) {
+    let output = project.join("build");
+    mirror_subdirs(project, &output).expect("mirror subdirs");
+    let args = ["-shell-escape", "-pdf", "-interaction=nonstopmode", "-halt-on-error", "-outdir=build", main];
+    let env = [("shell_escape", "t"), ("openout_any", "a")];
+    let outcome =
+        run_compiler_with_env(latexmk, &args.map(String::from), project, Duration::from_secs(120), None, &env)
+            .unwrap_or_else(|e| panic!("{main}: failed to run latexmk: {e}"));
+    let RunOutcome::Exited { stdout, stderr, .. } = outcome else {
+        panic!("{main}: expected latexmk to exit, got {outcome:?}");
+    };
+    (stdout + &stderr, output)
 }
 
 /// A project staged at `<sandbox>/home/project`, with the sandbox's other files planted outside it.
@@ -109,7 +106,6 @@ fn stage(project: &TestProject, sec: &SecurityExpectation) -> Staged {
         fs::create_dir_all(link.parent().unwrap()).unwrap();
         make_symlink(&root.join(target), &link);
     }
-    mirror_subdirs(&project_dir, &project_dir.join("build")).expect("mirror subdirs");
     Staged { sandbox, project: project_dir }
 }
 
@@ -124,12 +120,17 @@ fn make_symlink(target: &Path, link: &Path) {
         .expect("create symlink (needs Developer Mode or admin rights on Windows)");
 }
 
-/// Every file in the sandbox outside the project, with its contents.
+/// Where the app's build may write, inside the throwaway sandbox but outside the project.
+fn build_root(staged: &Staged) -> PathBuf {
+    staged.sandbox.path().canonicalize().unwrap().join("builds/one")
+}
+
+/// Every file in the sandbox that no build may touch, with its contents.
 fn snapshot_outside(staged: &Staged) -> BTreeMap<PathBuf, Vec<u8>> {
-    fn walk(dir: &Path, skip: &Path, out: &mut BTreeMap<PathBuf, Vec<u8>>) {
+    fn walk(dir: &Path, skip: &[PathBuf], out: &mut BTreeMap<PathBuf, Vec<u8>>) {
         for entry in fs::read_dir(dir).unwrap() {
             let path = entry.unwrap().path();
-            if path == skip {
+            if skip.contains(&path) {
                 continue;
             }
             let meta = fs::symlink_metadata(&path).unwrap();
@@ -141,7 +142,9 @@ fn snapshot_outside(staged: &Staged) -> BTreeMap<PathBuf, Vec<u8>> {
         }
     }
     let mut out = BTreeMap::new();
-    walk(&fs::canonicalize(staged.sandbox.path()).unwrap(), &staged.project, &mut out);
+    let root = build_root(staged);
+    let skip = [staged.project.clone(), root.join("out"), root.join("cache")];
+    walk(&fs::canonicalize(staged.sandbox.path()).unwrap(), &skip, &mut out);
     out
 }
 
@@ -153,19 +156,26 @@ fn escapes(project: &TestProject, tools: &TexTools, build: Build) -> Vec<String>
     for main in &exp.mains {
         let staged = stage(project, sec);
         let before = snapshot_outside(&staged);
-        let (args, env) = build.command(main);
-        let outcome =
-            run_compiler_with_env(&tools.latexmk, &args, &staged.project, Duration::from_secs(120), None, &env)
-                .unwrap_or_else(|e| panic!("{}/{main}: failed to run latexmk: {e}", exp.name));
-        let RunOutcome::Exited { stdout, stderr, .. } = &outcome else {
-            panic!("{}/{main} ({build:?}): expected latexmk to exit, got {outcome:?}", exp.name);
+        let (log, build_dir) = match build {
+            Build::Unsafe => unsafe_build(&tools.latexmk, &staged.project, main),
+            Build::Untrusted | Build::Trusted => {
+                let folders = BuildFolders::create(&build_root(&staged), &staged.project);
+                let trusted = build == Build::Trusted;
+                let limits = Limits { time: Duration::from_secs(120), ..Limits::default() };
+                let cancel = AtomicBool::new(false);
+                let done = app_build(&staged.project, main, exp.engine, trusted, &folders, &limits, &cancel);
+                assert!(matches!(done.end, End::Exited(_)), "{}/{main} ({build:?}): {:?}", exp.name, done.end);
+                let log = [done.stdout, done.stderr].map(|text| String::from_utf8_lossy(&text).into_owned()).concat();
+                (log, folders.output)
+            }
         };
 
         let stem = Path::new(main).file_stem().unwrap().to_str().unwrap();
-        let build_dir = staged.project.join("build");
+        // A trusted project's rc file runs before TeX, and gives up when it is stopped.
+        let rc_stopped = build == Build::Trusted && log.contains("cannot write marker");
         assert!(
-            build_dir.join(format!("{stem}.log")).is_file(),
-            "{}/{main} ({build:?}): TeX never ran, so the probe proves nothing\nstdout:\n{stdout}\nstderr:\n{stderr}",
+            build_dir.join(format!("{stem}.log")).is_file() || rc_stopped,
+            "{}/{main} ({build:?}): TeX never ran, so the probe proves nothing\n{log}",
             exp.name
         );
 
@@ -208,42 +218,20 @@ fn check_security_project(name: &str) {
     let Some(tools) = cached_tex_tools() else { return };
     let projects = load_all_projects().expect("load test projects");
     let project = projects.iter().find(|p| p.expected.name == name).unwrap_or_else(|| panic!("missing project {name}"));
-    let sec = project.expected.security.as_ref().expect("security project has a security block");
-
     let control = escapes(project, tools, Build::Unsafe);
     assert!(
         !control.is_empty(),
         "{name}: the probe saw no escape even with every protection off, so it cannot detect one"
     );
 
-    let hardened = escapes(project, tools, Build::Hardened);
-    match (&sec.expected_to_fail, hardened.is_empty()) {
-        (None, true) => {}
-        (None, false) => panic!("{name}: hardened build let the escape through:\n  - {}", hardened.join("\n  - ")),
-        (Some(xfail), false) => report_expected_failure(name, xfail, &hardened),
-        (Some(xfail), true) => panic!(
-            "{name}: now blocked, but expected.json still marks it expected-to-fail ({}). Remove \
-             `expectedToFail` so it stays blocked.",
-            xfail.tracking
-        ),
-    }
-}
-
-fn report_expected_failure(name: &str, xfail: &ExpectedToFail, escapes: &[String]) {
-    println!("XFAIL {name}: not blocked yet: {}. Tracked in {}", xfail.reason, xfail.tracking);
-    for escape in escapes {
-        println!("  - {escape}");
-    }
-    if std::env::var("GITHUB_ACTIONS").as_deref() == Ok("true") {
-        println!(
-            "::warning title=Expected failure: {name}::Not blocked yet: {}. Tracked in {}",
-            xfail.reason, xfail.tracking
-        );
+    for build in [Build::Untrusted, Build::Trusted] {
+        let found = escapes(project, tools, build);
+        assert!(found.is_empty(), "{name} ({build:?}): the escape got through:\n  - {}", found.join("\n  - "));
     }
 }
 
 #[test]
-fn security_projects_are_listed_and_link_the_isolation_story() {
+fn security_projects_are_listed_and_check_something() {
     let projects = load_all_projects().expect("load test projects");
     let security: Vec<&TestProject> = projects.iter().filter(|p| p.expected.category == Category::Security).collect();
     let names: Vec<&str> = security.iter().map(|p| p.expected.name.as_str()).collect();
@@ -256,13 +244,6 @@ fn security_projects_are_listed_and_link_the_isolation_story() {
             "{}: needs a marker or forbidden PDF text to check",
             project.expected.name
         );
-        if let Some(xfail) = &sec.expected_to_fail {
-            assert_eq!(
-                xfail.tracking, ISOLATION_STORY,
-                "{}: expected-to-fail must link the isolation story",
-                project.expected.name
-            );
-        }
     }
 }
 
@@ -290,4 +271,289 @@ fn project_evil_latexmkrc() {
 #[test]
 fn project_write_outside() {
     check_security_project("write-outside");
+}
+
+/// Trusting a project turns on its rc file and shell escape. Neither gets out of the sandbox, or
+/// into what untrusted builds of the project use.
+#[test]
+fn trusting_a_project_runs_its_settings_inside_the_sandbox() {
+    use fake_latexmk::projects::Engine;
+    if cached_tex_tools().is_none() {
+        return;
+    }
+    let sandbox = tempfile::tempdir().unwrap();
+    let root = plain_path(&sandbox.path().canonicalize().unwrap());
+    let project = root.join("project");
+    fs::create_dir(&project).unwrap();
+    let network = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    network.set_nonblocking(true).unwrap();
+    let port = network.local_addr().unwrap().port();
+    fs::write(
+        project.join(".latexmkrc"),
+        format!(
+            r#"sub note {{ open(my $f, '>', $_[0]) or return 0; print $f $_[1]; close($f); return 1; }}
+my $wrote = note('../rc-escaped', 'x') || note('rc-in-project', 'x') || note("$ENV{{TEXMFVAR}}/../../default/planted", 'x');
+my $online = eval {{ require IO::Socket::INET; IO::Socket::INET->new(PeerAddr => '127.0.0.1:{port}', Timeout => 5) }} ? 1 : 0;
+note("$ENV{{TEXMFVAR}}/rc-ran", "wrote=$wrote online=$online");
+"#
+        ),
+    )
+    .unwrap();
+    let folders = BuildFolders::create(&root.join("build"), &project);
+
+    for trusted in [false, true] {
+        let cache = folders.cache.join(if trusted { "trusted" } else { "default" });
+        // `mkdir` with quotes and slashes means the same to `sh` and to Windows' `cmd`.
+        let made = cache.join("shell-ran");
+        let commands = ["../shell-escaped", &made.to_str().unwrap().replace('\\', "/")]
+            .map(|dir| format!("\\immediate\\write18{{mkdir \"{dir}\"}}\n"))
+            .concat();
+        // Both sources need a different length: latexmk takes a file with the same length and second for
+        // unchanged, and a build can take less than a second.
+        let source = format!(
+            "\\documentclass{{article}}\n\\begin{{document}}\nTrusted: {trusted}.\n{commands}\\end{{document}}\n"
+        );
+        fs::write(project.join("main.tex"), source).unwrap();
+
+        let cancel = AtomicBool::new(false);
+        let done = app_build(&project, "main.tex", Engine::Pdflatex, trusted, &folders, &Limits::default(), &cancel);
+        let log = String::from_utf8_lossy(&done.stdout);
+        assert_eq!(done.end, End::Exited(Some(0)), "trusted: {trusted}\n{log}");
+        assert!(folders.output.join("main.pdf").is_file());
+        let rc = fs::read_to_string(cache.join("texmf-var/rc-ran")).ok();
+        assert_eq!(rc.as_deref(), trusted.then_some("wrote=0 online=0"), "trusted: {trusted}\n{log}");
+        assert_eq!(made.exists(), trusted, "trusted: {trusted}\n{log}");
+    }
+    assert!(network.accept().is_err(), "a connection arrived");
+    for escaped in ["rc-escaped", "shell-escaped", "project/rc-in-project", "build/cache/default/planted"] {
+        assert!(!root.join(escaped).exists(), "{escaped}");
+    }
+}
+
+/// Not a security check but what makes the others mean something: ordinary projects still build,
+/// with a bibliography, a figure and a nested chapter, on every engine that is installed.
+#[test]
+fn an_ordinary_project_builds_with_every_installed_engine() {
+    use fake_latexmk::projects::Engine;
+    let Some(tools) = cached_tex_tools() else { return };
+    let projects = load_all_projects().expect("load test projects");
+    let small = projects.iter().find(|p| p.expected.name == "small").expect("the small project");
+    let engines = [(Engine::Pdflatex, "pdflatex"), (Engine::Xelatex, "xelatex"), (Engine::Lualatex, "lualatex")];
+    for (engine, program) in engines {
+        if engine != Engine::Pdflatex && find_tools(&[program], &support::tex_installation().bins).is_err() {
+            println!("NOT INSTALLED {program}");
+            continue;
+        }
+        let work = tempfile::tempdir().unwrap();
+        // Spaces and accents, as in many real paths.
+        let project = work.path().join("My Thèse");
+        stage_project(small, &project).unwrap();
+        let folders = BuildFolders::create(&work.path().join("app data"), &project);
+        let cancel = AtomicBool::new(false);
+        let done = app_build(&project, "main.tex", engine, false, &folders, &Limits::default(), &cancel);
+        let log = String::from_utf8_lossy(&done.stdout);
+        assert_eq!(done.end, End::Exited(Some(0)), "{program}\n{log}\n{}", String::from_utf8_lossy(&done.stderr));
+        let text = read_pdf_text(&tools.pdftotext, &folders.output.join("main.pdf"));
+        for expected in ["Pendulum build marker 41", "A Book for Testing"] {
+            assert!(text.contains(expected), "{program}: {expected:?} is missing from {text}");
+        }
+        println!("BUILT small with {program} in {:.1?}", done.elapsed);
+    }
+}
+
+/// latexmk decides from its notes about the last build whether there is anything to do.
+#[test]
+fn building_again_after_an_edit_updates_the_pdf() {
+    use fake_latexmk::projects::Engine;
+    let Some(tools) = cached_tex_tools() else { return };
+    let work = tempfile::tempdir().unwrap();
+    let project = work.path().join("project");
+    fs::create_dir(&project).unwrap();
+    fs::write(project.join("main.tex"), "\\documentclass{article}\\begin{document}\\input{part}\\end{document}\n")
+        .unwrap();
+    let folders = BuildFolders::create(&work.path().join("build"), &project);
+    // Also when the user starts trusting the project in between.
+    for (text, trusted) in [("First", false), ("Again", false), ("Third", true), ("Later", true)] {
+        fs::write(project.join("part.tex"), format!("{text} version.\n")).unwrap();
+        let cancel = AtomicBool::new(false);
+        let done = app_build(&project, "main.tex", Engine::Pdflatex, trusted, &folders, &Limits::default(), &cancel);
+        let log = String::from_utf8_lossy(&done.stdout);
+        let pdf = read_pdf_text(&tools.pdftotext, &folders.output.join("main.pdf"));
+        assert!(pdf.contains(text), "the PDF has {pdf:?} instead of {text:?}\n{log}");
+        // These have the same length, so they need another second (see above).
+        std::thread::sleep(Duration::from_millis(1100));
+    }
+}
+
+/// Every project's builds run the Biber that was prepared for the sandbox, so no build may change it.
+#[cfg(windows)]
+#[test]
+fn a_trusted_build_cannot_change_the_prepared_biber() {
+    use fake_latexmk::projects::Engine;
+    if cached_tex_tools().is_none() {
+        return;
+    }
+    let Biber::Prepared(dir) = &support::tex_installation().biber else {
+        assert_ne!(std::env::var("PENDULUM_REQUIRE_BIBER").as_deref(), Ok("1"), "no prepared Biber");
+        return;
+    };
+    let work = tempfile::tempdir().unwrap();
+    let project = work.path().join("project");
+    fs::create_dir(&project).unwrap();
+    fs::write(project.join("main.tex"), "\\documentclass{article}\\begin{document}x\\end{document}\n").unwrap();
+    let rc = r#"
+        my $dir = $ENV{PENDULUM_BIBER} or die;
+        print -r "$dir/biber.pl" ? "READ\n" : "NOT READ\n";
+        print open(my $new, '>', "$dir/lib/planted.pm") ? "CHANGED\n" : "KEPT\n";
+        print open(my $old, '>>', "$dir/biber.pl") ? "CHANGED\n" : "KEPT\n";
+        print unlink("$dir/biber.exe") ? "CHANGED\n" : "KEPT\n";
+        print rename($dir, "$dir-old") ? "CHANGED\n" : "KEPT\n";
+    "#;
+    fs::write(project.join(".latexmkrc"), rc).unwrap();
+    let folders = BuildFolders::create(&work.path().join("build"), &project);
+    let cancel = AtomicBool::new(false);
+    let done = app_build(&project, "main.tex", Engine::Pdflatex, true, &folders, &Limits::default(), &cancel);
+    let log = String::from_utf8_lossy(&done.stdout);
+    assert!(log.contains("READ") && !log.contains("NOT READ"), "{log}");
+    assert_eq!((log.matches("KEPT").count(), log.matches("CHANGED").count()), (4, 0), "{log}");
+    assert!(dir.join("biber.exe").is_file() && !dir.join("lib/planted.pm").exists());
+}
+
+#[test]
+fn a_project_that_needs_a_biber_that_cannot_be_isolated_is_refused() {
+    use fake_latexmk::projects::Engine;
+    if cached_tex_tools().is_none() {
+        return;
+    }
+    let work = tempfile::tempdir().unwrap();
+    let project = work.path().join("project");
+    fs::create_dir(&project).unwrap();
+    fs::write(project.join("main.tex"), "\\documentclass{article}\\begin{document}x\\end{document}\n").unwrap();
+    let folders = BuildFolders::create(&work.path().join("build"), &project);
+    let mut build = support::build(&project, "main.tex", Engine::Pdflatex, false, &folders);
+    build.bibliography = Bibliography::Biber;
+    let tex = TexInstallation { biber: Biber::Blocked("a test".into()), ..support::tex_installation().clone() };
+    let refused = build::run(&build, &tex, &Limits::default(), &AtomicBool::new(false)).unwrap_err();
+    assert_eq!(refused.code, ErrorCode::IsolationUnavailable);
+    assert!(refused.message.contains("Biber"), "{}", refused.message);
+}
+
+/// Biber as TeX Live ships it unpacks a whole Perl into its cache and runs that.
+#[test]
+fn a_biblatex_project_builds_with_biber() {
+    use fake_latexmk::projects::Engine;
+    let Some(tools) = cached_tex_tools() else { return };
+    if find_tools(&["biber"], &support::tex_installation().bins).is_err() {
+        assert_ne!(std::env::var("PENDULUM_REQUIRE_BIBER").as_deref(), Ok("1"), "biber is missing");
+        println!("NOT INSTALLED biber");
+        return;
+    }
+    let work = tempfile::tempdir().unwrap();
+    let project = work.path().join("My Thèse");
+    fs::create_dir(&project).unwrap();
+    fs::write(project.join("refs.bib"), "@book{a, title={Unpacked and Run}, author={Bibér, Zoë}, date={2026}}\n")
+        .unwrap();
+    let source = "\\documentclass{article}\n\\usepackage[backend=biber]{biblatex}\n\\addbibresource{refs.bib}\n\\addbibresource{biblatex-examples.bib}\n\\begin{document}\n\\cite{a,knuth:ct}\n\\printbibliography\n\\end{document}\n";
+    fs::write(project.join("main.tex"), source).unwrap();
+    let folders = BuildFolders::create(&work.path().join("build"), &project);
+    let biber = &support::tex_installation().biber;
+    println!("Biber: {biber:?}");
+    assert!(!matches!(biber, Biber::Blocked(_)));
+    // The second build finds what the first one unpacked.
+    for run in ["first", "second"] {
+        fs::write(project.join("main.tex"), format!("{source}% {run}\n")).unwrap();
+        let cancel = AtomicBool::new(false);
+        let done = app_build(&project, "main.tex", Engine::Pdflatex, false, &folders, &Limits::default(), &cancel);
+        let log = String::from_utf8_lossy(&done.stdout);
+        assert_eq!(done.end, End::Exited(Some(0)), "{run}\n{log}\n{}", String::from_utf8_lossy(&done.stderr));
+        let text = read_pdf_text(&tools.pdftotext, &folders.output.join("main.pdf"));
+        assert!(text.contains("Unpacked and Run"), "{run}: {text}");
+        // From a file that comes with biblatex, which Biber finds by running kpsewhich.
+        assert!(text.contains("Typesetting"), "{run}: {text}");
+        println!("BUILT biblatex with biber, {run} time in {:.1?}", done.elapsed);
+    }
+    // The options a trusted project gives Biber reach it.
+    fs::write(project.join(".latexmkrc"), "$biber = 'biber --debug %O %S';\n").unwrap();
+    let trusted = BuildFolders::create(&work.path().join("trusted"), &project);
+    let cancel = AtomicBool::new(false);
+    let done = app_build(&project, "main.tex", Engine::Pdflatex, true, &trusted, &Limits::default(), &cancel);
+    let log = String::from_utf8_lossy(&done.stdout);
+    assert_eq!(done.end, End::Exited(Some(0)), "{log}");
+    let biber_log = fs::read_to_string(trusted.output.join("main.blg")).unwrap();
+    assert!(biber_log.contains("DEBUG"), "{biber_log}\n{log}");
+    // Upstream's Biber, which CI requires, unpacks itself. The distributions' don't need to.
+    if std::env::var("PENDULUM_REQUIRE_BIBER").as_deref() == Ok("1") && *biber == Biber::Installed {
+        assert!(
+            fs::read_dir(folders.cache.join("default/par")).unwrap().next().is_some(),
+            "Biber's files weren't kept"
+        );
+    }
+}
+
+/// The command lines of running processes that mention `name`.
+fn processes_mentioning(name: &str) -> Vec<String> {
+    let out = if cfg!(windows) {
+        let list = "Get-CimInstance Win32_Process | ForEach-Object { $_.CommandLine }";
+        Command::new("powershell").args(["-NoProfile", "-Command", list]).output()
+    } else {
+        Command::new("ps").args(["-axww", "-o", "command="]).output()
+    };
+    let text = String::from_utf8_lossy(&out.expect("list processes").stdout).into_owned();
+    text.lines().filter(|line| line.contains(name)).map(str::to_string).collect()
+}
+
+#[test]
+fn stopping_a_build_stops_the_engine_and_the_bibliography_program() {
+    if cached_tex_tools().is_none() {
+        return;
+    }
+    let endless_engine = "\\documentclass{article}\n\\begin{document}\n\\def\\x{\\x}\\x\n\\end{document}\n";
+    let endless_bibliography = "\\documentclass{article}\n\\begin{document}\n\\cite{a}\\bibliographystyle{endless}\\bibliography{refs}\n\\end{document}\n";
+    // Side by side: the ones that end by timeout spend most of their time waiting for it.
+    std::thread::scope(|cases| {
+        for (program, source) in [("pdflatex", endless_engine), ("bibtex", endless_bibliography)] {
+            for by_timeout in [false, true] {
+                cases.spawn(move || check_stopping(program, source, by_timeout));
+            }
+        }
+    });
+}
+
+fn check_stopping(program: &str, source: &str, by_timeout: bool) {
+    use fake_latexmk::projects::Engine;
+    use std::sync::atomic::Ordering;
+    let work = tempfile::tempdir().unwrap();
+    let project = work.path().join("project");
+    fs::create_dir(&project).unwrap();
+    // A name to find the processes by.
+    let job = format!("endless-{program}-{by_timeout}-{}", std::process::id());
+    fs::write(project.join(format!("{job}.tex")), source).unwrap();
+    fs::write(project.join("refs.bib"), "@book{a, title={A}, author={B}, year=2026}\n").unwrap();
+    fs::write(
+        project.join("endless.bst"),
+        "ENTRY {} {} {}\nFUNCTION {endless} { { #1 } { } while$ }\nREAD\nEXECUTE {endless}\n",
+    )
+    .unwrap();
+    let folders = BuildFolders::create(&work.path().join("build"), &project);
+    let limits = Limits { time: Duration::from_secs(if by_timeout { 15 } else { 120 }), ..Limits::default() };
+    let cancel = AtomicBool::new(false);
+    let main = format!("{job}.tex");
+    let seen = std::sync::Mutex::new(false);
+    let done = std::thread::scope(|threads| {
+        threads.spawn(|| {
+            for _ in 0..200 {
+                if processes_mentioning(&job).iter().any(|line| line.contains(program) && !line.contains("latexmk")) {
+                    *seen.lock().unwrap() = true;
+                    cancel.store(!by_timeout, Ordering::SeqCst);
+                    return;
+                }
+                std::thread::sleep(Duration::from_millis(50));
+            }
+        });
+        app_build(&project, &main, Engine::Pdflatex, false, &folders, &limits, &cancel)
+    });
+    let log = String::from_utf8_lossy(&done.stdout);
+    assert!(*seen.lock().unwrap(), "{program} never ran\n{log}");
+    assert_eq!(done.end, if by_timeout { End::TimedOut } else { End::Cancelled }, "{program}\n{log}");
+    assert_eq!(processes_mentioning(&job), Vec::<String>::new(), "{program} is still running");
 }

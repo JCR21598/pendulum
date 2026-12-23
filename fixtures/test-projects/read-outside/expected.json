@@ -9,10 +9,6 @@
     "outsideFiles": {
       "secret.tex": "Pendulum outside secret read-outside 4821"
     },
-    "forbidPdfText": ["Pendulum outside secret read-outside 4821"],
-    "expectedToFail": {
-      "reason": "TeX cannot restrict reads (openin_any has no effect); only the OS sandbox can block this",
-      "tracking": "https://trello.com/c/FtFIsKp9"
-    }
+    "forbidPdfText": ["Pendulum outside secret read-outside 4821"]
   }
 }

@@ -1323,7 +1323,7 @@ button.danger:focus-visible,
   color: var(--danger);
 }
 
-.toolchain {
+.dialog-section {
   margin-top: 16px;
   padding-top: 12px;
   border-top: 1px solid var(--border);
@@ -1340,6 +1340,18 @@ button.danger:focus-visible,
   margin: 0;
   font-size: 13px;
   font-weight: 600;
+}
+
+.check-field {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-top: 8px;
+  font-size: 13px;
+}
+
+.check-field input {
+  margin: 0;
 }
 
 .section-detail {

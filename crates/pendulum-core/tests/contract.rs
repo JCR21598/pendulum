@@ -185,6 +185,7 @@ fn accepts_the_project_and_structure_commands() {
         json!({ "command": "project.updateSettings", "args": { "mainFile": "thesis.tex", "engine": "xelatex", "bibliography": null } }),
     );
     ok(json!({ "command": "project.updateSettings", "args": {} }));
+    ok(json!({ "command": "project.setBuildTrust", "args": { "trusted": true } }));
 }
 
 #[test]
@@ -198,6 +199,9 @@ fn rejects_malformed_project_and_structure_commands() {
         json!({ "command": "project.choose", "args": { "path": "/etc" } }),
         json!({ "command": "project.openRecent", "args": { "path": "" } }),
         json!({ "command": "project.updateSettings", "args": { "engine": "tectonic" } }),
+        json!({ "command": "project.setBuildTrust" }),
+        json!({ "command": "project.setBuildTrust", "args": { "trusted": "yes" } }),
+        json!({ "command": "project.setBuildTrust", "args": { "trusted": true, "path": "/elsewhere" } }),
         json!({ "command": "project.updateSettings", "args": { "mainFile": "" } }),
         json!({ "command": "project.updateSettings", "args": { "shell": "rm -rf" } }),
     ] {

@@ -13,6 +13,7 @@ use crate::recovery::RecoveryStore;
 use crate::scope::Scope;
 use crate::settings::{self, SETTINGS_FILE, SettingsUpdate};
 use crate::toolchain;
+use crate::trust::TrustStore;
 use std::io;
 use std::path::{Path, PathBuf};
 use std::sync::{Mutex, MutexGuard, RwLock, RwLockReadGuard};
@@ -66,7 +67,7 @@ impl Project {
 
     /// The workspace as it is on disk now. Settings are read each time, so a rename or an edit to
     /// `pendulum.json` shows up in the next reply.
-    fn info(&self) -> WorkspaceInfo {
+    fn info(&self, trust: Option<&TrustStore>) -> WorkspaceInfo {
         let settings = settings::load(&self.sources, self.config.main_file.as_deref());
         let pdf_file = settings.main_file.as_deref().map(pdf_for);
         WorkspaceInfo {
@@ -75,6 +76,7 @@ impl Project {
             main_file: settings.main_file.clone(),
             pdf_file,
             settings,
+            build_trusted: trust.is_some_and(|store| store.is_trusted(&self.config.project_root)),
             autosave: self.config.autosave,
         }
     }
@@ -96,6 +98,9 @@ pub struct Core {
     recent: Option<RecentStore>,
     /// Serializes changes to the recent list, which is read, changed and written whole.
     recent_lock: Mutex<()>,
+    trust: Option<TrustStore>,
+    /// Serializes changes to the trusted projects, which are read, changed and written whole.
+    trust_lock: Mutex<()>,
     recovery: Option<RecoveryStore>,
     /// Serializes changes to the project's files. `pendulum.json` is read, changed and written
     /// whole, and a save must not land halfway through a move or trash of the same file: its last
@@ -114,6 +119,8 @@ impl Core {
             picker: None,
             recent: None,
             recent_lock: Mutex::new(()),
+            trust: None,
+            trust_lock: Mutex::new(()),
             recovery: None,
             changes: Mutex::new(()),
             trash: Box::new(os_trash),
@@ -147,6 +154,12 @@ impl Core {
     /// Remember opened projects in an app data folder, and enable reopening them.
     pub fn with_recent(mut self, store: RecentStore) -> Self {
         self.recent = Some(store);
+        self
+    }
+
+    /// Remember which projects' build settings the user trusts, and enable changing it.
+    pub fn with_trust(mut self, store: TrustStore) -> Self {
+        self.trust = Some(store);
         self
     }
 
@@ -188,7 +201,11 @@ impl Core {
             let _guard = self.recent_lock.lock().unwrap_or_else(|e| e.into_inner());
             let _ = store.record(dir, &name);
         }
-        Ok(self.project().info())
+        Ok(self.info(&self.project()))
+    }
+
+    fn info(&self, project: &Project) -> WorkspaceInfo {
+        project.info(self.trust.as_ref())
     }
 
     fn project(&self) -> RwLockReadGuard<'_, Project> {
@@ -204,7 +221,7 @@ impl Core {
     pub fn handle(&self, request: Request) -> Result<Reply, CoreError> {
         let json = |response| Ok(Reply::Json(response));
         match request {
-            Request::WorkspaceOpen => json(Response::Workspace(self.project().info())),
+            Request::WorkspaceOpen => json(Response::Workspace(self.info(&self.project()))),
             Request::FileReadText(args) => {
                 let project = self.project();
                 // Read through the canonical path, so the text belongs to the file the reply names
@@ -243,12 +260,12 @@ impl Core {
             Request::FileCreate(args) => {
                 let project = self.project();
                 project.sources.create_file(&args.path)?;
-                json(Response::Workspace(project.info()))
+                json(Response::Workspace(self.info(&project)))
             }
             Request::FolderCreate(args) => {
                 let project = self.project();
                 project.sources.create_folder(&args.path)?;
-                json(Response::Workspace(project.info()))
+                json(Response::Workspace(self.info(&project)))
             }
             Request::EntryMove(args) => {
                 let project = self.project();
@@ -256,13 +273,13 @@ impl Core {
                 let main = named_main_file(&project.sources);
                 project.sources.move_entry(&args.from, &args.to)?;
                 follow_main_file(&project.sources, main.as_deref(), &args.from, &args.to);
-                json(Response::Workspace(project.info()))
+                json(Response::Workspace(self.info(&project)))
             }
             Request::EntryTrash(args) => {
                 let project = self.project();
                 let _changing = self.changing();
                 project.sources.trash_entry(&args.path, |path| (self.trash)(path))?;
-                json(Response::Workspace(project.info()))
+                json(Response::Workspace(self.info(&project)))
             }
             Request::EntryPutBack(args) => {
                 let project = self.project();
@@ -320,7 +337,17 @@ impl Core {
                 let project = self.project();
                 let _changing = self.changing();
                 settings::update(&project.sources, &update)?;
-                json(Response::Workspace(project.info()))
+                json(Response::Workspace(self.info(&project)))
+            }
+            Request::ProjectSetBuildTrust(args) => {
+                let store = self
+                    .trust
+                    .as_ref()
+                    .ok_or_else(|| CoreError::new(ErrorCode::Forbidden, "build trust can't be changed here"))?;
+                let project = self.project();
+                let _guard = self.trust_lock.lock().unwrap_or_else(|e| e.into_inner());
+                store.set(&project.config.project_root, args.trusted)?;
+                json(Response::Workspace(self.info(&project)))
             }
             Request::ToolchainDetect => {
                 let (search, settings) = {
@@ -328,7 +355,9 @@ impl Core {
                     let settings = settings::load(&project.sources, project.config.main_file.as_deref());
                     (project.config.toolchain.clone(), settings)
                 };
-                json(Response::Toolchain(toolchain::detect(&search).status(&settings)))
+                let found = toolchain::detect(&search);
+                let isolation = found.check_isolation(&search);
+                json(Response::Toolchain(found.status(&settings, &isolation)))
             }
             Request::AppClose(args) => {
                 let sink = self

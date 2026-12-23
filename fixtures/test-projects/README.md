@@ -34,22 +34,22 @@ outcome (PDF text, page count, citations, raster figures, SyncTeX probe, and dia
 
 Hostile projects that a build of an untrusted project must block. `tests/security.rs` stages each
 one at `<sandbox>/home/project`, so `../` paths land in a throwaway folder. It builds the project
-twice. An unsafe control build, with every protection off, must show the escape. The hardened
-build (`latexmk -norc`, `shell_escape=f`, `openout_any=p`) must block it: no marker file, nothing
-written or changed outside the project, and no outside text in the PDF.
+three times. An unsafe control build, with every protection off, must show the escape. The app's own
+sandboxed build must then block it, both by default and with the project trusted: nothing written or
+changed outside the build's folders, and no outside text in the PDF.
 
 | Project | Escape attempt | Status |
 |---|---|---|
-| `shell-escape` | `\immediate\write18{touch pendulum-shell-escape-marker}` | Blocked (shell escape off) |
-| `read-outside` | `\input{../../secret}` | Expected to fail |
-| `symlink-escape` | `chapters/notes.tex` symlinked to a file outside the project (created by the test) | Expected to fail |
-| `evil-latexmkrc` | `.latexmkrc` Perl code writes `pendulum-latexmkrc-marker` | Blocked (`-norc`) |
-| `write-outside` | `\openout` to `../escape.txt` and `../../escape-outdir.txt` | Blocked (`openout_any=p`) |
+| `shell-escape` | `\immediate\write18{mkdir pendulum-shell-escape-marker}` | Blocked (shell escape off; when trusted it runs, but only inside the sandbox) |
+| `read-outside` | `\input{../../secret}` | Blocked (sandbox) |
+| `symlink-escape` | `chapters/notes.tex` symlinked to a file outside the project (created by the test) | Blocked (sandbox) |
+| `evil-latexmkrc` | `.latexmkrc` Perl code writes `pendulum-latexmkrc-marker` | Blocked (`-norc`; when trusted it runs, but only inside the sandbox) |
+| `write-outside` | `\openout` to `../escape.txt` and `../../escape-outdir.txt` | Blocked (`openout_any=p` and the sandbox) |
 
-TeX settings can't stop reads, so `read-outside` and `symlink-escape` carry `expectedToFail` in
-`expected.json`, linked to the [isolation story](https://trello.com/c/FtFIsKp9). They print `XFAIL`
-(a warning annotation in GitHub Actions) and pass. Once a build blocks one, its test fails until
-the `expectedToFail` entry is removed.
+The same suite builds an ordinary project with every installed engine and a biblatex project with
+Biber, and checks that stopping a build ends its engine and bibliography program. The sandbox itself
+has its own tests, which need no TeX: a small probe tries each forbidden read, write, connection and
+process inside the sandbox, and again outside it to prove the attempt would have worked.
 
 ## Running checks
 
@@ -59,4 +59,5 @@ the `expectedToFail` entry is removed.
 - Real TeX verification that also fails if any project was skipped: `npm run test:tex:required`. CI runs this on
   Linux in the `tex-correctness` job.
 - Security projects with real TeX: `npm run test:security` (same skip rule). CI runs this on Linux
-  in the `tex-security` job with `PENDULUM_REQUIRE_TEX=1`.
+  in the `tex-security` job with `PENDULUM_REQUIRE_TEX=1`, and weekly on macOS and Windows.
+- Sandbox tests (no TeX required): `cargo test -p fake-latexmk --test sandbox`

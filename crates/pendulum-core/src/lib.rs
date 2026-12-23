@@ -4,8 +4,12 @@
 //! which [`dispatch::Core`] validates and runs under the file ([`scope`]) and process
 //! ([`process`]) policies. Nothing here depends on Tauri, so other transports can reuse it.
 
+mod appdata;
 pub mod artifacts;
 mod atomic;
+#[cfg_attr(not(windows), allow(dead_code))]
+pub mod biber;
+pub mod build;
 pub mod contract;
 pub mod dispatch;
 pub mod error;
@@ -16,6 +20,8 @@ pub mod process;
 pub mod qa;
 pub mod recent;
 pub mod recovery;
+pub mod sandbox;
 pub mod scope;
 pub mod settings;
 pub mod toolchain;
+pub mod trust;

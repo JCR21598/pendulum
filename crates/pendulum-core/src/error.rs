@@ -34,6 +34,8 @@ pub enum ErrorCode {
     ProcessRejected,
     /// An allowlisted program could not be run to completion.
     ProcessFailed,
+    /// Builds can't be isolated on this computer, so none are run (see [`crate::sandbox`]).
+    IsolationUnavailable,
     /// The command exists but is disabled in this session.
     Forbidden,
     /// An unexpected I/O failure.
@@ -45,7 +47,8 @@ pub enum ErrorCode {
 #[serde(deny_unknown_fields)]
 pub struct CoreError {
     pub code: ErrorCode,
-    /// Human-readable detail. Never contains absolute paths from the user's machine.
+    /// Human-readable detail. Never contains absolute paths from the user's machine, except in
+    /// `isolationUnavailable`, where the fix may be a command to run on the TeX folder.
     pub message: String,
 }
 

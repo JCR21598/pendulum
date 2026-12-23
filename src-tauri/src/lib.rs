@@ -8,6 +8,8 @@ use pendulum_core::error::{CoreError, ErrorCode};
 use pendulum_core::process::ToolchainSearch;
 use pendulum_core::recent::RecentStore;
 use pendulum_core::recovery::RecoveryStore;
+use pendulum_core::sandbox;
+use pendulum_core::trust::TrustStore;
 use std::io::Write;
 use std::sync::Arc;
 use std::time::Instant;
@@ -114,7 +116,22 @@ fn print_report(report: &DiagnosticsReport, started: Instant) {
     let _ = out.flush();
 }
 
+/// Do what an administrator started the app for (see [`sandbox::OPEN_TO_BUILDS`]) and say how it went.
+fn open_to_builds(folders: &[std::path::PathBuf]) -> bool {
+    let result = sandbox::open_to_builds(folders);
+    let done = result.is_ok();
+    let (level, text) = match result {
+        Ok(()) => (rfd::MessageLevel::Info, "Builds can use the TeX installation now.".to_string()),
+        Err(e) => (rfd::MessageLevel::Error, e.message),
+    };
+    rfd::MessageDialog::new().set_level(level).set_title("Pendulum").set_description(text).show();
+    done
+}
+
 pub fn run() {
+    if let Some(folders) = sandbox::open_to_builds_request(std::env::args_os().skip(1)) {
+        std::process::exit(if open_to_builds(&folders) { 0 } else { 1 });
+    }
     let started = Instant::now();
     let mode = DiagnosticsMode::from_env();
     #[cfg(feature = "qa")]
@@ -150,6 +167,7 @@ pub fn run() {
             }
             let mut core = Core::new(config)
                 .map_err(|e| format!("the project could not be opened: {e}"))?
+                .with_trust(TrustStore::new(&app_data))
                 .with_recovery(RecoveryStore::new(&app_data))
                 .with_recent(RecentStore::new(app_data))
                 .with_folder_picker(folder_picker(app.handle().clone()))

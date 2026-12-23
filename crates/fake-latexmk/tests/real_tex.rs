@@ -1,6 +1,6 @@
 //! Integration test that compiles every project in `fixtures/test-projects/` with real TeX Live
-//! (`latexmk`) and verifies its `expected.json` (PDF text, page count, citations, raster figures,
-//! SyncTeX, diagnostics, and timeout/cancel process cleanup). Security projects run in
+//! (`latexmk`), using the app's own build command inside its sandbox, and verifies its `expected.json` (PDF text, page count, citations, raster figures,
+//! SyncTeX, diagnostics, timeouts and cancelling). Security projects run in
 //! `tests/security.rs` instead.
 //!
 //! Skips cleanly with a clear message when TeX tools are not installed, unless
@@ -8,34 +8,35 @@
 //! <project>/<main>` once checked, so `scripts/tex/verify.mjs` (the CI job) can tell that none was skipped.
 
 use fake_latexmk::diagnostics::{Severity, parse_diagnostics};
-use fake_latexmk::projects::{Category, Outcome, TestProject, load_all_projects, mirror_subdirs, stage_project};
-use fake_latexmk::runner::{RunOutcome, is_process_group_alive, run_compiler};
+use fake_latexmk::projects::{Category, Outcome, TestProject, load_all_projects, stage_project};
 use fake_latexmk::tools::{find_tools, tex_required};
 use pendulum_core::process::ToolchainSearch;
+use pendulum_core::sandbox::{End, Limits};
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Command;
+use std::sync::OnceLock;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, OnceLock};
 use std::thread;
-use std::time::{Duration, Instant};
+use std::time::Duration;
+use support::{BuildFolders, app_build};
+
+mod support;
 
 struct TexTools {
-    latexmk: PathBuf,
     pdftotext: PathBuf,
     pdfinfo: PathBuf,
     pdfimages: PathBuf,
     synctex: PathBuf,
 }
 
-/// Programs latexmk starts for the test projects. Checked up front so a missing one is named.
-const LATEXMK_PROGRAMS: [&str; 4] = ["pdflatex", "xelatex", "bibtex", "biber"];
+/// What builds the test projects: latexmk and the programs it starts. Checked up front so a missing one is named.
+const BUILD_PROGRAMS: [&str; 5] = ["latexmk", "pdflatex", "xelatex", "bibtex", "biber"];
 
 fn discover_tex_tools(dirs: &[PathBuf]) -> Result<TexTools, Vec<&'static str>> {
-    let direct = ["latexmk", "pdftotext", "pdfinfo", "pdfimages", "synctex"];
-    let mut it = find_tools(&[&direct[..], &LATEXMK_PROGRAMS[..]].concat(), dirs)?.into_iter();
+    let direct = ["pdftotext", "pdfinfo", "pdfimages", "synctex"];
+    let mut it = find_tools(&[&direct[..], &BUILD_PROGRAMS[..]].concat(), dirs)?.into_iter();
     Ok(TexTools {
-        latexmk: it.next().unwrap(),
         pdftotext: it.next().unwrap(),
         pdfinfo: it.next().unwrap(),
         pdfimages: it.next().unwrap(),
@@ -83,7 +84,8 @@ fn detects_the_installed_toolchain() {
     if cached_tex_tools().is_none() {
         return;
     }
-    let toolchain = detect(&ToolchainSearch::from_environment());
+    let search = ToolchainSearch::from_environment();
+    let toolchain = detect(&search);
     let settings = ProjectSettings {
         file: "pendulum.json".into(),
         main_file: Some("main.tex".into()),
@@ -94,9 +96,9 @@ fn detects_the_installed_toolchain() {
         writable: true,
         issues: vec![],
     };
-    let status = toolchain.status(&settings);
+    let status = toolchain.status(&settings, &toolchain.check_isolation(&search));
     eprintln!("{}", serde_json::to_string_pretty(&status).unwrap());
-    assert!(status.compatible, "{:?}", status.issues);
+    assert!(status.compatible && status.isolated, "{:?}", status.issues);
     assert!(status.distribution.as_ref().is_some_and(|d| d.supported), "{:?}", status.distribution);
     for program in [Program::Latexmk, Program::Pdflatex, Program::Synctex] {
         let tool = toolchain.tool_status(program);
@@ -210,23 +212,18 @@ fn verify_project(project: &TestProject, tools: &TexTools) {
     for main in &exp.mains {
         let work = tempfile::tempdir().unwrap();
         stage_project(project, work.path()).expect("stage project");
-        let build_dir = work.path().join("build");
-        mirror_subdirs(work.path(), &build_dir).expect("mirror subdirs");
-
-        let args = vec![
-            "-norc".to_string(),
-            exp.engine.latexmk_flag().to_string(),
-            "-synctex=1".to_string(),
-            "-interaction=nonstopmode".to_string(),
-            "-halt-on-error".to_string(),
-            "-file-line-error".to_string(),
-            "-outdir=build".to_string(),
-            main.clone(),
-        ];
+        let build_root = tempfile::tempdir().unwrap();
+        let folders = BuildFolders::create(build_root.path(), work.path());
+        let build_dir = folders.output.clone();
 
         let timeout = Duration::from_millis(exp.timeout_ms.unwrap_or(180_000));
-        let outcome = run_compiler(&tools.latexmk, &args, work.path(), timeout, None)
-            .unwrap_or_else(|e| panic!("{}/{main}: failed to run latexmk: {e}", exp.name));
+        let build = |time, cancel: &AtomicBool| {
+            let limits = Limits { time, ..Limits::default() };
+            app_build(work.path(), main, exp.engine, false, &folders, &limits, cancel)
+        };
+        let done = build(timeout, &AtomicBool::new(false));
+        let stdout = String::from_utf8_lossy(&done.stdout).into_owned();
+        let stderr = String::from_utf8_lossy(&done.stderr).into_owned();
 
         let stem = Path::new(main).file_stem().unwrap().to_str().unwrap();
         let pdf_path = build_dir.join(format!("{stem}.pdf"));
@@ -234,31 +231,28 @@ fn verify_project(project: &TestProject, tools: &TexTools) {
         match exp.outcome {
             Outcome::Blocked => panic!("{}: security projects run in tests/security.rs", exp.name),
             Outcome::Timeout => {
-                let RunOutcome::TimedOut { pgid, elapsed, .. } = outcome else {
-                    panic!("{}/{main}: expected TimedOut, got {outcome:?}", exp.name);
-                };
-                assert!(elapsed < timeout + Duration::from_secs(3), "{}/{main}: timeout took {elapsed:?}", exp.name);
-                assert_process_group_dead(pgid, &exp.name);
+                assert_eq!(done.end, End::TimedOut, "{}/{main}\n{stdout}", exp.name);
+                assert!(
+                    done.elapsed < timeout + Duration::from_secs(3),
+                    "{}/{main}: timeout took {:?}",
+                    exp.name,
+                    done.elapsed
+                );
                 assert!(!pdf_path.is_file(), "{}/{main}: should not produce PDF on timeout", exp.name);
 
-                // Also verify explicit cancellation kills the real TeX process group cleanly.
-                let cancel = Arc::new(AtomicBool::new(false));
-                let flag = Arc::clone(&cancel);
-                let stopper = thread::spawn(move || {
-                    thread::sleep(Duration::from_millis(300));
-                    flag.store(true, Ordering::SeqCst);
+                // `tests/sandbox.rs` checks that stopping a build leaves no process behind.
+                let cancel = AtomicBool::new(false);
+                thread::scope(|threads| {
+                    threads.spawn(|| {
+                        thread::sleep(Duration::from_millis(300));
+                        cancel.store(true, Ordering::SeqCst);
+                    });
+                    assert_eq!(build(Duration::from_secs(10), &cancel).end, End::Cancelled, "{}/{main}", exp.name);
                 });
-                let cancelled =
-                    run_compiler(&tools.latexmk, &args, work.path(), Duration::from_secs(10), Some(cancel)).unwrap();
-                stopper.join().unwrap();
-                let RunOutcome::Cancelled { pgid: cancel_pgid, .. } = cancelled else {
-                    panic!("{}/{main}: expected Cancelled, got {cancelled:?}", exp.name);
-                };
-                assert_process_group_dead(cancel_pgid, &exp.name);
             }
             Outcome::Error => {
-                let RunOutcome::Exited { code, stdout, .. } = outcome else {
-                    panic!("{}/{main}: expected Exited error, got {outcome:?}", exp.name);
+                let End::Exited(code) = done.end else {
+                    panic!("{}/{main}: expected latexmk to exit, got {:?}", exp.name, done.end);
                 };
                 assert_ne!(code, Some(0), "{}/{main}: expected non-zero exit code", exp.name);
                 if !exp.expect_pdf {
@@ -287,8 +281,8 @@ fn verify_project(project: &TestProject, tools: &TexTools) {
                 }
             }
             Outcome::Success => {
-                let RunOutcome::Exited { code, stdout, stderr, .. } = outcome else {
-                    panic!("{}/{main}: expected Exited success, got {outcome:?}", exp.name);
+                let End::Exited(code) = done.end else {
+                    panic!("{}/{main}: expected latexmk to exit, got {:?}", exp.name, done.end);
                 };
                 assert_eq!(
                     code,
@@ -495,12 +489,4 @@ fn verify_synctex(synctex: &Path, work: &Path, build_dir: &Path, pdf: &Path, rel
 
 fn extract_field<'a>(text: &'a str, prefix: &str) -> Option<&'a str> {
     text.lines().find_map(|l| l.strip_prefix(prefix).map(str::trim))
-}
-
-fn assert_process_group_dead(pgid: u32, name: &str) {
-    let deadline = Instant::now() + Duration::from_millis(500);
-    while is_process_group_alive(pgid) && Instant::now() < deadline {
-        thread::sleep(Duration::from_millis(10));
-    }
-    assert!(!is_process_group_alive(pgid), "{name}: stray process remained in process group {pgid}");
 }

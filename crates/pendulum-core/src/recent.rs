@@ -4,11 +4,10 @@
 //! The UI can only reopen folders listed here: a path it sends must match an entry exactly, so it
 //! can't open a folder the user never picked.
 
-use crate::atomic;
-use crate::error::{CoreError, ErrorCode};
+use crate::appdata;
+use crate::error::CoreError;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
-use std::fs;
 use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
 use ts_rs::TS;
@@ -89,26 +88,16 @@ impl RecentStore {
         self.write(projects)
     }
 
-    fn file(&self) -> PathBuf {
-        self.dir.join(RECENT_FILE)
-    }
-
     fn read(&self) -> Vec<StoredProject> {
         // A damaged or newer file is replaced on the next write: it only holds shortcuts.
-        fs::read(self.file())
-            .ok()
-            .and_then(|bytes| serde_json::from_slice::<Stored>(&bytes).ok())
+        appdata::read::<Stored>(&self.dir, RECENT_FILE)
             .filter(|stored| stored.version == RECENT_VERSION)
             .map(|stored| stored.projects)
             .unwrap_or_default()
     }
 
-    /// Write the whole list through a temporary file, so it is never left half-written.
     fn write(&self, projects: Vec<StoredProject>) -> Result<(), CoreError> {
-        let io = |_| CoreError::new(ErrorCode::Io, "the recent projects list could not be saved");
         let stored = Stored { version: RECENT_VERSION, projects };
-        let text = serde_json::to_vec_pretty(&stored)
-            .map_err(|_| CoreError::new(ErrorCode::Io, "recent projects did not serialize"))?;
-        atomic::write(&self.file(), &text).map_err(io)
+        appdata::write(&self.dir, RECENT_FILE, &stored, "the recent projects list")
     }
 }

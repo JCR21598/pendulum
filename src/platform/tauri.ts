@@ -143,6 +143,9 @@ export function createTauriPlatform(invoke: Invoke, diagnostics: DiagnosticsMode
     async updateSettings(update) {
       return expectKind(await call({ command: "project.updateSettings", args: update }), "workspace").data;
     },
+    async setBuildTrust(trusted) {
+      return expectKind(await call({ command: "project.setBuildTrust", args: { trusted } }), "workspace").data;
+    },
     async detectToolchain() {
       return expectKind(await call({ command: "toolchain.detect" }), "toolchain").data;
     },

@@ -62,6 +62,8 @@ export interface Platform {
   forgetRecentProject(path: string): Promise<RecentProject[]>;
   /** Change the project's shared settings (`pendulum.json`). */
   updateSettings(update: SettingsUpdate): Promise<WorkspaceInfo>;
+  /** Trust the open project's own build settings, or stop. Kept on this computer only. */
+  setBuildTrust(trusted: boolean): Promise<WorkspaceInfo>;
   detectToolchain(): Promise<ToolchainStatus>;
   /**
    * From now on, call `handler` when the user quits the app or closes its window, which then stays

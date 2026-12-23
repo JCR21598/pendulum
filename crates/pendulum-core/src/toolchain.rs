@@ -5,7 +5,11 @@
 //! else: no document is read or built. Executables are kept as absolute [`PathBuf`]s found in
 //! known folders, and the UI only ever sees them as text to show.
 
+use crate::biber;
+use crate::build::{BIBER_BLOCKED, TexInstallation};
+use crate::error::CoreError;
 use crate::process::{Program, ToolchainSearch, authorize, find_program, parse_version, run_at};
+use crate::sandbox;
 use crate::settings::{Bibliography, Engine, ProjectSettings};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
@@ -29,6 +33,9 @@ pub struct ToolchainStatus {
     /// latexmk and at least one engine run, and that engine isn't from a release older than
     /// Pendulum supports, so some project can be built.
     pub compatible: bool,
+    /// Builds can run in the sandbox on this computer. When not, every build is refused, and
+    /// `issues` says which protection is missing.
+    pub isolated: bool,
     /// What stops or limits building this project, most serious first.
     pub issues: Vec<ToolchainIssue>,
 }
@@ -158,6 +165,12 @@ pub fn detect(search: &ToolchainSearch) -> Toolchain {
 }
 
 fn probe(program: Program, exe: &Path, search: &ToolchainSearch) -> Result<String, String> {
+    #[cfg(windows)]
+    if program == Program::Biber
+        && let Some(version) = biber::prepared_version(exe)
+    {
+        return Ok(version);
+    }
     let invocation = authorize(program.name(), program.version_args()).expect("version probes are on the allowlist");
     run_at(exe, &invocation, search).map_err(|e| e.message)
 }
@@ -234,15 +247,37 @@ impl Toolchain {
         (!same && others).then(|| format!("the TeX installation in {}", folder.display()))
     }
 
+    /// Check that builds with this installation can be isolated, by trying the sandbox and finding
+    /// the folders to open to it.
+    pub fn check_isolation(&self, search: &ToolchainSearch) -> Result<(), CoreError> {
+        sandbox::check()?;
+        if self.ready(Program::Latexmk) {
+            let tex = TexInstallation::locate(self, search)?;
+            sandbox::check_programs(&tex.folders)?;
+        }
+        Ok(())
+    }
+
+    /// Whether the engines come from MiKTeX, which the sandbox doesn't support yet: it installs
+    /// packages and writes its own logs and databases during builds.
+    pub(crate) fn is_miktex(&self) -> bool {
+        self.installation(Program::Pdflatex).is_some_and(|(_, d)| d.kind == DistributionKind::Miktex)
+    }
+
     /// The status to show, with what stands in the way of building a project with `settings`.
-    pub fn status(&self, settings: &ProjectSettings) -> ToolchainStatus {
+    /// `isolation` is what [`Self::check_isolation`] found.
+    pub fn status(&self, settings: &ProjectSettings, isolation: &Result<(), CoreError>) -> ToolchainStatus {
         let engine = engine_program(settings.engine);
         let installation = self.installation(engine);
         let tools = Program::ALL.into_iter().map(|p| self.tool_status(p)).collect();
-        let mut issues = self.issues(settings, engine, installation.as_ref());
+        let mut issues = self.issues(settings, engine, installation.as_ref(), isolation.is_ok());
+        if let Err(problem) = isolation {
+            let message = problem.message.clone();
+            issues.push(ToolchainIssue { severity: Severity::Error, setting: None, program: None, message });
+        }
         issues.sort_by_key(|i| i.severity != Severity::Error);
         let distribution = installation.map(|(_, d)| d);
-        ToolchainStatus { distribution, tools, compatible: self.compatible(), issues }
+        ToolchainStatus { distribution, tools, compatible: self.compatible(), isolated: isolation.is_ok(), issues }
     }
 
     fn issues(
@@ -250,6 +285,7 @@ impl Toolchain {
         settings: &ProjectSettings,
         engine: Program,
         installation: Option<&(Program, Distribution)>,
+        isolated: bool,
     ) -> Vec<ToolchainIssue> {
         let kind = installation.map(|(_, d)| d.kind);
         let mut issues = Vec::new();
@@ -332,9 +368,9 @@ impl Toolchain {
         }
 
         let bibtex = self.ready(Program::Bibtex);
-        let biber = self.ready(Program::Biber);
+        let biber_ready = self.ready(Program::Biber);
         let chosen = match settings.bibliography {
-            Bibliography::Bibtex => Some((Program::Bibtex, "BibTeX", "Biber", biber)),
+            Bibliography::Bibtex => Some((Program::Bibtex, "BibTeX", "Biber", biber_ready)),
             Bibliography::Biber => Some((Program::Biber, "Biber", "BibTeX", bibtex)),
             Bibliography::Auto | Bibliography::None => None,
         };
@@ -353,8 +389,30 @@ impl Toolchain {
                 format!("{problem} {}{instead}.", package_hint(kind, program).trim_end_matches('.')),
             );
         }
+        // Checking the isolation prepares Biber for it, so only a check that passed says anything.
+        let blocked = isolated
+            && self.ready(Program::Latexmk)
+            && self.path(Program::Biber).is_some_and(|path| !biber::can_build(path));
+        if blocked {
+            let way_out = "If the document uses biblatex, give it the option backend=bibtex";
+            match settings.bibliography {
+                Bibliography::Biber => add(
+                    Severity::Error,
+                    Some("bibliography"),
+                    Some(Program::Biber),
+                    format!("{BIBER_BLOCKED} {way_out} and switch the bibliography to BibTeX."),
+                ),
+                Bibliography::Auto => add(
+                    Severity::Warning,
+                    None,
+                    Some(Program::Biber),
+                    format!("{BIBER_BLOCKED} Documents that need it won't get a bibliography. {way_out}."),
+                ),
+                Bibliography::Bibtex | Bibliography::None => {}
+            }
+        }
         if settings.bibliography == Bibliography::Auto {
-            match (bibtex, biber) {
+            match (bibtex, biber_ready) {
                 (false, false) => add(
                     Severity::Warning,
                     Some("bibliography"),

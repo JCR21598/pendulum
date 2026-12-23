@@ -105,6 +105,10 @@ pub enum Request {
     /// Change the shared settings in `pendulum.json`.
     #[serde(rename = "project.updateSettings")]
     ProjectUpdateSettings(SettingsUpdate),
+    /// Trust the open project's own build settings (its `.latexmkrc` and shell escape), or stop
+    /// trusting them. Kept on this computer, not in the project. Builds stay in the sandbox.
+    #[serde(rename = "project.setBuildTrust")]
+    ProjectSetBuildTrust(TrustArgs),
     /// Find the local TeX installation (latexmk, engines, BibTeX, Biber, SyncTeX), probe each
     /// program's version without building anything, and check it against the project's settings.
     #[serde(rename = "toolchain.detect")]
@@ -157,6 +161,12 @@ pub struct MoveArgs {
 pub struct ProjectArgs {
     /// A project folder's absolute path, exactly as `project.recent` lists it.
     pub path: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct TrustArgs {
+    pub trusted: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS, JsonSchema)]
@@ -216,6 +226,8 @@ pub struct WorkspaceInfo {
     /// The compiled PDF for the main file, relative to the build output folder.
     pub pdf_file: Option<String>,
     pub settings: ProjectSettings,
+    /// Whether the user trusts this project's own build settings (see [`crate::trust`]).
+    pub build_trusted: bool,
     /// Whether edits are saved by themselves. Not in the bundled sample, which is part of the app.
     pub autosave: bool,
 }
@@ -384,6 +396,7 @@ impl Request {
             }
             Request::WorkspaceOpen
             | Request::ToolchainDetect
+            | Request::ProjectSetBuildTrust(_)
             | Request::ProjectChoose
             | Request::ProjectRecent
             | Request::RecoveryList

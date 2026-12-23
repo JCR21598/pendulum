@@ -5,6 +5,10 @@
 //! - it runs without a shell, with a cleared environment (`shell_escape=f` set), no stdin,
 //!   capped output and a timeout that kills its whole process group.
 //!
+//! Builds are the one exception to the fixed arguments: [`crate::build`] makes up latexmk's, and runs
+//! it inside [`crate::sandbox`]. The programs run here only print versions or folder names and never
+//! read a project, so they run outside it.
+//!
 //! No command in the contract lets the UI name a program or pass arguments.
 
 use crate::error::{CoreError, ErrorCode};
@@ -84,8 +88,10 @@ pub const ALLOWLIST: &[(Program, &[&[&str]])] = &[
     (Program::Synctex, &[&["version"]]),
 ];
 
-/// Environment variables passed through to child processes. Everything else is cleared.
-const PASSTHROUGH_ENV: &[&str] = &["HOME", "USERPROFILE", "SystemRoot", "TEMP", "TMP", "TMPDIR", "LANG", "LC_ALL"];
+/// Environment variables passed through to child processes. Everything else is cleared. TeX Live's
+/// script launcher on Windows, which starts latexmk, fails without `windir`.
+const PASSTHROUGH_ENV: &[&str] =
+    &["HOME", "USERPROFILE", "SystemRoot", "windir", "TEMP", "TMP", "TMPDIR", "LANG", "LC_ALL"];
 
 /// Largest stdout the core keeps from a child process.
 const MAX_OUTPUT_BYTES: u64 = 64 * 1024;
@@ -201,15 +207,72 @@ pub fn run(invocation: &Invocation, search: &ToolchainSearch) -> Result<String, 
 /// [`find_program`] found for it. The path and arguments go to the OS as separate values, never
 /// through a shell, so spaces and non-ASCII characters in them need no quoting.
 pub fn run_at(exe: &Path, invocation: &Invocation, search: &ToolchainSearch) -> Result<String, CoreError> {
-    let failed = |why: String| CoreError::new(ErrorCode::ProcessFailed, why);
     let name = invocation.program.name();
     let file_name = invocation.program.file_name();
     if !exe.is_absolute() || exe.file_name().and_then(|n| n.to_str()) != Some(file_name.as_str()) {
         return Err(CoreError::new(ErrorCode::ProcessRejected, format!("{} is not {name}", exe.display())));
     }
 
+    let args: Vec<&str> = invocation.args.iter().map(String::as_str).collect();
+    run_program(exe, name, &args, &[], search)
+}
+
+/// Have Biber unpack itself into `dir`, which it does before it prints its version.
+#[cfg(windows)]
+pub(crate) fn print_version_unpacking_to(biber: &Path, dir: &Path) -> Result<String, CoreError> {
+    let search = ToolchainSearch { dirs: Vec::new(), timeout: Duration::from_secs(120) };
+    run_program(biber, "biber", &["--version"], &[("PAR_GLOBAL_TMPDIR", dir)], &search)
+}
+
+/// Where a TeX installation keeps its packages, fonts and settings.
+#[derive(Debug, Default)]
+pub(crate) struct TexmfTrees {
+    /// Folders of the installation itself.
+    pub shared: Vec<PathBuf>,
+    /// The user's own packages (`TEXMFHOME`), which need not exist.
+    pub home: Option<PathBuf>,
+}
+
+/// Ask `kpsewhich`, from the first of `bins` that has it, for the folders TeX reads.
+pub(crate) fn texmf_trees(bins: &[PathBuf], search: &ToolchainSearch) -> Result<TexmfTrees, CoreError> {
+    let file_name = if cfg!(windows) { "kpsewhich.exe" } else { "kpsewhich" };
+    let exe = bins.iter().map(|d| d.join(file_name)).find(|p| is_executable(p)).ok_or_else(|| {
+        CoreError::new(
+            ErrorCode::ProcessFailed,
+            "kpsewhich, which says where LaTeX packages are, isn't in the TeX installation",
+        )
+    })?;
+    // The answer is a search path: names it doesn't know come back as they were asked.
+    let expand = |variables: &str| -> Result<Vec<PathBuf>, CoreError> {
+        let out = run_program(&exe, "kpsewhich", &[&format!("--expand-braces={variables}")], &[], search)?;
+        let dirs = std::env::split_paths(out.trim()).map(|p| match p.to_str().and_then(|p| p.strip_prefix("!!")) {
+            Some(rest) => PathBuf::from(rest),
+            None => p,
+        });
+        Ok(dirs.filter(|p| p.is_absolute()).collect())
+    };
+    let separator = if cfg!(windows) { ";" } else { ":" };
+    let shared = ["TEXMFROOT", "TEXMFDIST", "TEXMFLOCAL", "TEXMFSYSVAR", "TEXMFSYSCONFIG", "TEXMFDEBIAN"]
+        .map(|v| format!("${v}"))
+        .join(separator);
+    Ok(TexmfTrees { shared: expand(&shared)?, home: expand("$TEXMFHOME")?.into_iter().next() })
+}
+
+/// Start `exe` outside the sandbox with a cleared environment apart from `env`, and return its stdout.
+fn run_program(
+    exe: &Path,
+    name: &str,
+    args: &[&str],
+    env: &[(&str, &Path)],
+    search: &ToolchainSearch,
+) -> Result<String, CoreError> {
+    let failed = |why: String| CoreError::new(ErrorCode::ProcessFailed, why);
     let mut cmd = Command::new(exe);
-    cmd.args(&invocation.args).env_clear().stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::null());
+    cmd.args(args).env_clear().stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::null());
+    // Not wherever the app was started: Windows locks the folder a program runs in until it ends.
+    if let Some(dir) = exe.parent() {
+        cmd.current_dir(dir);
+    }
     if let Ok(path) = std::env::join_paths(&search.dirs) {
         cmd.env("PATH", path);
     }
@@ -220,6 +283,7 @@ pub fn run_at(exe: &Path, invocation: &Invocation, search: &ToolchainSearch) -> 
     }
     // Untrusted projects must never run shell commands from TeX (\write18).
     cmd.env("shell_escape", "f");
+    cmd.envs(env.iter().copied());
     #[cfg(unix)]
     {
         use std::os::unix::process::CommandExt;
