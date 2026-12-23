@@ -2,6 +2,7 @@
 //! sends is a plain `/`-separated relative path that must resolve, after following symlinks, inside it.
 
 use crate::error::{CoreError, ErrorCode};
+use crate::files::{version_of, version_read};
 use cap_fs_ext::{DirExt, FollowSymlinks, OpenOptionsFollowExt};
 use cap_std::ambient_authority;
 use cap_std::fs::{Dir, OpenOptions};
@@ -12,7 +13,7 @@ use std::path::{Component, Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 
 mod entries;
-pub use entries::{EntryKind, Listing, MAX_LIST_ENTRIES};
+pub use entries::{EntryKind, Listing, MAX_LIST_ENTRIES, StrandedEntry};
 
 #[derive(Debug)]
 pub struct Scope {
@@ -128,10 +129,31 @@ impl Scope {
         let inner = resolved
             .strip_prefix(&self.root)
             .map_err(|_| CoreError::path(format!("{rel} resolves outside the allowed folder")))?;
-        self.replace_beneath(rel, inner, contents)
+        self.replace_beneath(rel, inner, contents, None)
     }
 
-    fn replace_beneath(&self, rel: &str, inner: &Path, contents: &[u8]) -> Result<(), CoreError> {
+    /// [`Scope::replace`], only if the file's contents are still `version` (see
+    /// [`crate::files::version_of`]); otherwise it fails with `changedOnDisk` and leaves the file
+    /// alone. A file that already holds `contents` counts as written.
+    ///
+    /// The contents are checked last thing before the new file is renamed into place. Another
+    /// program that writes in the instant between the two is not noticed: file systems have no
+    /// rename that depends on what it replaces.
+    pub fn replace_version(&self, rel: &str, contents: &[u8], version: &str) -> Result<(), CoreError> {
+        let resolved = self.resolve(rel)?;
+        let inner = resolved
+            .strip_prefix(&self.root)
+            .map_err(|_| CoreError::path(format!("{rel} resolves outside the allowed folder")))?;
+        self.replace_beneath(rel, inner, contents, Some(version))
+    }
+
+    fn replace_beneath(
+        &self,
+        rel: &str,
+        inner: &Path,
+        contents: &[u8],
+        version: Option<&str>,
+    ) -> Result<(), CoreError> {
         let (parent, file_name) = self.parent_beneath(rel, inner)?;
         let dir = parent.as_ref().unwrap_or(&self.dir);
         let io = |e: io::Error| match e.kind() {
@@ -148,16 +170,40 @@ impl Scope {
             return Err(CoreError::path(format!("{rel} is not a regular file inside the allowed folder")));
         }
 
+        // Whether the file still needs writing: an error if it is gone or not `version`.
+        let check = || -> Result<bool, CoreError> {
+            let Some(version) = version else {
+                // Gone since: renaming onto the name now would bring back a deleted file.
+                return dir.symlink_metadata(&file_name).map(|_| true).map_err(opened(rel));
+            };
+            let mut options = OpenOptions::new();
+            options.read(true).follow(FollowSymlinks::No);
+            let current = dir.open_with(&file_name, &options).map_err(opened(rel))?.into_std();
+            let current = version_read(current)
+                .map_err(|_| CoreError::new(ErrorCode::Io, format!("{rel} could not be read before saving")))?;
+            if current == version {
+                Ok(true)
+            } else if current == version_of(contents) {
+                Ok(false)
+            } else {
+                Err(CoreError::new(ErrorCode::ChangedOnDisk, format!("{rel} was changed on disk by something else")))
+            }
+        };
+        if !check()? {
+            return Ok(());
+        }
+
         let (temp_name, mut temp) = create_temp(dir, &file_name).map_err(io)?;
         let written = temp
             .write_all(contents)
             .and_then(|()| temp.sync_all())
             .and_then(|()| dir.set_permissions(&temp_name, target.permissions()))
-            .and_then(|()| dir.rename(&temp_name, dir, &file_name));
-        if written.is_err() {
-            let _ = dir.remove_file(&temp_name);
-        }
-        written.map_err(io)
+            .map_err(io)
+            .and_then(|()| check()) // again, now that the slow part is done
+            .and_then(|needed| if needed { dir.rename(&temp_name, dir, &file_name).map_err(io) } else { Ok(()) });
+        // After a rename there is nothing left at this name.
+        let _ = dir.remove_file(&temp_name);
+        written
     }
 
     /// The folder that holds `inner`, opened beneath the root without following symlinks (`None`
@@ -298,7 +344,7 @@ mod tests {
         let resolved = scope.resolve("main.tex").unwrap();
         fs::remove_file(project.path().join("main.tex")).unwrap();
         symlink(outside.path().join("main.tex"), project.path().join("main.tex")).unwrap();
-        let err = scope.replace_beneath("main.tex", checked(&scope, &resolved), b"new").unwrap_err();
+        let err = scope.replace_beneath("main.tex", checked(&scope, &resolved), b"new", None).unwrap_err();
         assert_eq!(err.code, ErrorCode::PathRejected);
         assert_eq!(fs::read_to_string(outside.path().join("main.tex")).unwrap(), "secret");
     }
@@ -309,7 +355,7 @@ mod tests {
         let resolved = scope.resolve("chapters/intro.tex").unwrap();
         fs::remove_dir_all(project.path().join("chapters")).unwrap();
         symlink(outside.path(), project.path().join("chapters")).unwrap();
-        let err = scope.replace_beneath("chapters/intro.tex", checked(&scope, &resolved), b"new").unwrap_err();
+        let err = scope.replace_beneath("chapters/intro.tex", checked(&scope, &resolved), b"new", None).unwrap_err();
         assert_eq!(err.code, ErrorCode::PathRejected);
         assert_eq!(fs::read_to_string(outside.path().join("intro.tex")).unwrap(), "secret");
         assert_eq!(fs::read_dir(outside.path()).unwrap().count(), 2, "no temporary file left outside");

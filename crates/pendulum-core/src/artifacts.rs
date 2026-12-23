@@ -3,17 +3,18 @@
 //! `npm run contract` to regenerate them.
 
 use crate::contract::{
-    CloseArgs, CloseStep, DiagnosticsReport, FileArgs, FolderEntry, FolderListing, MoveArgs, ProjectArgs, Request,
-    Response, TextFile, TrustArgs, WorkspaceInfo,
+    CloseArgs, CloseStep, CopyArgs, DiagnosticsReport, FileArgs, FolderEntry, FolderListing, IdArgs, MoveArgs,
+    ProjectArgs, Recovery, Request, Response, TextFile, TrustArgs, WorkspaceInfo, WrittenFile,
 };
 use crate::error::{CoreError, ErrorCode};
 use crate::process::Program;
 use crate::qa::{
-    QaCompile, QaCompileStatus, QaDiagnostic, QaEditArgs, QaOpenFile, QaPdf, QaPdfStatus, QaReply, QaSaveArgs,
-    QaSeverity, QaState, QaStateArgs, QaUiCommand, QaWindow,
+    QaCompile, QaCompileStatus, QaDiagnostic, QaEditArgs, QaOpenFile, QaPdf, QaPdfStatus, QaRecoverAction,
+    QaRecoverArgs, QaReply, QaSaveArgs, QaSeverity, QaState, QaStateArgs, QaUiCommand, QaWindow,
 };
 use crate::recent::RecentProject;
-use crate::scope::EntryKind;
+use crate::recovery::{DiskState, RecoveryEdit, RecoveryWrite};
+use crate::scope::{EntryKind, StrandedEntry};
 use crate::settings::{Bibliography, Engine, ProjectSettings, SettingsIssue, SettingsUpdate};
 use crate::toolchain::{
     Distribution, DistributionKind, Severity, ToolState, ToolStatus, ToolchainIssue, ToolchainStatus,
@@ -30,6 +31,9 @@ pub fn typescript_bindings() -> String {
     let decls = [
         Request::decl(&cfg),
         FileArgs::decl(&cfg),
+        CopyArgs::decl(&cfg),
+        IdArgs::decl(&cfg),
+        RecoveryWrite::decl(&cfg),
         MoveArgs::decl(&cfg),
         ProjectArgs::decl(&cfg),
         TrustArgs::decl(&cfg),
@@ -48,6 +52,11 @@ pub fn typescript_bindings() -> String {
         EntryKind::decl(&cfg),
         RecentProject::decl(&cfg),
         TextFile::decl(&cfg),
+        WrittenFile::decl(&cfg),
+        Recovery::decl(&cfg),
+        RecoveryEdit::decl(&cfg),
+        DiskState::decl(&cfg),
+        StrandedEntry::decl(&cfg),
         ToolchainStatus::decl(&cfg),
         ToolStatus::decl(&cfg),
         ToolState::decl(&cfg),
@@ -62,6 +71,8 @@ pub fn typescript_bindings() -> String {
         QaStateArgs::decl(&cfg),
         QaEditArgs::decl(&cfg),
         QaSaveArgs::decl(&cfg),
+        QaRecoverArgs::decl(&cfg),
+        QaRecoverAction::decl(&cfg),
         QaReply::decl(&cfg),
         QaState::decl(&cfg),
         QaOpenFile::decl(&cfg),

@@ -6,6 +6,9 @@
 //   npm run qa -- open <dir> [--main <file>]   open another project folder
 //   npm run qa -- edit <file> <line> <text>    replace a line in the editor (one past the end appends)
 //   npm run qa -- save [<file>]                save one file, or every file with unsaved changes
+//   npm run qa -- recover <id> <action>        settle an entry of the state's `recovery`: restore, keepBoth or discard
+//   npm run qa -- kill                         kill the app outright, as a crash would, and keep its run folder
+//   npm run qa -- start --resume               start again in that folder: same project, same app data
 //   npm run qa -- close [--via quit]           close the window (or quit, macOS) as the user would
 //   npm run qa -- screenshot [--out <f.png>]   save a PNG of the window (macOS)
 //   npm run qa -- ping                         pid, branch, window mode and folders of the running app
@@ -133,31 +136,35 @@ export function build({ quiet = false } = {}) {
 /**
  * Start this checkout's QA app and wait until its workspace is ready. If one is already running,
  * return it. Options: window ("invisible" | "visible"), project (folder to open instead of a copy
- * of the sample), idleSecs, build (false to skip building).
+ * of the sample), idleSecs, build (false to skip building), resume (continue the last run, after
+ * `kill` or a crash, in its folder: same project, app data and window).
  */
 export async function start(options = {}) {
   const existing = readRun();
   if (existing && isOurApp(existing.pid)) {
     return { alreadyRunning: true, ...(await command("ping", undefined, existing)) };
   }
-  if (existing) {
+  if (options.resume && !existing) throw new QaError("notRunning", "There is no earlier run to resume.");
+  if (existing && !options.resume) {
     removeRunDir(existing.runDir, existing.token); // a run that ended without qa:stop
     rmSync(runFile(), { force: true });
   }
   if (options.build !== false) build({ quiet: options.quiet });
   if (!existsSync(BINARY)) throw new QaError("build", `No QA app at ${BINARY}.`);
 
-  const token = randomBytes(24).toString("hex");
-  const runDir = mkdtempSync(join(realpathSync(os.tmpdir()), RUN_PREFIX));
+  const token = options.resume ? existing.token : randomBytes(24).toString("hex");
+  const runDir = options.resume ? existing.runDir : mkdtempSync(join(realpathSync(os.tmpdir()), RUN_PREFIX));
+  // The app writes its port to the control file, so one from an earlier start must go first.
+  rmSync(join(runDir, "control.json"), { force: true });
   writeFileSync(join(runDir, RUN_MARKER), token, { mode: 0o600 });
-  let project = options.project ? resolve(options.project) : null;
+  let project = options.resume ? existing.project : options.project ? resolve(options.project) : null;
   if (!project) {
     project = join(runDir, "sample");
     cpSync(join(ROOT, "fixtures", "sample"), project, { recursive: true });
   }
   const branch = branchName();
-  const window = options.window ?? "invisible";
-  const log = openSync(join(runDir, "app.log"), "w");
+  const window = options.window ?? (options.resume ? existing.window : "invisible");
+  const log = openSync(join(runDir, "app.log"), options.resume ? "a" : "w");
   const child = spawn(BINARY, [], {
     cwd: runDir,
     detached: true,
@@ -239,6 +246,17 @@ export async function stop({ binary = BINARY } = {}) {
   return { stopped, pid: run.pid, ...(reason ? { reason } : {}) };
 }
 
+/** Kill this checkout's QA app without warning, as a crash would. Its run folder stays, for `start({ resume: true })`. */
+export async function kill() {
+  const run = readRun();
+  if (!run || !isOurApp(run.pid)) throw new QaError("notRunning", "No QA app is running for this checkout.");
+  await send(run, "ping"); // it takes this run's token, so the pid is this run's
+  process.kill(run.pid, "SIGKILL");
+  for (let i = 0; i < 50 && isOurApp(run.pid); i++) await sleep(100);
+  if (isOurApp(run.pid)) throw new QaError("io", `Process ${run.pid} is still running.`);
+  return { killed: true, pid: run.pid, runDir: run.runDir };
+}
+
 async function main(argv) {
   const { values, positionals } = parseArgs({
     args: argv,
@@ -252,6 +270,7 @@ async function main(argv) {
       project: { type: "string" },
       idle: { type: "string" },
       "no-build": { type: "boolean", default: false },
+      resume: { type: "boolean", default: false },
     },
   });
   const [name = "start", ...rest] = positionals;
@@ -262,9 +281,12 @@ async function main(argv) {
         project: values.project && userPath(values.project),
         idleSecs: values.idle && Number(values.idle),
         build: !values["no-build"],
+        resume: values.resume,
       });
     case "stop":
       return stop();
+    case "kill":
+      return kill();
     case "build":
       build();
       return { built: BINARY };
@@ -283,6 +305,13 @@ async function main(argv) {
     }
     case "save":
       return command("save", { path: rest[0] ?? null });
+    case "recover": {
+      const [id, action] = rest;
+      if (!id || !["restore", "keepBoth", "discard"].includes(action)) {
+        throw new QaError("usage", "usage: recover <id> <restore|keepBoth|discard>");
+      }
+      return command("recover", { id, action });
+    }
     case "close":
       return command("close", { via: values.via });
     case "screenshot": {

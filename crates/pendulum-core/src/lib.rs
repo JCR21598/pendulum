@@ -6,6 +6,7 @@
 
 mod appdata;
 pub mod artifacts;
+mod atomic;
 #[cfg_attr(not(windows), allow(dead_code))]
 pub mod biber;
 pub mod build;
@@ -13,10 +14,12 @@ pub mod contract;
 pub mod dispatch;
 pub mod error;
 pub mod files;
+mod locks;
 pub mod names;
 pub mod process;
 pub mod qa;
 pub mod recent;
+pub mod recovery;
 pub mod sandbox;
 pub mod scope;
 pub mod settings;

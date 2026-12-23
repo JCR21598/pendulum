@@ -7,6 +7,7 @@ use pendulum_core::dispatch::{Core, CoreConfig, FolderPicker};
 use pendulum_core::error::{CoreError, ErrorCode};
 use pendulum_core::process::ToolchainSearch;
 use pendulum_core::recent::RecentStore;
+use pendulum_core::recovery::RecoveryStore;
 use pendulum_core::sandbox;
 use pendulum_core::trust::TrustStore;
 use std::io::Write;
@@ -99,6 +100,7 @@ pub fn sample_config(resource_dir: &std::path::Path) -> CoreConfig {
         output_root: sample.join("output"),
         main_file: None,
         toolchain: ToolchainSearch::from_environment(),
+        autosave: false, // it is part of the installed app
     }
 }
 
@@ -166,6 +168,7 @@ pub fn run() {
             let mut core = Core::new(config)
                 .map_err(|e| format!("the project could not be opened: {e}"))?
                 .with_trust(TrustStore::new(&app_data))
+                .with_recovery(RecoveryStore::new(&app_data))
                 .with_recent(RecentStore::new(app_data))
                 .with_folder_picker(folder_picker(app.handle().clone()))
                 .with_close(close_sink.sink(app.handle().clone()));

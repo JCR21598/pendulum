@@ -2,8 +2,9 @@
 import { act, cleanup, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import type { WorkspaceInfo } from "../platform";
+import type { TextFile, WorkspaceInfo } from "../platform";
 import { type Platform, PlatformError } from "../platform/platform";
+import { versionOf } from "../test/fakePlatform";
 import { type FakeProject, fakeProject } from "../test/fakeProject";
 import { PlatformProvider } from "../platform/context";
 import { Workspace } from "./Workspace";
@@ -179,7 +180,7 @@ describe("project files", () => {
     await contextMenu("chapters", /move to trash/i);
     const dialog = await screen.findByRole("dialog", { name: "Move chapters to the Trash?" });
     expect(dialog.textContent).toMatch(/everything in it/);
-    expect(dialog.textContent).toMatch(/Unsaved changes in chapters\/intro\.tex will be lost/);
+    expect(dialog.textContent).toMatch(/Unsaved changes in chapters\/intro\.tex are saved first, so they go to the Trash too/);
     expect(document.activeElement?.textContent).toBe("Cancel");
     await userEvent.click(within(dialog).getByRole("button", { name: "Cancel" }));
     expect(p.trashed).toEqual([]);
@@ -311,7 +312,7 @@ describe("late replies", () => {
 
   it("drops a file read that finishes after its folder was moved", async () => {
     const p = project();
-    const read = deferred<{ path: string; text: string }>();
+    const read = deferred<TextFile>();
     const real = p.platform.readText;
     p.platform.readText = (path) => (path === "chapters/intro.tex" ? read.promise : real(path));
     await open(p);
@@ -322,7 +323,7 @@ describe("late replies", () => {
     await userEvent.clear(input);
     await userEvent.type(input, "parts{Enter}");
     await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
-    await act(async () => read.resolve({ path: "chapters/intro.tex", text: "Intro\n" }));
+    await act(async () => read.resolve({ path: "chapters/intro.tex", text: "Intro\n", version: versionOf("Intro\n") }));
     expect(screen.queryByRole("textbox", { name: "Source: chapters/intro.tex" })).toBeNull();
     expect(await editor("main.tex")).toBeTruthy();
   });
@@ -366,7 +367,7 @@ describe("late replies", () => {
 
   it("keeps a file that finished opening just before its folder's move in the editor", async () => {
     const p = project();
-    const read = deferred<{ path: string; text: string }>();
+    const read = deferred<TextFile>();
     const moved = deferred<void>();
     const realRead = p.platform.readText;
     const realMove = p.platform.moveEntry;
@@ -379,7 +380,7 @@ describe("late replies", () => {
     const input = within(await screen.findByRole("dialog")).getByRole("textbox");
     await userEvent.clear(input);
     await userEvent.type(input, "parts{Enter}"); // the move is on its way too
-    await act(async () => read.resolve({ path: "chapters/intro.tex", text: "Intro\n" }));
+    await act(async () => read.resolve({ path: "chapters/intro.tex", text: "Intro\n", version: versionOf("Intro\n") }));
     expect(await editor("chapters/intro.tex")).toBeTruthy();
     await act(async () => moved.resolve());
     expect(await editor("parts/intro.tex")).toBeTruthy();
@@ -387,7 +388,7 @@ describe("late replies", () => {
 
   it("shows the file chosen last, even when an earlier choice finishes reading later", async () => {
     const p = project();
-    const read = deferred<{ path: string; text: string }>();
+    const read = deferred<TextFile>();
     const real = p.platform.readText;
     p.platform.readText = (path) => (path === "chapters/intro.tex" ? read.promise : real(path));
     await open(p);
@@ -395,7 +396,7 @@ describe("late replies", () => {
     await userEvent.click(await item("intro.tex")); // slow
     await userEvent.click(await item("refs.bib"));
     expect(await editor("refs.bib")).toBeTruthy();
-    await act(async () => read.resolve({ path: "chapters/intro.tex", text: "Intro\n" }));
+    await act(async () => read.resolve({ path: "chapters/intro.tex", text: "Intro\n", version: versionOf("Intro\n") }));
     expect(await editor("refs.bib")).toBeTruthy();
     expect(screen.queryByRole("textbox", { name: "Source: chapters/intro.tex" })).toBeNull();
   });

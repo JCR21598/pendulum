@@ -28,6 +28,7 @@ fn harness() -> Harness {
         output_root: output.path().into(),
         main_file: None,
         toolchain: ToolchainSearch::new(vec![]),
+        autosave: true,
     })
     .unwrap();
     let app = pendulum_desktop::register_commands(mock_builder()).build(mock_context(noop_assets())).unwrap();
@@ -135,12 +136,10 @@ fn qa_replies_are_forbidden_in_a_normal_session() {
 #[test]
 fn saves_reach_the_project_through_the_core() {
     let h = harness();
-    let reply = invoke(
-        &h,
-        "core_call",
-        json!({ "request": { "command": "file.writeText", "args": { "path": "main.tex", "text": "\\section{Saved}" } } }),
-    );
+    let version = pendulum_core::files::version_of(b"\\documentclass{article}");
+    let args = json!({ "path": "main.tex", "text": "\\section{Saved}", "version": version });
+    let reply = invoke(&h, "core_call", json!({ "request": { "command": "file.writeText", "args": args } }));
     let InvokeResponseBody::Json(text) = reply.unwrap() else { panic!("expected JSON") };
-    assert_eq!(serde_json::from_str::<Value>(&text).unwrap()["kind"], "ack");
+    assert_eq!(serde_json::from_str::<Value>(&text).unwrap()["kind"], "written");
     assert_eq!(std::fs::read_to_string(h._project.path().join("main.tex")).unwrap(), "\\section{Saved}");
 }
