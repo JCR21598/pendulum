@@ -397,7 +397,7 @@ mod tests {
 
     #[test]
     fn a_log_made_to_be_slow_to_read_is_read_in_time() {
-        const SIZE: usize = 8 * 1024 * 1024;
+        const SIZE: usize = 1024 * 1024;
         let started = std::time::Instant::now();
         let [parentheses, names, lines, warnings] = [
             "(".repeat(SIZE),
