@@ -169,6 +169,26 @@ mod running {
     }
 
     #[test]
+    fn stops_a_program_when_told_to() {
+        // The second one is done itself, but left a child holding its output open.
+        for script in ["/bin/sleep 30", "/bin/sleep 30 &"] {
+            let dir = fake_latexmk(script);
+            let search = ToolchainSearch::new(vec![dir.path().to_path_buf()]);
+            let started = std::time::Instant::now();
+            let status = std::thread::scope(|threads| {
+                threads.spawn(|| {
+                    std::thread::sleep(Duration::from_millis(300));
+                    search.cancel.cancel();
+                });
+                latexmk(&search)
+            });
+            assert!(started.elapsed() < Duration::from_secs(5), "{script}");
+            assert_eq!(status.problem.as_deref(), Some("latexmk was stopped"), "{script}");
+            assert_eq!(latexmk(&search).problem.as_deref(), Some("latexmk was stopped"), "none starts after that");
+        }
+    }
+
+    #[test]
     fn programs_run_in_their_own_folder() {
         use pendulum_core::process::run_at;
         let dir = fake_latexmk("pwd -P");

@@ -1,7 +1,9 @@
 //! The dispatcher end to end: raw JSON in, typed reply or typed error out. This is the single
 //! entry point every transport (Tauri IPC today) calls.
 
-use pendulum_core::contract::{CloseStep, DiagnosticsReport, Reply, Response, WrittenFile};
+use pendulum_core::contract::{
+    CloseStep, DiagnosticsReport, ProjectEvent, Reply, Response, SessionEvent, ToolchainProgress, WrittenFile,
+};
 use pendulum_core::dispatch::{Core, CoreConfig};
 use pendulum_core::error::ErrorCode;
 use pendulum_core::files::version_of;
@@ -10,6 +12,7 @@ use pendulum_core::toolchain::ToolState;
 use serde_json::json;
 use std::fs;
 use std::sync::{Arc, Mutex};
+use std::time::Duration;
 
 struct Fixture {
     _project: tempfile::TempDir,
@@ -35,6 +38,11 @@ fn fixture() -> Fixture {
     Fixture { _project: project, _output: output, config }
 }
 
+/// Send a request the way the UI does once it has loaded the open project.
+fn send(core: &Core, request: serde_json::Value) -> Result<Reply, pendulum_core::error::CoreError> {
+    core.handle_value(Some(core.session()), request)
+}
+
 fn json_reply(reply: Reply) -> Response {
     match reply {
         Reply::Json(r) => r,
@@ -46,8 +54,7 @@ fn json_reply(reply: Reply) -> Response {
 fn opens_the_workspace() {
     let f = fixture();
     let core = Core::new(f.config.clone()).unwrap();
-    let Response::Workspace(info) = json_reply(core.handle_value(json!({ "command": "workspace.open" })).unwrap())
-    else {
+    let Response::Workspace(info) = json_reply(send(&core, json!({ "command": "workspace.open" })).unwrap()) else {
         panic!("wrong response kind")
     };
     assert_eq!(info.name, "Sample");
@@ -61,7 +68,7 @@ fn opens_the_workspace() {
 fn reads_source_text_from_the_project_scope() {
     let f = fixture();
     let core = Core::new(f.config.clone()).unwrap();
-    let reply = core.handle_value(json!({ "command": "file.readText", "args": { "path": "main.tex" } }));
+    let reply = send(&core, json!({ "command": "file.readText", "args": { "path": "main.tex" } }));
     let Response::Text(file) = json_reply(reply.unwrap()) else { panic!("wrong response kind") };
     assert_eq!(file.path, "main.tex");
     assert_eq!(file.text, "\\documentclass{article}");
@@ -72,14 +79,14 @@ fn reads_pdf_bytes_from_the_output_scope_only() {
     let f = fixture();
     let core = Core::new(f.config).unwrap();
     let Reply::Bytes(bytes) =
-        core.handle_value(json!({ "command": "file.readPdf", "args": { "path": "main.pdf" } })).unwrap()
+        send(&core, json!({ "command": "file.readPdf", "args": { "path": "main.pdf" } })).unwrap()
     else {
         panic!("expected bytes")
     };
     assert!(bytes.starts_with(b"%PDF-"));
-    let err = core.handle_value(json!({ "command": "file.readPdf", "args": { "path": "stray.pdf" } })).unwrap_err();
+    let err = send(&core, json!({ "command": "file.readPdf", "args": { "path": "stray.pdf" } })).unwrap_err();
     assert_eq!(err.code, ErrorCode::NotFound);
-    let err = core.handle_value(json!({ "command": "file.readText", "args": { "path": "main.pdf" } })).unwrap_err();
+    let err = send(&core, json!({ "command": "file.readText", "args": { "path": "main.pdf" } })).unwrap_err();
     assert_eq!(err.code, ErrorCode::NotFound);
 }
 
@@ -93,7 +100,7 @@ fn rejects_invalid_payloads_without_touching_disk() {
         json!({ "command": "file.readText", "args": { "path": 1 } }),
         json!("file.readText"),
     ] {
-        assert_eq!(core.handle_value(payload.clone()).unwrap_err().code, ErrorCode::InvalidRequest, "{payload}");
+        assert_eq!(send(&core, payload.clone()).unwrap_err().code, ErrorCode::InvalidRequest, "{payload}");
     }
 }
 
@@ -102,7 +109,7 @@ fn rejects_unauthorized_file_requests() {
     let f = fixture();
     let core = Core::new(f.config.clone()).unwrap();
     for path in ["../main.tex", "/etc/passwd", "C:/Windows/win.ini", ".git/config"] {
-        let err = core.handle_value(json!({ "command": "file.readText", "args": { "path": path } })).unwrap_err();
+        let err = send(&core, json!({ "command": "file.readText", "args": { "path": path } })).unwrap_err();
         assert_eq!(err.code, ErrorCode::PathRejected, "{path}");
     }
 }
@@ -110,11 +117,18 @@ fn rejects_unauthorized_file_requests() {
 #[test]
 fn toolchain_detection_reports_missing_tools_without_failing() {
     let f = fixture();
-    let core = Core::new(f.config.clone()).unwrap();
-    let Response::Toolchain(status) = json_reply(core.handle_value(json!({ "command": "toolchain.detect" })).unwrap())
-    else {
-        panic!("wrong response kind")
-    };
+    let (tx, events) = std::sync::mpsc::channel();
+    let tx = Mutex::new(tx);
+    let core = Core::new(f.config.clone())
+        .unwrap()
+        .with_events(Box::new(move |event| tx.lock().unwrap().send(event.clone()).unwrap()));
+    let reply = send(&core, json!({ "command": "toolchain.detect", "args": { "task": 5 } }));
+    assert_eq!(json_reply(reply.unwrap()), Response::Ack);
+
+    let next = || events.recv_timeout(Duration::from_secs(60)).unwrap();
+    let none = ProjectEvent::ToolchainProgress(ToolchainProgress { checked: 0, total: 0 });
+    assert_eq!(next(), SessionEvent { session: core.session(), task: 5, event: none });
+    let ProjectEvent::ToolchainDetected(status) = next().event else { panic!("wrong event") };
     assert!(!status.compatible);
     assert!(status.tools.iter().all(|t| t.state == ToolState::Missing));
     assert_eq!(status.issues.len(), 1);
@@ -126,14 +140,14 @@ fn diagnostics_are_forbidden_unless_a_sink_is_installed() {
     let report = json!({ "command": "diagnostics.report", "args": { "event": "ready", "metrics": { "x": 1.0 } } });
     let f = fixture();
     let core = Core::new(f.config.clone()).unwrap();
-    assert_eq!(core.handle_value(report.clone()).unwrap_err().code, ErrorCode::Forbidden);
+    assert_eq!(send(&core, report.clone()).unwrap_err().code, ErrorCode::Forbidden);
 
     let seen: Arc<Mutex<Vec<DiagnosticsReport>>> = Arc::default();
     let sink = seen.clone();
     let core = Core::new(f.config)
         .unwrap()
         .with_diagnostics(Box::new(move |r: &DiagnosticsReport| sink.lock().unwrap().push(r.clone())));
-    assert_eq!(json_reply(core.handle_value(report).unwrap()), Response::Ack);
+    assert_eq!(json_reply(send(&core, report).unwrap()), Response::Ack);
     assert_eq!(seen.lock().unwrap()[0].event, "ready");
 }
 
@@ -151,7 +165,7 @@ fn writes_source_text_into_the_project_scope_only() {
     let write = |path: &str| {
         let version = version_of(b"\\documentclass{article}");
         let args = json!({ "path": path, "text": "\\section{New}", "version": version });
-        core.handle_value(json!({ "command": "file.writeText", "args": args }))
+        send(&core, json!({ "command": "file.writeText", "args": args }))
     };
     let version = Some(version_of(b"\\section{New}"));
     let written = Response::Written(WrittenFile { path: "main.tex".into(), version });
@@ -170,10 +184,10 @@ fn accepts_large_writes_but_not_other_large_requests() {
     let core = Core::new(f.config.clone()).unwrap();
     let text = "% a long line\n".repeat(20_000); // ~280 KB, over the default request limit
     let args = json!({ "path": "main.tex", "text": text, "version": version_of(b"\\documentclass{article}") });
-    let reply = core.handle_value(json!({ "command": "file.writeText", "args": args }));
+    let reply = send(&core, json!({ "command": "file.writeText", "args": args }));
     assert!(matches!(json_reply(reply.unwrap()), Response::Written(_)));
     let path = "a/".repeat(40_000);
-    let reply = core.handle_value(json!({ "command": "file.readText", "args": { "path": path } }));
+    let reply = send(&core, json!({ "command": "file.readText", "args": { "path": path } }));
     assert_eq!(reply.unwrap_err().code, ErrorCode::PayloadTooLarge);
 }
 
@@ -185,12 +199,11 @@ fn opening_another_project_switches_every_scope() {
     fs::write(other.config.project_root.join("main.tex"), "other").unwrap();
     core.open_project(CoreConfig { name: "Other".into(), ..other.config.clone() }).unwrap();
 
-    let Response::Workspace(info) = json_reply(core.handle_value(json!({ "command": "workspace.open" })).unwrap())
-    else {
+    let Response::Workspace(info) = json_reply(send(&core, json!({ "command": "workspace.open" })).unwrap()) else {
         panic!("wrong response kind")
     };
     assert_eq!(info.name, "Other");
-    let reply = core.handle_value(json!({ "command": "file.readText", "args": { "path": "main.tex" } }));
+    let reply = send(&core, json!({ "command": "file.readText", "args": { "path": "main.tex" } }));
     let Response::Text(file) = json_reply(reply.unwrap()) else { panic!("wrong response kind") };
     assert_eq!(file.text, "other");
 
@@ -198,8 +211,7 @@ fn opening_another_project_switches_every_scope() {
     let mut missing = other.config.clone();
     missing.project_root = missing.project_root.join("nope");
     assert!(core.open_project(missing).is_err());
-    let Response::Workspace(info) = json_reply(core.handle_value(json!({ "command": "workspace.open" })).unwrap())
-    else {
+    let Response::Workspace(info) = json_reply(send(&core, json!({ "command": "workspace.open" })).unwrap()) else {
         panic!("wrong response kind")
     };
     assert_eq!(info.name, "Other");
@@ -211,12 +223,12 @@ fn qa_replies_are_forbidden_unless_a_sink_is_installed() {
     let reply = json!({ "command": "qa.reply", "args": { "id": 7, "state": null, "error": error } });
     let f = fixture();
     let core = Core::new(f.config.clone()).unwrap();
-    assert_eq!(core.handle_value(reply.clone()).unwrap_err().code, ErrorCode::Forbidden);
+    assert_eq!(send(&core, reply.clone()).unwrap_err().code, ErrorCode::Forbidden);
 
     let seen: Arc<Mutex<Vec<u32>>> = Arc::default();
     let sink = seen.clone();
     let core = Core::new(f.config).unwrap().with_qa(Box::new(move |r| sink.lock().unwrap().push(r.id)));
-    assert_eq!(json_reply(core.handle_value(reply).unwrap()), Response::Ack);
+    assert_eq!(json_reply(send(&core, reply).unwrap()), Response::Ack);
     assert_eq!(*seen.lock().unwrap(), [7]);
 }
 
@@ -229,8 +241,7 @@ fn a_main_file_choice_survives_reopening_the_project() {
     fs::write(project.join("talks/defense.tex"), "\\documentclass{beamer}").unwrap();
     let open = || {
         let core = Core::new(CoreConfig::for_folder(&project, ToolchainSearch::new(vec![]))).unwrap();
-        let Response::Workspace(info) = json_reply(core.handle_value(json!({ "command": "workspace.open" })).unwrap())
-        else {
+        let Response::Workspace(info) = json_reply(send(&core, json!({ "command": "workspace.open" })).unwrap()) else {
             panic!("wrong response kind")
         };
         (core, info)
@@ -241,7 +252,7 @@ fn a_main_file_choice_survives_reopening_the_project() {
     assert_eq!(info.settings.main_candidates, ["thesis.tex", "talks/defense.tex"]);
     let update = json!({ "command": "project.updateSettings",
         "args": { "mainFile": "talks/defense.tex", "engine": "lualatex", "bibliography": null } });
-    core.handle_value(update).unwrap();
+    send(&core, update).unwrap();
     drop(core);
 
     let (_core, info) = open();
@@ -264,14 +275,13 @@ fn reading_an_alias_names_the_file_it_leads_to() {
     symlink("config/settings.json", root.join("pendulum.json")).unwrap();
     symlink("/etc/hosts", root.join("out.tex")).unwrap();
     let core = Core::new(f.config.clone()).unwrap();
-    let read = |path: &str| core.handle_value(json!({ "command": "file.readText", "args": { "path": path } }));
+    let read = |path: &str| send(&core, json!({ "command": "file.readText", "args": { "path": path } }));
 
     let Response::Text(file) = json_reply(read("alias.tex").unwrap()) else { panic!("wrong response kind") };
     assert_eq!((file.path.as_str(), file.text.as_str()), ("main.tex", "\\documentclass{article}"));
     assert_eq!(read("out.tex").unwrap_err().code, ErrorCode::PathRejected);
 
-    let Response::Workspace(info) = json_reply(core.handle_value(json!({ "command": "workspace.open" })).unwrap())
-    else {
+    let Response::Workspace(info) = json_reply(send(&core, json!({ "command": "workspace.open" })).unwrap()) else {
         panic!("wrong response kind")
     };
     assert_eq!(info.settings.file, "config/settings.json");
@@ -282,14 +292,14 @@ fn close_answers_reach_the_host_and_are_forbidden_without_one() {
     let f = fixture();
     let request = |step: &str| json!({ "command": "app.close", "args": { "step": step } });
     let core = Core::new(f.config.clone()).unwrap();
-    assert_eq!(core.handle_value(request("confirm")).unwrap_err().code, ErrorCode::Forbidden);
+    assert_eq!(send(&core, request("confirm")).unwrap_err().code, ErrorCode::Forbidden);
 
     let steps = Arc::new(Mutex::new(Vec::new()));
     let seen = Arc::clone(&steps);
     let core = Core::new(f.config).unwrap().with_close(Box::new(move |step| seen.lock().unwrap().push(step)));
     for step in ["ready", "received", "confirm"] {
-        assert_eq!(json_reply(core.handle_value(request(step)).unwrap()), Response::Ack);
+        assert_eq!(json_reply(send(&core, request(step)).unwrap()), Response::Ack);
     }
     assert_eq!(*steps.lock().unwrap(), [CloseStep::Ready, CloseStep::Received, CloseStep::Confirm]);
-    assert_eq!(core.handle_value(request("force")).unwrap_err().code, ErrorCode::InvalidRequest);
+    assert_eq!(send(&core, request("force")).unwrap_err().code, ErrorCode::InvalidRequest);
 }

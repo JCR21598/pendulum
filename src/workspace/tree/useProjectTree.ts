@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import type { EntryKind, FolderListing, Platform } from "../../platform";
+import type { EntryKind, FolderListing } from "../../platform";
+import type { ProjectSession } from "../session";
 import { ancestorsOf, isWithin, rebase } from "./paths";
 
 /** A folder's contents as last read from disk. A folder not listed yet is still loading. */
@@ -28,9 +29,10 @@ function message(error: unknown) {
  * The project tree's state: which folders are open and what each one held when last listed.
  * Folders are listed one at a time as they are opened, so a project of any depth loads quickly.
  * `refresh` lists every open folder again, which the workspace does after each change so the tree
- * always shows what is on disk, whether the change worked or not.
+ * always shows what is on disk, whether the change worked or not. Until a project is open (`null`)
+ * the tree is empty.
  */
-export function useProjectTree(platform: Platform, projectKey: unknown) {
+export function useProjectTree(session: ProjectSession | null) {
   const [folders, setFolders] = useState<ReadonlyMap<string, FolderState>>(new Map());
   const [expanded, setExpanded] = useState<ReadonlySet<string>>(new Set());
   const expandedRef = useRef(expanded);
@@ -48,26 +50,27 @@ export function useProjectTree(platform: Platform, projectKey: unknown) {
   }, []);
 
   const load = useCallback(
-    async (path: string) => {
+    async (path: string): Promise<FolderState | null> => {
+      if (!session) return null;
       const id = ++nextRequest.current;
       requests.current.set(path, id);
       let state: FolderState;
       try {
-        state = { status: "loaded", listing: await platform.listFolder(path) };
+        state = { status: "loaded", listing: await session.core.listFolder(path) };
       } catch (error) {
         state = { status: "error", message: message(error) };
       }
-      if (requests.current.get(path) !== id) return state;
+      if (session.ended || requests.current.get(path) !== id) return state;
       setFolders((prev) => new Map(prev).set(path, state));
       return state;
     },
-    [platform],
+    [session],
   );
 
   // A new project starts with nothing open: reset while rendering, so no frame shows the old tree.
-  const [shownKey, setShownKey] = useState(projectKey);
-  if (shownKey !== projectKey) {
-    setShownKey(projectKey);
+  const [shownFor, setShownFor] = useState(session);
+  if (shownFor !== session) {
+    setShownFor(session);
     setFolders(new Map());
     setExpanded(new Set());
   }
@@ -75,7 +78,7 @@ export function useProjectTree(platform: Platform, projectKey: unknown) {
     expandedRef.current = new Set();
     requests.current = new Map();
     void load("");
-  }, [load, projectKey]);
+  }, [load]);
 
   const expand = useCallback(
     (path: string) => {
@@ -107,11 +110,12 @@ export function useProjectTree(platform: Platform, projectKey: unknown) {
   const refresh = useCallback(async () => {
     const open = ["", ...expandedRef.current];
     const results = await Promise.all(open.map(async (path) => [path, await load(path)] as const));
-    const gone = results.filter(([path, state]) => path !== "" && state.status === "error").map(([path]) => path);
+    if (!session || session.ended) return;
+    const gone = results.filter(([path, state]) => path !== "" && state?.status === "error").map(([path]) => path);
     if (gone.length === 0) return;
     setExpandedBoth((prev) => new Set([...prev].filter((p) => !gone.some((g) => isWithin(p, g)))));
     setFolders((prev) => new Map([...prev].filter(([p]) => !gone.some((g) => isWithin(p, g)))));
-  }, [load, setExpandedBoth]);
+  }, [session, load, setExpandedBoth]);
 
   /** Keep folders that moved open at their new place. */
   const moved = useCallback(

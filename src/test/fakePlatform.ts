@@ -1,5 +1,5 @@
-import type { Program, ToolchainStatus, WorkspaceInfo } from "../platform/bindings";
-import { type Platform, PlatformError } from "../platform/platform";
+import type { Program, SessionEvent, ToolchainStatus, WorkspaceInfo } from "../platform/bindings";
+import { type Platform, PlatformError, type ProjectPlatform } from "../platform/platform";
 
 export const SAMPLE_SOURCE = "\\documentclass[11pt]{article}\n\\begin{document}\nHello\n\\end{document}\n";
 
@@ -9,6 +9,7 @@ export const versionOf = (text: string) => `version of ${JSON.stringify(text)}`;
 /** The sample workspace as the core describes it, with any fields replaced. */
 export function sampleWorkspace(overrides: Partial<WorkspaceInfo> = {}): WorkspaceInfo {
   return {
+    session: 1,
     name: "Sample paper",
     location: "/projects/sample",
     mainFile: "main.tex",
@@ -59,9 +60,22 @@ const unsupported = async (): Promise<never> => {
   throw new PlatformError("forbidden", "Not supported by this fake; use fakeProject.");
 };
 
+/** A platform with a single project, whose commands are right on it: it is the same in every session. */
+export type FakePlatform = Platform &
+  ProjectPlatform & {
+    /** What `detectToolchain` finds, or fails with. It reports that as an event, as the core does. */
+    checkToolchain(): Promise<ToolchainStatus>;
+  };
+
 /** An in-memory platform for component tests. Override any method to simulate failures. */
-export function fakePlatform(overrides: Partial<Platform> = {}): Platform {
-  return {
+export function fakePlatform(overrides: Partial<FakePlatform> = {}): FakePlatform {
+  const listeners = new Set<(event: SessionEvent) => void>();
+  const send = (task: number, event: SessionEvent["event"]) => {
+    for (const listener of [...listeners]) listener({ session: 1, task, event });
+  };
+  const fake: FakePlatform = {
+    project: () => fake,
+    readInfo: () => fake.openWorkspace(),
     diagnostics: "off",
     qa: false,
     openWorkspace: async () => sampleWorkspace(),
@@ -92,11 +106,22 @@ export function fakePlatform(overrides: Partial<Platform> = {}): Platform {
     forgetRecentProject: async () => [],
     updateSettings: unsupported,
     setBuildTrust: unsupported,
-    detectToolchain: async () => sampleToolchain(),
+    checkToolchain: async () => sampleToolchain(),
+    detectToolchain: async (task) => {
+      fake.checkToolchain().then(
+        (status) => send(task, { kind: "toolchain.detected", data: status }),
+        (error: unknown) => send(task, { kind: "toolchain.failed", data: { code: "io", message: String(error) } }),
+      );
+    },
+    onEvent: (handler) => {
+      listeners.add(handler);
+      return () => void listeners.delete(handler);
+    },
     onCloseRequested: () => () => {},
     confirmClose: async () => {},
     reportDiagnostics: async () => {},
     qaReply: async () => {},
     ...overrides,
   };
+  return fake;
 }

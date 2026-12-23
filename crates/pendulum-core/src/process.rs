@@ -3,7 +3,7 @@
 //! - the program and its exact argument list must be on [`ALLOWLIST`];
 //! - the executable is looked up by name in known absolute folders, never taken as a path;
 //! - it runs without a shell, with a cleared environment (`shell_escape=f` set), no stdin,
-//!   capped output and a timeout that kills its whole process group.
+//!   capped output and a timeout that ends it and everything it started.
 //!
 //! Builds are the one exception to the fixed arguments: [`crate::build`] makes up latexmk's, and runs
 //! it inside [`crate::sandbox`]. The programs run here only print versions or folder names and never
@@ -15,11 +15,19 @@ use crate::error::{CoreError, ErrorCode};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use std::io::Read;
+#[cfg(windows)]
+use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
 use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
-use std::sync::mpsc;
+use std::process::{Child, Command, Stdio};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, mpsc};
 use std::time::{Duration, Instant};
 use ts_rs::TS;
+#[cfg(windows)]
+use windows_sys::Win32::System::JobObjects::{
+    AssignProcessToJobObject, CreateJobObjectW, JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE,
+    JOBOBJECT_EXTENDED_LIMIT_INFORMATION, JobObjectExtendedLimitInformation, SetInformationJobObject,
+};
 
 /// The TeX programs the core knows how to find and run.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, TS, JsonSchema)]
@@ -115,17 +123,42 @@ pub fn authorize(program: &str, args: &[&str]) -> Result<Invocation, CoreError> 
     Ok(Invocation { program: *program, args: args.iter().map(|a| a.to_string()).collect() })
 }
 
-/// Where the core looks for tools, and how long it lets them run.
+/// Tells work under way to stop. Clones share the signal, which can't be taken back.
+#[derive(Debug, Clone, Default)]
+pub struct CancelToken(Arc<AtomicBool>);
+
+impl CancelToken {
+    pub fn cancel(&self) {
+        self.0.store(true, Ordering::SeqCst);
+    }
+
+    pub fn is_cancelled(&self) -> bool {
+        self.0.load(Ordering::SeqCst)
+    }
+
+    /// The signal itself, as builds take it.
+    pub fn flag(&self) -> &AtomicBool {
+        &self.0
+    }
+
+    /// Whether these are clones of each other.
+    pub(crate) fn same(&self, other: &Self) -> bool {
+        Arc::ptr_eq(&self.0, &other.0)
+    }
+}
+
+/// Where the core looks for tools, how long it lets them run, and what stops them before that.
 #[derive(Debug, Clone)]
 pub struct ToolchainSearch {
     pub dirs: Vec<PathBuf>,
     pub timeout: Duration,
+    pub cancel: CancelToken,
 }
 
 impl ToolchainSearch {
     /// The timeout allows for Biber, a packed Perl program that unpacks itself on its first run.
     pub fn new(dirs: Vec<PathBuf>) -> Self {
-        Self { dirs, timeout: Duration::from_secs(20) }
+        Self { dirs, timeout: Duration::from_secs(20), cancel: CancelToken::default() }
     }
 
     /// `PATH` plus the usual TeX install folders. Desktop apps on macOS don't get the login shell's
@@ -220,7 +253,9 @@ pub fn run_at(exe: &Path, invocation: &Invocation, search: &ToolchainSearch) -> 
 /// Have Biber unpack itself into `dir`, which it does before it prints its version.
 #[cfg(windows)]
 pub(crate) fn print_version_unpacking_to(biber: &Path, dir: &Path) -> Result<String, CoreError> {
-    let search = ToolchainSearch { dirs: Vec::new(), timeout: Duration::from_secs(120) };
+    // Not cancelled with the project it was needed for: every project uses the result, which is made
+    // only once, and stopping halfway would count as Biber not working.
+    let search = ToolchainSearch { timeout: Duration::from_secs(120), ..ToolchainSearch::new(Vec::new()) };
     run_program(biber, "biber", &["--version"], &[("PAR_GLOBAL_TMPDIR", dir)], &search)
 }
 
@@ -267,6 +302,10 @@ fn run_program(
     search: &ToolchainSearch,
 ) -> Result<String, CoreError> {
     let failed = |why: String| CoreError::new(ErrorCode::ProcessFailed, why);
+    let cancelled = || failed(format!("{name} was stopped"));
+    if search.cancel.is_cancelled() {
+        return Err(cancelled());
+    }
     let mut cmd = Command::new(exe);
     cmd.args(args).env_clear().stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::null());
     // Not wherever the app was started: Windows locks the folder a program runs in until it ends.
@@ -290,8 +329,8 @@ fn run_program(
         cmd.process_group(0);
     }
 
-    let mut child = cmd.spawn().map_err(|_| failed(format!("{name} could not be started")))?;
-    let stdout = child.stdout.take().expect("stdout is piped");
+    let mut tree = Tree::spawn(&mut cmd).map_err(|_| failed(format!("{name} could not be started")))?;
+    let stdout = tree.child.stdout.take().expect("stdout is piped");
     let (tx, rx) = mpsc::channel();
     std::thread::spawn(move || {
         let mut out = Vec::new();
@@ -301,40 +340,103 @@ fn run_program(
 
     let deadline = Instant::now() + search.timeout;
     let status = loop {
-        match child.try_wait() {
+        match tree.child.try_wait() {
             Ok(Some(status)) => break status,
+            Ok(None) if search.cancel.is_cancelled() => {
+                tree.kill();
+                return Err(cancelled());
+            }
             Ok(None) if Instant::now() >= deadline => {
-                kill_tree(&mut child);
+                tree.kill();
                 return Err(failed(format!("{name} timed out")));
             }
             Ok(None) => std::thread::sleep(Duration::from_millis(10)),
             Err(_) => {
-                kill_tree(&mut child);
+                tree.kill();
                 return Err(failed(format!("{name} could not be waited on")));
             }
         }
     };
     // Grandchildren may still hold stdout open; don't wait on them past the deadline.
-    let remaining = deadline.saturating_duration_since(Instant::now()).max(Duration::from_millis(100));
-    let out = rx.recv_timeout(remaining).unwrap_or_default();
+    let deadline = deadline.max(Instant::now() + Duration::from_millis(100));
+    let out = loop {
+        match rx.recv_timeout(Duration::from_millis(10)) {
+            Ok(out) => break out,
+            Err(mpsc::RecvTimeoutError::Timeout) if search.cancel.is_cancelled() => {
+                tree.kill();
+                return Err(cancelled());
+            }
+            Err(mpsc::RecvTimeoutError::Timeout) if Instant::now() < deadline => {}
+            Err(_) => break Vec::new(),
+        }
+    };
     if !status.success() {
         return Err(failed(format!("{name} exited with {status}")));
     }
     Ok(String::from_utf8_lossy(&out).into_owned())
 }
 
-fn kill_tree(child: &mut std::process::Child) {
-    #[cfg(unix)]
-    {
-        // The child leads its own process group (see `process_group(0)`), so this reaches its children.
-        if let Ok(pid) = i32::try_from(child.id()) {
+/// A program and everything it started: TeX Live's latexmk, for one, is a launcher for Perl.
+struct Tree {
+    child: Child,
+    /// Holds the processes. Closing it ends any that are left. Without one, only `child` can be ended.
+    #[cfg(windows)]
+    job: Option<OwnedHandle>,
+}
+
+impl Tree {
+    /// Start `cmd`, which on Unix must lead a process group of its own.
+    fn spawn(cmd: &mut Command) -> std::io::Result<Self> {
+        let child = cmd.spawn()?;
+        // It joins the job right after starting, long before it is loaded and can start others.
+        #[cfg(windows)]
+        let job = job_with(&child);
+        Ok(Self {
+            child,
+            #[cfg(windows)]
+            job,
+        })
+    }
+
+    /// End all of it, also what is left once `child` itself has ended.
+    fn kill(&mut self) {
+        #[cfg(unix)]
+        if let Ok(pid) = i32::try_from(self.child.id()) {
             // SAFETY: killpg only sends a signal; the group id comes from a child we spawned.
             unsafe { libc::killpg(pid, libc::SIGKILL) };
         }
+        #[cfg(windows)]
+        drop(self.job.take());
+        let _ = self.child.kill();
+        let _ = self.child.wait();
     }
-    // Windows: Job Objects are needed for whole-tree kill; tracked for the compile story.
-    let _ = child.kill();
-    let _ = child.wait();
+}
+
+/// A Job Object with `child` in it, which ends its processes when it is closed.
+#[cfg(windows)]
+fn job_with(child: &Child) -> Option<OwnedHandle> {
+    // SAFETY: no name and default security. The returned handle is new and ours.
+    let job = unsafe {
+        let raw = CreateJobObjectW(std::ptr::null(), std::ptr::null());
+        if raw.is_null() {
+            return None;
+        }
+        OwnedHandle::from_raw_handle(raw)
+    };
+    // SAFETY: a plain struct, valid as zeros.
+    let mut limits: JOBOBJECT_EXTENDED_LIMIT_INFORMATION = unsafe { std::mem::zeroed() };
+    limits.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
+    // SAFETY: both handles are open, and `limits` is the struct the class names, of the size given.
+    let holds = unsafe {
+        SetInformationJobObject(
+            job.as_raw_handle(),
+            JobObjectExtendedLimitInformation,
+            (&raw const limits).cast(),
+            size_of_val(&limits) as u32,
+        ) != 0
+            && AssignProcessToJobObject(job.as_raw_handle(), child.as_raw_handle()) != 0
+    };
+    holds.then_some(job)
 }
 
 /// Extract the version from `latexmk -norc -v` output (`... Version 4.86a`).

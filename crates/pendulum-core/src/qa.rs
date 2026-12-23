@@ -109,6 +109,7 @@ pub struct QaState {
     pub unsaved_changes: bool,
     /// What the recovery dialog offers.
     pub recovery: Recovery,
+    pub toolchain: QaToolchain,
     pub compile: QaCompile,
     /// Compiler errors and warnings. Empty until the app can compile.
     pub diagnostics: Vec<QaDiagnostic>,
@@ -128,6 +129,22 @@ pub struct QaOpenFile {
     pub conflict: bool,
     /// The editor's text, when the state was asked for with `text`.
     pub text: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS, JsonSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct QaToolchain {
+    pub status: QaToolchainStatus,
+}
+
+/// The search for LaTeX that runs in the background for the open project.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub enum QaToolchainStatus {
+    Checking,
+    /// The search has finished, whether or not it found every program.
+    Checked,
+    Failed,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS, JsonSchema)]

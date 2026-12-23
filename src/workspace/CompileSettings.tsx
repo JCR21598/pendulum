@@ -5,6 +5,7 @@ import type {
   Engine,
   Program,
   SettingsUpdate,
+  ToolchainProgress,
   ToolchainStatus,
   ToolStatus,
   WorkspaceInfo,
@@ -69,7 +70,7 @@ function missing(toolchain: ToolchainState, program: Program | undefined): boole
 }
 
 /** The header badge: what was found, or that something needs attention. Opens compile settings. */
-export function ToolchainBadge({ status, onOpen }: { status: ToolchainState; onOpen(): void }) {
+export function ToolchainBadge({ status, disabled, onOpen }: { status: ToolchainState; disabled: boolean; onOpen(): void }) {
   let text: string;
   let tone = "";
   if (status === null) text = "Checking for LaTeX…";
@@ -81,7 +82,7 @@ export function ToolchainBadge({ status, onOpen }: { status: ToolchainState; onO
     else [text, tone] = ["LaTeX ready", "badge-ok"];
   }
   return (
-    <button type="button" className={`badge ${tone}`} title="Compile settings" onClick={onOpen}>
+    <button type="button" className={`badge ${tone}`} title="Compile settings" disabled={disabled} onClick={onOpen}>
       {text}
     </button>
   );
@@ -143,6 +144,7 @@ export function CompileSettingsDialog({
   info,
   toolchain,
   checking,
+  progress,
   busy,
   error,
   onSave,
@@ -154,6 +156,8 @@ export function CompileSettingsDialog({
   toolchain: ToolchainState;
   /** The installation is being checked again; `toolchain` is the result before that. */
   checking: boolean;
+  /** How far the check under way is, if that is known. */
+  progress: ToolchainProgress | null;
   busy: boolean;
   error: string | null;
   onSave(update: SettingsUpdate): void;
@@ -296,7 +300,12 @@ export function CompileSettingsDialog({
           <p className="visually-hidden" role="status">
             {waiting ? "Checking the TeX installation…" : ""}
           </p>
-          {toolchain === null && <p className="dialog-hint">Looking for LaTeX on this computer…</p>}
+          {toolchain === null && (
+            <p className="dialog-hint">
+              Looking for LaTeX on this computer…
+              {progress && progress.total > 0 && ` ${progress.checked} of ${progress.total} programs checked.`}
+            </p>
+          )}
           {toolchain === "error" && (
             <p className="dialog-warning" role="alert">
               The TeX installation couldn&apos;t be checked.

@@ -428,6 +428,17 @@ fn timeouts_and_cancelling_stop_every_process() {
 }
 
 #[test]
+fn nothing_starts_once_it_is_cancelled() {
+    let bench = Bench::new();
+    let cancelled = AtomicBool::new(true);
+    let done = bench.run_with(&[action("tree", &bench.output)], &Limits::default(), &cancelled);
+    assert_eq!(done.end, End::Cancelled);
+    assert_eq!(std::fs::read_dir(&bench.output).unwrap().count(), 0);
+    // Nor does the check pass for having been stopped.
+    assert_eq!(sandbox::check_until(&cancelled).unwrap_err().code, ErrorCode::ProcessFailed);
+}
+
+#[test]
 fn nothing_keeps_running_after_a_normal_exit() {
     let bench = Bench::new();
     let actions = [action("tree", &bench.output), "sleep=1000".into(), "exit=3".into()];

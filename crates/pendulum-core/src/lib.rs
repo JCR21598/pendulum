@@ -22,6 +22,7 @@ pub mod recent;
 pub mod recovery;
 pub mod sandbox;
 pub mod scope;
+pub mod session;
 pub mod settings;
 pub mod toolchain;
 pub mod trust;

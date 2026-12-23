@@ -443,7 +443,7 @@ fn core(machine: &Machine) -> Core {
 }
 
 fn ask(core: &Core, request: serde_json::Value) -> Result<Response, CoreError> {
-    core.handle_value(request).map(|reply| match reply {
+    core.handle_value(Some(core.session()), request).map(|reply| match reply {
         Reply::Json(response) => response,
         Reply::Bytes(_) => panic!("expected JSON"),
     })
@@ -484,7 +484,7 @@ fn saves_racing_a_move_or_trash_never_recreate_the_old_path() {
                 let mut version = version_of(b"Intro\n");
                 for n in 0.. {
                     let file = TextFile { path: "chapters/intro.tex".into(), text: format!("Edit {n}\n"), version };
-                    match saver.handle(Request::FileWriteText(file)) {
+                    match saver.handle(Some(saver.session()), Request::FileWriteText(file)) {
                         Ok(Reply::Json(Response::Written(file))) => version = file.version.unwrap(),
                         Err(e) if e.code == ErrorCode::NotFound => return,
                         other => panic!("{other:?}"),

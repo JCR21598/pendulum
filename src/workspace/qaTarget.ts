@@ -1,18 +1,21 @@
 // What QA commands can do to the workspace. Edits and saves take the same paths as the user's:
-// edits are editor transactions, saves go through the platform's `writeText`.
+// edits are editor transactions, saves go through the project's `writeText`.
 import type { RefObject } from "react";
 import { flushSync } from "react-dom";
-import { type Platform, PlatformError, type QaRecoverAction, type QaState } from "../platform";
+import { PlatformError, type QaRecoverAction, type QaState } from "../platform";
 import type { QaTarget } from "../qa/bridge";
 import { createEditorState, type EditorHandle } from "./EditorPane";
+import type { ToolchainState } from "./CompileSettings";
 import type { PdfHandle } from "./PdfPane";
+import type { ProjectSession } from "./session";
 import type { Loaded, PdfProgress } from "./Workspace";
 
 type LoadState = { status: "loading" } | { status: "error"; message: string } | { status: "ready"; loaded: Loaded };
 
 export interface WorkspaceParts {
-  platform: Platform;
   live: RefObject<{ load: LoadState; pdf: PdfProgress; activePath: string | null }>;
+  /** The search for LaTeX: whether it is under way, and its last result. */
+  toolchain: RefObject<{ checking: boolean; result: ToolchainState }>;
   editor: RefObject<EditorHandle | null>;
   pdf: RefObject<PdfHandle | null>;
   /** Show `path` in the editor. */
@@ -54,6 +57,11 @@ export function workspaceQaTarget(parts: WorkspaceParts): QaTarget {
     );
   };
 
+  /** After every wait: a command is about the project that was open when it came. */
+  const check = (session: ProjectSession) => {
+    if (session.ended) throw new PlatformError("sessionEnded", "The project was closed, or opened again, meanwhile.");
+  };
+
   return {
     async state(withText) {
       const { load, pdf: progress, activePath } = parts.live.current;
@@ -64,6 +72,7 @@ export function workspaceQaTarget(parts: WorkspaceParts): QaTarget {
         const { dirty, conflicts } = docs!.files();
         return { path, lines: doc.lines, dirty: dirty.has(path), conflict: conflicts.has(path), text: withText ? doc.toString() : null };
       });
+      const { checking, result } = parts.toolchain.current;
       const viewer = progress.status === "ready" ? parts.pdf.current?.viewer() : null;
       const state: QaState = {
         ready: load.status === "ready" && progress.status !== "loading",
@@ -73,6 +82,7 @@ export function workspaceQaTarget(parts: WorkspaceParts): QaTarget {
         openFiles,
         unsavedChanges: openFiles.some((file) => file.dirty),
         recovery: current?.recovery ?? { edits: [], stranded: [] },
+        toolchain: { status: checking ? "checking" : result === "error" ? "failed" : "checked" },
         compile: { status: "notCompiled" },
         diagnostics: [],
         pdf: {
@@ -88,10 +98,11 @@ export function workspaceQaTarget(parts: WorkspaceParts): QaTarget {
     },
 
     async edit(given, line, text) {
-      const { documents } = loaded();
+      const { documents, session } = loaded();
       let path = given;
       if (!documents.has(path)) {
-        const file = await parts.platform.readText(path);
+        const file = await session.core.readText(path);
+        check(session);
         path = file.path; // canonical, so an alias edits the one buffer the file has
         documents.open(path, createEditorState(path, file.text), file.version);
       }
@@ -116,15 +127,18 @@ export function workspaceQaTarget(parts: WorkspaceParts): QaTarget {
     },
 
     async save(given) {
-      const { documents } = loaded();
-      const canonical = (alias: string) => parts.platform.readText(alias).then((file) => file.path, () => alias);
+      const { documents, session } = loaded();
+      const canonical = (alias: string) => session.core.readText(alias).then((file) => file.path, () => alias);
       const path = given === null || documents.has(given) ? given : await canonical(given);
+      check(session);
       if (path !== null && !documents.has(path)) {
         throw new PlatformError("invalidRequest", `${path} is not open, so it has nothing to save.`);
       }
       const paths = path === null ? documents.paths().filter((p) => documents.isDirty(p)) : [path];
       for (const p of paths) {
-        if (!(await parts.save(p))) throw new PlatformError("io", `${p} was closed before it was saved.`);
+        const saved = await parts.save(p);
+        check(session);
+        if (!saved) throw new PlatformError("io", `${p} was closed before it was saved.`);
       }
     },
 

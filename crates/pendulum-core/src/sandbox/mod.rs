@@ -179,6 +179,9 @@ const MEASURE: Duration = Duration::from_millis(100);
 
 /// Run `job` in the sandbox and wait for it. However it ends, no process it started is left.
 pub fn run(job: &Job, access: &Access, limits: &Limits, cancel: &AtomicBool) -> Result<Finished, CoreError> {
+    if cancel.load(Ordering::SeqCst) {
+        return Ok(Finished { end: End::Cancelled, stdout: vec![], stderr: vec![], elapsed: Duration::ZERO });
+    }
     check_access(access)?;
     let started = Instant::now();
     let mut tree = platform::Tree::spawn(job, access, limits)?;
@@ -279,6 +282,15 @@ pub fn plain_path(path: &Path) -> PathBuf {
 /// Check that builds can be isolated here, by trying it: a sandboxed program must be able to read
 /// a file it was given and unable to read the one next to it.
 pub fn check() -> Result<(), CoreError> {
+    check_until(&AtomicBool::new(false))
+}
+
+/// [`check`], given up with an error when `cancel` is set.
+pub fn check_until(cancel: &AtomicBool) -> Result<(), CoreError> {
+    let stopped = || CoreError::new(ErrorCode::ProcessFailed, "the sandbox check was stopped");
+    if cancel.load(Ordering::SeqCst) {
+        return Err(stopped());
+    }
     platform::check_support()?;
     let broken = |why: &str| CoreError::from(Unavailable::new(IsolationCapability::Files, why));
     let setup = |_| broken("A temporary folder for the check could not be created.");
@@ -292,11 +304,15 @@ pub fn check() -> Result<(), CoreError> {
     let job = Job { program, args, cwd: given.clone(), env: platform::base_env() };
     let access = Access { inputs: vec![given], ..Access::default() };
     let limits = Limits { time: Duration::from_secs(20), ..Limits::default() };
-    let done = run(&job, &access, &limits, &AtomicBool::new(false)).map_err(|e| match e.code {
+    let done = run(&job, &access, &limits, cancel).map_err(|e| match e.code {
         // Already names what is missing.
         ErrorCode::IsolationUnavailable => e,
         _ => broken(&format!("The sandbox could not be started ({}).", e.message)),
     })?;
+    // It proves nothing then, whatever was printed until that moment.
+    if done.end == End::Cancelled {
+        return Err(stopped());
+    }
     let output = String::from_utf8_lossy(&done.stdout);
     if output.contains("pendulum-secret") {
         return Err(broken("The sandbox started but didn't block a file outside the build's folders."));

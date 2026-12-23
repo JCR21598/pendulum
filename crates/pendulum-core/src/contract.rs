@@ -6,6 +6,10 @@
 //!
 //! The contract does not know about Tauri: any transport that can carry JSON (and bytes for PDFs)
 //! can call [`crate::dispatch::Core::handle_value`].
+//!
+//! Each time a project is opened, that opening gets a [`SessionId`] of its own. A request about the
+//! open project comes with the session it is meant for, and is refused with `sessionEnded` once
+//! another project (or the same one again) is open: a path means another file there.
 
 use crate::error::CoreError;
 use crate::files::MAX_TEXT_BYTES;
@@ -33,6 +37,9 @@ pub const MAX_LOCATION_BYTES: usize = 4096;
 pub const MAX_DIAGNOSTIC_METRICS: usize = 64;
 pub const MAX_DIAGNOSTIC_NAME_BYTES: usize = 64;
 
+/// Names one opening of a project. Never used twice while the app runs, not even for the same folder.
+pub type SessionId = u32;
+
 /// A command from the UI. Serialized as `{ "command": "<name>", "args": { ... } }`.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS, JsonSchema)]
 // Extra top-level keys are rejected in `parse_request` (ts-rs can't read `deny_unknown_fields` on
@@ -40,7 +47,8 @@ pub const MAX_DIAGNOSTIC_NAME_BYTES: usize = 64;
 #[serde(tag = "command", content = "args")]
 #[schemars(deny_unknown_fields)]
 pub enum Request {
-    /// Describe the open workspace: its name, main source file and compiled PDF.
+    /// Describe the open workspace: its session, name, main source file and compiled PDF. Asked
+    /// without a session, it describes whichever project is open.
     #[serde(rename = "workspace.open")]
     WorkspaceOpen,
     /// Read a UTF-8 source file from the project folder. The reply names the file by its canonical
@@ -87,7 +95,8 @@ pub enum Request {
     /// Keep a file's unsaved text in the app's data folder until it is saved or discarded.
     #[serde(rename = "recovery.write")]
     RecoveryWrite(RecoveryWrite),
-    /// Delete one entry of unsaved text.
+    /// Delete one entry of unsaved text. Needs no session: its id is all that names it, and the user
+    /// may choose to lose the changes to a project by opening another one.
     #[serde(rename = "recovery.discard")]
     RecoveryDiscard(IdArgs),
     /// Ask the user for a project folder with the native folder picker, then open it.
@@ -111,8 +120,10 @@ pub enum Request {
     ProjectSetBuildTrust(TrustArgs),
     /// Find the local TeX installation (latexmk, engines, BibTeX, Biber, SyncTeX), probe each
     /// program's version without building anything, and check it against the project's settings.
+    /// The reply only says that this started; how it goes comes as `toolchain.*` events
+    /// ([`ProjectEvent`]). An earlier check that is still running is stopped.
     #[serde(rename = "toolchain.detect")]
-    ToolchainDetect,
+    ToolchainDetect(TaskArgs),
     /// Take part in closing the app: the host asks the UI before it closes, so unsaved changes can
     /// be saved first. See [`CloseStep`].
     #[serde(rename = "app.close")]
@@ -171,6 +182,13 @@ pub struct TrustArgs {
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS, JsonSchema)]
 #[serde(deny_unknown_fields)]
+pub struct TaskArgs {
+    /// The UI's number for this task, which its events carry: another one each time.
+    pub task: u32,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS, JsonSchema)]
+#[serde(deny_unknown_fields)]
 pub struct CloseArgs {
     pub step: CloseStep,
 }
@@ -206,7 +224,6 @@ pub enum Response {
     /// A file was written.
     Written(WrittenFile),
     Recovery(Recovery),
-    Toolchain(ToolchainStatus),
     Folder(FolderListing),
     RecentProjects(Vec<RecentProject>),
     /// The user closed the folder picker without choosing a folder.
@@ -217,6 +234,8 @@ pub enum Response {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct WorkspaceInfo {
+    /// This opening of the project, to send along with every request about it.
+    pub session: SessionId,
     pub name: String,
     /// The project folder's absolute path as it was opened (as the recent list records it), to show
     /// the user where the project lives.
@@ -275,6 +294,40 @@ pub struct WrittenFile {
 pub struct Recovery {
     pub edits: Vec<RecoveryEdit>,
     pub stranded: Vec<StrandedEntry>,
+}
+
+/// What the core tells the UI about background work, unasked. It says which session the work belongs
+/// to, and which task of it; none is sent once the session has ended or the task was replaced, but
+/// one may still be on its way then, so the UI looks too.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS, JsonSchema)]
+pub struct SessionEvent {
+    pub session: SessionId,
+    /// The number the UI gave the task when it started it.
+    pub task: u32,
+    pub event: ProjectEvent,
+}
+
+/// Serialized as `{ "kind": "<name>", "data": { ... } }`. Every task ends with exactly one event
+/// that says how it went, unless it is cancelled.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS, JsonSchema)]
+#[serde(tag = "kind", content = "data")]
+pub enum ProjectEvent {
+    /// `toolchain.detect` is under way.
+    #[serde(rename = "toolchain.progress")]
+    ToolchainProgress(ToolchainProgress),
+    /// `toolchain.detect` is done.
+    #[serde(rename = "toolchain.detected")]
+    ToolchainDetected(ToolchainStatus),
+    /// `toolchain.detect` could not be done. A missing or broken installation is not a failure.
+    #[serde(rename = "toolchain.failed")]
+    ToolchainFailed(CoreError),
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS, JsonSchema)]
+pub struct ToolchainProgress {
+    /// How many of the programs found have answered, or failed to.
+    pub checked: u32,
+    pub total: u32,
 }
 
 /// What a transport sends back: JSON, or raw bytes for binary payloads such as PDFs.
@@ -395,7 +448,7 @@ impl Request {
                 Ok(())
             }
             Request::WorkspaceOpen
-            | Request::ToolchainDetect
+            | Request::ToolchainDetect(_)
             | Request::ProjectSetBuildTrust(_)
             | Request::ProjectChoose
             | Request::ProjectRecent

@@ -4,7 +4,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import type { SettingsUpdate, ToolchainIssue, ToolchainStatus, WorkspaceInfo } from "../platform/bindings";
 import { PlatformProvider } from "../platform/context";
 import { type Platform, PlatformError } from "../platform/platform";
-import { fakePlatform, sampleToolchain, sampleWorkspace } from "../test/fakePlatform";
+import { type FakePlatform, fakePlatform, sampleToolchain, sampleWorkspace } from "../test/fakePlatform";
 import { fakeProject } from "../test/fakeProject";
 import { contextMenu, editor, editorView, item, openWorkspace, typeInEditor } from "../test/workspace";
 import { Workspace } from "./Workspace";
@@ -57,7 +57,7 @@ async function choose(dialog: HTMLElement, name: string, option: string) {
 }
 
 /** A platform whose settings updates are applied to the workspace it reports, like the core. */
-function savingPlatform(start: WorkspaceInfo, overrides: Partial<Platform> = {}) {
+function savingPlatform(start: WorkspaceInfo, overrides: Partial<FakePlatform> = {}) {
   let info = start;
   const updateSettings = vi.fn(async (update: SettingsUpdate) => {
     const main = update.mainFile ?? info.settings.mainFile;
@@ -83,7 +83,7 @@ function savingPlatform(start: WorkspaceInfo, overrides: Partial<Platform> = {})
 
 describe("Compile settings", () => {
   it("lists every program with its use and version, and where they are", async () => {
-    renderWorkspace(fakePlatform({ detectToolchain: async () => sampleToolchain(["biber"]) }));
+    renderWorkspace(fakePlatform({ checkToolchain: async () => sampleToolchain(["biber"]) }));
     const dialog = await openSettings();
 
     const rows = within(dialog).getAllByRole("row").slice(1);
@@ -146,7 +146,7 @@ describe("Compile settings", () => {
   it("shows a missing sandbox as a problem that blocks builds", async () => {
     const message = "Builds are blocked because Pendulum can't isolate them on this computer.";
     const issues: ToolchainIssue[] = [{ severity: "error", setting: null, program: null, message }];
-    renderWorkspace(fakePlatform({ detectToolchain: async () => sampleToolchain([], { isolated: false, issues }) }));
+    renderWorkspace(fakePlatform({ checkToolchain: async () => sampleToolchain([], { isolated: false, issues }) }));
     const dialog = await openSettings("LaTeX: 1 problem");
     const problems = within(dialog).getByRole("list", { name: "Build problems" });
     expect(within(problems).getByText(message).className).toBe("issue-error");
@@ -155,7 +155,7 @@ describe("Compile settings", () => {
   it("says which programs are in another folder", async () => {
     const status = sampleToolchain();
     status.tools.find((t) => t.program === "biber")!.path = "/opt/biber/bin/biber";
-    renderWorkspace(fakePlatform({ detectToolchain: async () => status }));
+    renderWorkspace(fakePlatform({ checkToolchain: async () => status }));
     const dialog = await openSettings();
     expect(within(dialog).getByText("/opt/biber/bin").parentElement!.textContent).toBe("Biber is in /opt/biber/bin");
   });
@@ -175,7 +175,7 @@ describe("Compile settings", () => {
     renderWorkspace(
       fakePlatform({
         openWorkspace: async () => info,
-        detectToolchain: async () => sampleToolchain(["xelatex", "synctex"], { issues }),
+        checkToolchain: async () => sampleToolchain(["xelatex", "synctex"], { issues }),
       }),
     );
     const dialog = await openSettings("LaTeX: 1 problem");
@@ -190,8 +190,8 @@ describe("Compile settings", () => {
   });
 
   it("saves only the settings that changed, then checks the installation again", async () => {
-    const detectToolchain = vi.fn(async () => sampleToolchain());
-    const { platform, updateSettings } = savingPlatform(sampleWorkspace(), { detectToolchain });
+    const checkToolchain = vi.fn(async () => sampleToolchain());
+    const { platform, updateSettings } = savingPlatform(sampleWorkspace(), { checkToolchain });
     renderWorkspace(platform);
     const dialog = await openSettings();
     const save = within(dialog).getByRole("button", { name: "Save" });
@@ -204,7 +204,7 @@ describe("Compile settings", () => {
     expect(updateSettings).toHaveBeenCalledWith({ mainFile: null, engine: "lualatex", bibliography: "biber" });
     await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
     expect(await screen.findByText("Compile settings saved.")).toBeTruthy();
-    await waitFor(() => expect(detectToolchain).toHaveBeenCalledTimes(2));
+    await waitFor(() => expect(checkToolchain).toHaveBeenCalledTimes(2));
 
     // The dialog opens with what was saved.
     const again = await openSettings();
@@ -243,10 +243,10 @@ describe("Compile settings", () => {
 
   it("keeps the last result in place while checking again", async () => {
     let finish: (status: ToolchainStatus) => void = () => {};
-    const detectToolchain = vi.fn(async () => sampleToolchain());
-    renderWorkspace(fakePlatform({ detectToolchain }));
+    const checkToolchain = vi.fn(async () => sampleToolchain());
+    renderWorkspace(fakePlatform({ checkToolchain }));
     const dialog = await openSettings();
-    detectToolchain.mockImplementationOnce(() => new Promise((resolve) => (finish = resolve)));
+    checkToolchain.mockImplementationOnce(() => new Promise((resolve) => (finish = resolve)));
     const button = within(dialog).getByRole("button", { name: "Check Again" });
     await userEvent.click(button);
 
@@ -256,7 +256,7 @@ describe("Compile settings", () => {
     // It keeps focus, and doesn't start a second check.
     expect(document.activeElement).toBe(button);
     await userEvent.click(button);
-    expect(detectToolchain).toHaveBeenCalledTimes(2);
+    expect(checkToolchain).toHaveBeenCalledTimes(2);
 
     await act(async () => finish(sampleToolchain(["biber"])));
     expect(within(dialog).getByRole("status").textContent).toBe("");
@@ -264,9 +264,9 @@ describe("Compile settings", () => {
   });
 
   it("can check again after a check failed", async () => {
-    const detectToolchain = vi.fn(async () => sampleToolchain());
-    detectToolchain.mockRejectedValueOnce(new Error("crashed"));
-    renderWorkspace(fakePlatform({ detectToolchain }));
+    const checkToolchain = vi.fn(async () => sampleToolchain());
+    checkToolchain.mockRejectedValueOnce(new Error("crashed"));
+    renderWorkspace(fakePlatform({ checkToolchain }));
     const dialog = await openSettings("LaTeX check failed");
     expect(within(dialog).getByRole("alert").textContent).toMatch(/couldn't be checked/);
     await userEvent.click(within(dialog).getByRole("button", { name: "Check Again" }));
@@ -324,11 +324,11 @@ async function settingsProject(json: string) {
     return info();
   });
   p.platform.updateSettings = updateSettings;
-  const detectToolchain = vi.fn(async () => sampleToolchain());
-  p.platform.detectToolchain = detectToolchain;
+  const checkToolchain = vi.fn(async () => sampleToolchain());
+  p.platform.checkToolchain = checkToolchain;
   await openWorkspace(p);
   const disk = () => JSON.parse(p.entries.get("pendulum.json")!) as Record<string, unknown>;
-  return { ...p, updateSettings, detectToolchain, disk };
+  return { ...p, updateSettings, checkToolchain, disk };
 }
 
 async function openSettingsFile() {
@@ -356,7 +356,7 @@ describe("Compile settings and the settings file in the editor", () => {
     await saveTab();
     await waitFor(() => expect(screen.queryByText("pendulum.json isn't valid JSON.")).toBeNull());
     // The engine changed, so what the project needs is checked again.
-    await waitFor(() => expect(p.detectToolchain).toHaveBeenCalledTimes(2));
+    await waitFor(() => expect(p.checkToolchain).toHaveBeenCalledTimes(2));
 
     const dialog = await openSettings();
     expect(engineOf(dialog).disabled).toBe(false);

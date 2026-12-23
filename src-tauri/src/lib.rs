@@ -2,7 +2,7 @@
 //! which hands the raw payload to [`pendulum_core::dispatch::Core`]. All validation and policy
 //! live in the core; this crate only adapts the transport (JSON replies as JSON, PDF bytes raw).
 
-use pendulum_core::contract::{DiagnosticsReport, Reply};
+use pendulum_core::contract::{DiagnosticsReport, Reply, SessionId};
 use pendulum_core::dispatch::{Core, CoreConfig, FolderPicker};
 use pendulum_core::error::{CoreError, ErrorCode};
 use pendulum_core::process::ToolchainSearch;
@@ -12,12 +12,16 @@ use pendulum_core::sandbox;
 use pendulum_core::trust::TrustStore;
 use std::io::Write;
 use std::sync::Arc;
-use std::time::Instant;
+use std::time::{Duration, Instant};
 use tauri::{Manager, Runtime, WebviewUrl, WebviewWindowBuilder};
 
 mod closing;
+mod events;
 #[cfg(feature = "qa")]
 mod qa;
+
+/// How long the app takes to stop programs it runs in the background before it ends.
+const SHUTDOWN: Duration = Duration::from_secs(1);
 
 /// How the app was started. Measurement and smoke runs set `PENDULUM_DIAGNOSTICS`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -48,14 +52,15 @@ impl DiagnosticsMode {
 }
 
 /// The single IPC entry point. The payload is untyped on purpose: the core is the one place that
-/// decides what a valid request is.
+/// decides what a valid request is. Requests about the open project come with its `session`.
 #[tauri::command]
 async fn core_call(
     core: tauri::State<'_, Arc<Core>>,
+    session: Option<SessionId>,
     request: serde_json::Value,
 ) -> Result<tauri::ipc::Response, CoreError> {
     let core = Arc::clone(&core);
-    let reply = tauri::async_runtime::spawn_blocking(move || core.handle_value(request))
+    let reply = tauri::async_runtime::spawn_blocking(move || core.handle_value(session, request))
         .await
         .map_err(|_| CoreError::new(ErrorCode::Io, "command task failed"))??;
     Ok(match reply {
@@ -171,6 +176,7 @@ pub fn run() {
                 .with_recovery(RecoveryStore::new(&app_data))
                 .with_recent(RecentStore::new(app_data))
                 .with_folder_picker(folder_picker(app.handle().clone()))
+                .with_events(events::sink(app.handle().clone()))
                 .with_close(close_sink.sink(app.handle().clone()));
             // Measurement runs always measure the sample; everyone else picks up where they left off.
             if mode == DiagnosticsMode::Off && !chosen_project {
@@ -223,10 +229,15 @@ pub fn run() {
     if matches!(qa_window, Some(qa::WindowMode::Invisible | qa::WindowMode::Offscreen)) {
         app.set_activation_policy(tauri::ActivationPolicy::Accessory);
     }
-    app.run(move |_app, _event| {
+    app.run(move |app, event| match event {
         #[cfg(target_os = "macos")]
-        if let tauri::RunEvent::Ready = _event {
-            closing::quit::attach(&closing, _app);
+        tauri::RunEvent::Ready => closing::quit::attach(&closing, app),
+        // However the app ends, no program it started for a project outlives it.
+        tauri::RunEvent::Exit => {
+            if let Some(core) = app.try_state::<Arc<Core>>() {
+                core.shut_down(SHUTDOWN);
+            }
         }
+        _ => {}
     });
 }
