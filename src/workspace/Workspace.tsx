@@ -1406,6 +1406,7 @@ export function Workspace({ timings = AUTOSAVE_TIMINGS }: { timings?: AutosaveTi
     if (!at || !documents?.has(path)) return closeDialog();
     const mine = documents.state(path).doc.toString();
     const id = documents.id(path);
+    const pathNow = () => documents.find(id)?.path; // something else can rename it at any time
     const dialogAt = dialogs.current;
     const settle = async () => {
       if (resolution === "keepBoth") {
@@ -1414,12 +1415,13 @@ export function Workspace({ timings = AUTOSAVE_TIMINGS }: { timings?: AutosaveTi
         void tree.refresh();
         const restored = disk === null && copy.path === path;
         setNotice({ tone: "info", text: restored ? `Restored ${path}.` : `Your version of ${path} is in ${copy.path}.` });
-        // Cancelled, or the file was closed or renamed meanwhile: what the editor has stays as it is.
-        if (dialogs.current !== dialogAt || documents.find(id)?.path !== path) return;
-        if (disk !== null) documents.takeDisk(path, disk.text, disk.version);
-        else if (restored) documents.keepMine(path, mine, copy.version);
+        const now = pathNow();
+        // Cancelled, or the file was closed meanwhile: what the editor has stays as it is.
+        if (dialogs.current !== dialogAt || now === undefined) return;
+        if (disk !== null) documents.takeDisk(now, disk.text, disk.version);
+        else if (restored) documents.keepMine(now, mine, copy.version);
         else {
-          dropTab(path);
+          dropTab(now);
           void openFile(copy.path);
         }
       } else if (disk === null) dropTab(path);
@@ -1444,7 +1446,7 @@ export function Workspace({ timings = AUTOSAVE_TIMINGS }: { timings?: AutosaveTi
         setDialogError(text);
       })
       // The file can have changed again since it was read for the dialog, and that was looked at already.
-      .finally(() => session.current === at && look({ paths: [path], all: false, shared: false }));
+      .finally(() => session.current === at && look({ paths: [pathNow() ?? path], all: false, shared: false }));
   };
 
   // Quitting the app or closing its window. What is open now, not when this was rendered.

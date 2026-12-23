@@ -219,6 +219,26 @@ describe("the choice between two versions", () => {
     expect(alert()).toBeNull();
   });
 
+  it("is settled under the new name when that changed while mine got its own file", async () => {
+    const { p, box } = await conflict();
+    const { readText, writeCopy } = p.platform;
+    let answer = () => {};
+    const late = new Promise<void>((resolve) => (answer = resolve));
+    p.platform.writeCopy = (_, mine) => late.then(() => writeCopy("Main.tex", mine)); // to such disks the old name is taken
+    await userEvent.click(button("Keep Both", box));
+    p.platform.readText = (path) => readText(path === "main.tex" ? "Main.tex" : path); // as disks that ignore case do
+    elsewhere(p, { "main.tex": null, "Main.tex": "newer\n" });
+    await screen.findByRole("dialog", { name: "Which version of Main.tex?" });
+    answer();
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+    await shows("Main.tex", "newer\n");
+    expect(p.entries.get("Main-recovered.tex")).toBe("mine one\ntwo\nthree\n");
+    expect(alert()).toBeNull();
+    await typeInEditor("Main.tex", "more, ");
+    fireEvent.keyDown((await editorView("Main.tex")).contentDOM, { key: "s", ctrlKey: true });
+    await waitFor(() => expect(p.entries.get("Main.tex")).toBe("more, newer\n"));
+  });
+
   it("leaves what is written after it was cancelled alone", async () => {
     const { p, box } = await conflict();
     const { writeCopy } = p.platform;
