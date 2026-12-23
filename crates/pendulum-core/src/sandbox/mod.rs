@@ -179,6 +179,9 @@ const MEASURE: Duration = Duration::from_millis(100);
 
 /// Run `job` in the sandbox and wait for it. However it ends, no process it started is left.
 pub fn run(job: &Job, access: &Access, limits: &Limits, cancel: &AtomicBool) -> Result<Finished, CoreError> {
+    if cancel.load(Ordering::SeqCst) {
+        return Ok(Finished { end: End::Cancelled, stdout: vec![], stderr: vec![], elapsed: Duration::ZERO });
+    }
     check_access(access)?;
     let started = Instant::now();
     let mut tree = platform::Tree::spawn(job, access, limits)?;
@@ -284,6 +287,10 @@ pub fn check() -> Result<(), CoreError> {
 
 /// [`check`], given up with an error when `cancel` is set.
 pub fn check_until(cancel: &AtomicBool) -> Result<(), CoreError> {
+    let stopped = || CoreError::new(ErrorCode::ProcessFailed, "the sandbox check was stopped");
+    if cancel.load(Ordering::SeqCst) {
+        return Err(stopped());
+    }
     platform::check_support()?;
     let broken = |why: &str| CoreError::from(Unavailable::new(IsolationCapability::Files, why));
     let setup = |_| broken("A temporary folder for the check could not be created.");
@@ -302,6 +309,10 @@ pub fn check_until(cancel: &AtomicBool) -> Result<(), CoreError> {
         ErrorCode::IsolationUnavailable => e,
         _ => broken(&format!("The sandbox could not be started ({}).", e.message)),
     })?;
+    // It proves nothing then, whatever was printed until that moment.
+    if done.end == End::Cancelled {
+        return Err(stopped());
+    }
     let output = String::from_utf8_lossy(&done.stdout);
     if output.contains("pendulum-secret") {
         return Err(broken("The sandbox started but didn't block a file outside the build's folders."));
