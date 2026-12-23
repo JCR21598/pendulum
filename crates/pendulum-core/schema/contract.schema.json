@@ -825,6 +825,13 @@
     "QaCompile": {
       "additionalProperties": false,
       "properties": {
+        "message": {
+          "description": "Why it didn't work out.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
         "status": {
           "$ref": "#/$defs/QaCompileStatus"
         }
@@ -834,11 +841,52 @@
       ],
       "type": "object"
     },
+    "QaCompileArgs": {
+      "additionalProperties": false,
+      "properties": {
+        "wait": {
+          "description": "Answer once this build has ended and its PDF is on screen. `compile` and `diagnostics` in the\nstate are then about this build, also when another one has taken its place.",
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "wait"
+      ],
+      "type": "object"
+    },
     "QaCompileStatus": {
       "oneOf": [
         {
+          "enum": [
+            "succeeded",
+            "failed",
+            "cancelled"
+          ],
+          "type": "string"
+        },
+        {
           "const": "notCompiled",
-          "description": "Nothing has been compiled in this session. The app can't compile yet, so this is the only\nstatus until compiling lands.",
+          "description": "Nothing has been compiled since the project was opened.",
+          "type": "string"
+        },
+        {
+          "const": "building",
+          "description": "Saving files for a build, or building.",
+          "type": "string"
+        },
+        {
+          "const": "timedOut",
+          "description": "Stopped because it took too long.",
+          "type": "string"
+        },
+        {
+          "const": "superseded",
+          "description": "Stopped because a newer build took its place. Only a `compile` that waited is told this.",
+          "type": "string"
+        },
+        {
+          "const": "notRun",
+          "description": "The build could not run: a file couldn't be saved, say, or LaTeX isn't installed.",
           "type": "string"
         }
       ]
@@ -1090,7 +1138,7 @@
           "$ref": "#/$defs/QaCompile"
         },
         "diagnostics": {
-          "description": "Compiler errors and warnings. Empty until the app can compile.",
+          "description": "Errors and warnings of the last build that ended by itself.",
           "items": {
             "$ref": "#/$defs/QaDiagnostic"
           },
@@ -1265,6 +1313,36 @@
           "required": [
             "command",
             "args"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "Compile the project, as the Compile button does.",
+          "properties": {
+            "args": {
+              "$ref": "#/$defs/QaCompileArgs"
+            },
+            "command": {
+              "const": "compile",
+              "type": "string"
+            }
+          },
+          "required": [
+            "command",
+            "args"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "Stop the build under way, as the Cancel button does.",
+          "properties": {
+            "command": {
+              "const": "cancelCompile",
+              "type": "string"
+            }
+          },
+          "required": [
+            "command"
           ],
           "type": "object"
         },

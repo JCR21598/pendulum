@@ -7,6 +7,8 @@
 //   npm run qa -- edit <file> <line> <text>    replace a line in the editor (one past the end appends)
 //   npm run qa -- save [<file>]                save one file, or every file with unsaved changes
 //   npm run qa -- recover <id> <action>        settle an entry of the state's `recovery`: restore, keepBoth or discard
+//   npm run qa -- compile [--no-wait]          compile, wait for that build, and exit 1 unless it succeeded
+//   npm run qa -- cancel                       stop the build under way
 //   npm run qa -- kill                         kill the app outright, as a crash would, and keep its run folder
 //   npm run qa -- start --resume               start again in that folder: same project, same app data
 //   npm run qa -- close [--via quit]           close the window (or quit, macOS) as the user would
@@ -33,6 +35,8 @@ const BINARY = join(ROOT, "target", "qa", process.platform === "win32" ? "pendul
 /** How long `start` waits for the app to be ready (overridable for tests). */
 const startTimeoutMs = () => Number(process.env.PENDULUM_QA_START_TIMEOUT_MS) || 90_000;
 const COMMAND_TIMEOUT_MS = 120_000;
+/** Longer than the app waits for a build, which is five minutes and some. */
+const COMPILE_TIMEOUT_MS = 420_000;
 
 export class QaError extends Error {
   constructor(code, message) {
@@ -84,14 +88,15 @@ export function command(name, args, run = readRun()) {
 }
 
 function send(run, name, args) {
+  const timeoutMs = name === "compile" ? COMPILE_TIMEOUT_MS : COMMAND_TIMEOUT_MS;
   const request = { token: run.token, command: name, ...(args === undefined ? {} : { args }) };
   return new Promise((resolvePromise, reject) => {
     const socket = net.connect({ host: "127.0.0.1", port: run.port });
     let buffered = "";
     socket.setEncoding("utf8");
-    socket.setTimeout(COMMAND_TIMEOUT_MS, () => {
+    socket.setTimeout(timeoutMs, () => {
       socket.destroy();
-      reject(new QaError("timeout", `The QA app did not answer \`${name}\` within ${COMMAND_TIMEOUT_MS / 1000} s.`));
+      reject(new QaError("timeout", `The QA app did not answer \`${name}\` within ${timeoutMs / 1000} s.`));
     });
     socket.on("connect", () => socket.write(JSON.stringify(request) + "\n"));
     // A reply is one line. Don't wait for the connection to close: on Windows, a program the app starts
@@ -143,7 +148,7 @@ export function build({ quiet = false } = {}) {
 /**
  * Start this checkout's QA app and wait until its workspace is ready. If one is already running,
  * return it. Options: window ("invisible" | "visible"), project (folder to open instead of a copy
- * of the sample), idleSecs, build (false to skip building), resume (continue the last run, after
+ * of the sample), idleSecs, buildLimitSecs (stop builds after this long instead of five minutes), build (false to skip building), resume (continue the last run, after
  * `kill` or a crash, in its folder: same project, app data and window).
  */
 export async function start(options = {}) {
@@ -186,6 +191,7 @@ export async function start(options = {}) {
       PENDULUM_QA_BRANCH: branch,
       PENDULUM_QA_WINDOW: window,
       PENDULUM_QA_PROJECT: project,
+      PENDULUM_QA_BUILD_LIMIT_SECS: String(options.buildLimitSecs ?? ""),
       PENDULUM_QA_IDLE_SECS: String(options.idleSecs ?? 1800),
     },
   });
@@ -278,6 +284,8 @@ async function main(argv) {
       window: { type: "string" },
       project: { type: "string" },
       idle: { type: "string" },
+      "build-limit": { type: "string" },
+      "no-wait": { type: "boolean", default: false },
       "no-build": { type: "boolean", default: false },
       resume: { type: "boolean", default: false },
     },
@@ -289,6 +297,7 @@ async function main(argv) {
         window: values.window,
         project: values.project && userPath(values.project),
         idleSecs: values.idle && Number(values.idle),
+        buildLimitSecs: values["build-limit"] && Number(values["build-limit"]),
         build: !values["no-build"],
         resume: values.resume,
       });
@@ -321,6 +330,13 @@ async function main(argv) {
       }
       return command("recover", { id, action });
     }
+    case "compile": {
+      const state = await command("compile", { wait: !values["no-wait"] });
+      if (!values["no-wait"] && state.compile.status !== "succeeded") process.exitCode = 1;
+      return state;
+    }
+    case "cancel":
+      return command("cancelCompile");
     case "close":
       return command("close", { via: values.via });
     case "screenshot": {

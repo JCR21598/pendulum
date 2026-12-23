@@ -5,6 +5,7 @@ import { flushSync } from "react-dom";
 import { PlatformError, type QaRecoverAction, type QaState } from "../platform";
 import type { QaTarget } from "../qa/bridge";
 import { createEditorState, type EditorHandle } from "./EditorPane";
+import { type BuildResult, type BuildState, explain } from "./builds";
 import type { ToolchainState } from "./CompileSettings";
 import type { PdfHandle } from "./PdfPane";
 import type { ProjectSession } from "./session";
@@ -26,6 +27,12 @@ export interface WorkspaceParts {
   recover(id: string, action: QaRecoverAction): Promise<void>;
   /** Load the workspace again from the core. */
   reload(): void;
+}
+
+/** A build as QA shows it. */
+function describeBuild(status: BuildState["status"] | BuildResult["outcome"], message: string | null): QaState["compile"] {
+  if (status === "idle") return { status: "notCompiled", message };
+  return { status: status === "saving" ? "building" : status, message };
 }
 
 /** Longest a reload may take before the QA command reports it as stuck. */
@@ -62,7 +69,18 @@ export function workspaceQaTarget(parts: WorkspaceParts): QaTarget {
     if (session.ended) throw new PlatformError("sessionEnded", "The project was closed, or opened again, meanwhile.");
   };
 
-  return {
+  /** Wait until the workspace and its PDF are on screen, or failed to be. */
+  const settle = async () => {
+    const started = performance.now();
+    while (!settled(parts)) {
+      if (performance.now() - started > RELOAD_TIMEOUT_MS) {
+        throw new PlatformError("io", "The workspace did not finish loading. Is the window hidden?");
+      }
+      await new Promise((resolve) => setTimeout(resolve, 50));
+    }
+  };
+
+  const target: QaTarget = {
     async state(withText) {
       const { load, pdf: progress, activePath } = parts.live.current;
       const current = load.status === "ready" ? load.loaded : null;
@@ -74,6 +92,7 @@ export function workspaceQaTarget(parts: WorkspaceParts): QaTarget {
       });
       const { checking, result } = parts.toolchain.current;
       const viewer = progress.status === "ready" ? parts.pdf.current?.viewer() : null;
+      const build = current?.builds.state();
       const state: QaState = {
         ready: load.status === "ready" && progress.status !== "loading",
         workspace: current?.info ?? null,
@@ -83,8 +102,8 @@ export function workspaceQaTarget(parts: WorkspaceParts): QaTarget {
         unsavedChanges: openFiles.some((file) => file.dirty),
         recovery: current?.recovery ?? { edits: [], stranded: [] },
         toolchain: { status: checking ? "checking" : result === "error" ? "failed" : "checked" },
-        compile: { status: "notCompiled" },
-        diagnostics: [],
+        compile: describeBuild(build?.status ?? "idle", build?.message ?? null),
+        diagnostics: build?.report?.diagnostics ?? [],
         pdf: {
           status: progress.status,
           file: current?.info.pdfFile ?? null,
@@ -148,15 +167,26 @@ export function workspaceQaTarget(parts: WorkspaceParts): QaTarget {
       return parts.recover(id, action);
     },
 
+    async compile(wait) {
+      const { builds, session, info } = loaded();
+      if (info.readOnly) throw new PlatformError("readOnly", "The project is open in another window, so it can't be compiled here.");
+      const building = builds.compile();
+      if (!wait) return target.state(false);
+      const result = await building;
+      check(session);
+      await settle();
+      const state = await target.state(false);
+      const report = "report" in result ? result.report : null;
+      const message = "message" in result ? result.message : report && result.outcome !== "succeeded" ? explain(report) : null;
+      return { ...state, compile: describeBuild(result.outcome, message), diagnostics: report?.diagnostics ?? [] };
+    },
+
+    cancelCompile: () => loaded().builds.cancel(),
+
     async reload() {
       parts.reload();
-      const started = performance.now();
-      while (!settled(parts)) {
-        if (performance.now() - started > RELOAD_TIMEOUT_MS) {
-          throw new PlatformError("io", "The workspace did not finish loading. Is the window hidden?");
-        }
-        await new Promise((resolve) => setTimeout(resolve, 50));
-      }
+      await settle();
     },
   };
+  return target;
 }

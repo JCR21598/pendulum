@@ -396,7 +396,7 @@ message: string, };
 
 export type ErrorCode = "invalidRequest" | "payloadTooLarge" | "pathRejected" | "notFound" | "fileTooLarge" | "changedOnDisk" | "alreadyExists" | "permissionDenied" | "invalidName" | "notText" | "notPdf" | "processRejected" | "processFailed" | "isolationUnavailable" | "sessionEnded" | "readOnly" | "forbidden" | "io";
 
-export type QaUiCommand = { "command": "state", "args": QaStateArgs } | { "command": "edit", "args": QaEditArgs } | { "command": "save", "args": QaSaveArgs } | { "command": "recover", "args": QaRecoverArgs } | { "command": "reload" };
+export type QaUiCommand = { "command": "state", "args": QaStateArgs } | { "command": "edit", "args": QaEditArgs } | { "command": "save", "args": QaSaveArgs } | { "command": "recover", "args": QaRecoverArgs } | { "command": "compile", "args": QaCompileArgs } | { "command": "cancelCompile" } | { "command": "reload" };
 
 export type QaStateArgs = { 
 /**
@@ -461,7 +461,7 @@ unsavedChanges: boolean,
  */
 recovery: Recovery, toolchain: QaToolchain, compile: QaCompile, 
 /**
- * Compiler errors and warnings. Empty until the app can compile.
+ * Errors and warnings of the last build that ended by itself.
  */
 diagnostics: Array<QaDiagnostic>, pdf: QaPdf, window: QaWindow, };
 
@@ -487,9 +487,20 @@ export type QaToolchain = { status: QaToolchainStatus, };
 
 export type QaToolchainStatus = "checking" | "checked" | "failed";
 
-export type QaCompile = { status: QaCompileStatus, };
+export type QaCompileArgs = { 
+/**
+ * Answer once this build has ended and its PDF is on screen. `compile` and `diagnostics` in the
+ * state are then about this build, also when another one has taken its place.
+ */
+wait: boolean, };
 
-export type QaCompileStatus = "notCompiled";
+export type QaCompile = { status: QaCompileStatus, 
+/**
+ * Why it didn't work out.
+ */
+message: string | null, };
+
+export type QaCompileStatus = "notCompiled" | "building" | "succeeded" | "failed" | "timedOut" | "cancelled" | "superseded" | "notRun";
 
 export type QaDiagnostic = { severity: QaSeverity, message: string, file: string | null, line: number | null, };
 

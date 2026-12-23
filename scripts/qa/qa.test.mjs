@@ -4,9 +4,9 @@
 // it is not part of `npm test`. Builds the QA app first.
 import assert from "node:assert/strict";
 import { execFileSync, spawnSync } from "node:child_process";
-import { chmodSync, cpSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { chmodSync, copyFileSync, cpSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
 import os from "node:os";
-import { join, resolve } from "node:path";
+import { basename, delimiter, join, resolve } from "node:path";
 import { after, before, describe, it } from "node:test";
 import { fileURLToPath } from "node:url";
 import { build, command, kill, start, stop } from "./qa.mjs";
@@ -107,10 +107,61 @@ async function until(what, check, seconds = 10) {
   assert.fail(`timed out waiting until ${what}`);
 }
 
+/** The files under `dir` called `name`. */
+const filesNamed = (dir, name) =>
+  readdirSync(dir, { recursive: true }).filter((path) => basename(path) === name).map((path) => join(dir, path));
+
+/** A PDF with this many empty pages. */
+function pdfOf(pages) {
+  const kids = Array.from({ length: pages }, (_, i) => `${i + 3} 0 R`).join(" ");
+  const objects = [
+    "<</Type/Catalog/Pages 2 0 R>>",
+    `<</Type/Pages/Kids[${kids}]/Count ${pages}>>`,
+    ...Array.from({ length: pages }, () => "<</Type/Page/Parent 2 0 R/MediaBox[0 0 612 792]>>"),
+  ];
+  let pdf = "%PDF-1.4\n";
+  const offsets = objects.map((object, i) => {
+    const at = pdf.length;
+    pdf += `${i + 1} 0 obj${object}endobj\n`;
+    return `${String(at).padStart(10, "0")} 00000 n \n`;
+  });
+  const start = pdf.length;
+  return `${pdf}xref\n0 ${objects.length + 1}\n0000000000 65535 f \n${offsets.join("")}trailer<</Size ${objects.length + 1}/Root 1 0 R>>\nstartxref\n${start}\n%%EOF\n`;
+}
+
+/**
+ * A LaTeX installation whose latexmk does what `plays` was last told, so these checks don't depend on the
+ * one on this computer. See `crates/fake-latexmk`.
+ */
+function fakeLatex(dir) {
+  const exe = process.platform === "win32" ? ".exe" : "";
+  execFileSync("cargo", ["build", "-q", "-p", "fake-latexmk"], { cwd: ROOT, stdio: "inherit" });
+  mkdirSync(dir, { recursive: true });
+  for (const name of ["latexmk", "pdflatex", "xelatex", "lualatex", "kpsewhich"]) {
+    copyFileSync(join(ROOT, "target", "debug", `fake-latexmk${exe}`), join(dir, `${name}${exe}`));
+  }
+  const plays = (scenario) => {
+    const json = { version: "4.87-fake", pid_file: null, record_file: null, ...scenario };
+    writeFileSync(join(dir, "fake-latexmk.json"), JSON.stringify(json));
+  };
+  return { dir, plays, makes: (pages) => plays({ output_files: { "main.pdf": pdfOf(pages), "main.log": "This is a fake engine\n" } }) };
+}
+
+/** Run `work` with the programs in `dir` found before any others. */
+async function withPath(dir, work) {
+  const before = process.env.PATH;
+  process.env.PATH = `${dir}${delimiter}${before}`;
+  try {
+    return await work();
+  } finally {
+    process.env.PATH = before;
+  }
+}
+
 before(() => build({ quiet: true }));
 
 after(async () => {
-  for (const home of [undefined, ...["close-window", "close-quit", "clean-window", "clean-quit", "crash", "sessions", "disk", "owner", "second"].map((n) => join(scratch, n)), join(scratch, "other"), join(scratch, "idle"), join(scratch, "offscreen")]) {
+  for (const home of [undefined, ...["close-window", "close-quit", "clean-window", "clean-quit", "crash", "sessions", "disk", "owner", "second", "compile", "automatic"].map((n) => join(scratch, n)), join(scratch, "other"), join(scratch, "idle"), join(scratch, "offscreen")]) {
     await as(home ?? join(ROOT, "target", "qa"), "cleanup", () => stop()).catch(() => {});
   }
   rmSync(scratch, { recursive: true, force: true });
@@ -218,6 +269,87 @@ describe("QA mode", () => {
         await until("the conflict is noticed", async () => (await file()).conflict);
         assert.equal((await file()).text, "% mine, unsaved\none\ntwo\nthree\n");
         assert.equal(readFileSync(main, "utf8"), "theirs\n");
+      } finally {
+        await stop();
+      }
+    });
+  });
+
+  it("compiles and waits for that build, and tells success, failure, timeout and cancelling apart", async () => {
+    const latex = fakeLatex(join(scratch, "latex"));
+    latex.makes(1);
+    const project = join(scratch, "Compile projét");
+    mkdirSync(project);
+    writeFileSync(join(project, "main.tex"), "one\n");
+    const compile = () => command("compile", { wait: true });
+    await as(join(scratch, "compile"), "qa-test/compile", async () => {
+      const { state, appDataDir } = await withPath(latex.dir, () => start({ build: false, project, buildLimitSecs: 8 }));
+      /** Whether what the endless latexmk of the build under way started is still running. */
+      const child = () => until("the build runs", () => filesNamed(appDataDir, "child.pid").map((file) => Number(readFileSync(file, "utf8")))[0], 60);
+      try {
+        assert.deepEqual([state.compile.status, state.pdf.status], ["notCompiled", "missing"]);
+        await command("edit", { path: "main.tex", line: 1, text: "two" });
+        const built = await compile();
+        assert.deepEqual([built.compile.status, built.pdf.status, built.pdf.pages], ["succeeded", "ready", 1]);
+        assert.equal(readFileSync(join(project, "main.tex"), "utf8"), "two\n", "it was saved first");
+        assert.deepEqual(readdirSync(project), ["main.tex"], "builds leave nothing in the project");
+
+        latex.makes(2);
+        assert.equal((await compile()).pdf.pages, 2);
+
+        const log = "./main.tex:3: Undefined control sequence.\n";
+        latex.plays({ exit_code: 12, output_files: { "main.log": log } });
+        const failed = await compile();
+        assert.deepEqual([failed.compile.status, failed.pdf.status, failed.pdf.pages], ["failed", "ready", 2]);
+        assert.deepEqual(failed.diagnostics, [{ severity: "error", message: "Undefined control sequence.", file: "main.tex", line: 3 }]);
+
+        latex.plays({ hang: true, pid_file: "child.pid" });
+        const cancelled = compile();
+        const first = await child();
+        await command("cancelCompile");
+        assert.equal((await cancelled).compile.status, "cancelled");
+        await until("the cancelled build has ended", () => !alive(first));
+
+        const timedOut = await compile();
+        assert.equal(timedOut.compile.status, "timedOut", timedOut.compile.message);
+
+        // One that something newer takes the place of isn't mixed up with it.
+        for (const file of filesNamed(appDataDir, "child.pid")) rmSync(file);
+        const replaced = compile();
+        const second = await child();
+        await command("edit", { path: "main.tex", line: 1, text: "three" });
+        latex.makes(3);
+        const newer = await compile();
+        assert.equal((await replaced).compile.status, "superseded");
+        assert.deepEqual([newer.compile.status, newer.pdf.pages], ["succeeded", 3]);
+        await until("the replaced build has ended", () => !alive(second));
+      } finally {
+        await stop();
+      }
+    });
+  });
+
+  it("compiles a trusted project when it opens and after edits, without being asked", async () => {
+    const latex = fakeLatex(join(scratch, "latex-automatic"));
+    latex.makes(1);
+    const project = join(scratch, "trusted-project");
+    mkdirSync(project);
+    writeFileSync(join(project, "main.tex"), "one\n");
+    const appData = join(scratch, "trusting");
+    mkdirSync(appData);
+    const path = `${process.platform === "win32" ? "\\\\?\\" : ""}${realpathSync.native(project)}`;
+    writeFileSync(join(appData, "trusted-projects.json"), JSON.stringify({ version: 1, projects: [path] }));
+    await as(join(scratch, "automatic"), "qa-test/automatic", async () => {
+      const { state } = await withPath(latex.dir, () => start({ build: false, project, sharedAppData: appData }));
+      const shows = (pages) =>
+        until(`the PDF has ${pages} pages`, async () => (await command("state", { text: false })).pdf.pages === pages, 60);
+      try {
+        assert.equal(state.workspace.buildTrusted, true);
+        await shows(1);
+        latex.makes(2);
+        await command("edit", { path: "main.tex", line: 1, text: "two" });
+        await shows(2);
+        assert.equal(readFileSync(join(project, "main.tex"), "utf8"), "two\n");
       } finally {
         await stop();
       }

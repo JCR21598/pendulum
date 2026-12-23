@@ -12,9 +12,9 @@ use crate::diagnostics::Diagnostic;
 use crate::error::{CoreError, ErrorCode};
 use crate::process::Program;
 use crate::qa::{
-    QaCompile, QaCompileStatus, QaDiagnostic, QaEditArgs, QaOpenFile, QaPdf, QaPdfStatus, QaRecoverAction,
-    QaRecoverArgs, QaReply, QaSaveArgs, QaSeverity, QaState, QaStateArgs, QaToolchain, QaToolchainStatus, QaUiCommand,
-    QaWindow,
+    QaCompile, QaCompileArgs, QaCompileStatus, QaDiagnostic, QaEditArgs, QaOpenFile, QaPdf, QaPdfStatus,
+    QaRecoverAction, QaRecoverArgs, QaReply, QaSaveArgs, QaSeverity, QaState, QaStateArgs, QaToolchain,
+    QaToolchainStatus, QaUiCommand, QaWindow,
 };
 use crate::recent::RecentProject;
 use crate::recovery::{DiskState, RecoveryEdit, RecoveryWrite};
@@ -96,6 +96,7 @@ pub fn typescript_bindings() -> String {
         QaOpenFile::decl(&cfg),
         QaToolchain::decl(&cfg),
         QaToolchainStatus::decl(&cfg),
+        QaCompileArgs::decl(&cfg),
         QaCompile::decl(&cfg),
         QaCompileStatus::decl(&cfg),
         QaDiagnostic::decl(&cfg),
