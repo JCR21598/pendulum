@@ -138,7 +138,8 @@ impl Found<'_> {
     fn project_file(&self, name: &str) -> Option<String> {
         let name = name.trim_matches('"').replace('\\', "/");
         let path = Path::new(&name);
-        let inner = if path.is_absolute() {
+        // Not `is_absolute`: on Windows that needs a drive too.
+        let inner = if path.has_root() {
             path.strip_prefix(self.project).ok()?.to_str()?.replace('\\', "/")
         } else {
             name.strip_prefix("./").unwrap_or(&name).to_string()

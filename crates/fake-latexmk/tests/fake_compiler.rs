@@ -9,6 +9,7 @@ use fake_latexmk::runner::{RunOutcome, is_pid_alive, run_compiler};
 use fake_latexmk::scenario::{FakeScenario, RecordedInvocation};
 use pendulum_core::diagnostics;
 use pendulum_core::process::{Program, ToolchainSearch};
+use pendulum_core::scope::Scope;
 use pendulum_core::toolchain::Severity;
 use pendulum_core::toolchain::{ToolState, detect};
 use std::fs;
@@ -175,7 +176,8 @@ fn fake_compiler_replays_saved_error_and_warning_scenarios() {
 
         let log = fs::read_to_string(outdir.join("main.log")).unwrap_or_default();
         let blg = fs::read_to_string(outdir.join("main.blg")).unwrap_or_default();
-        let diags = diagnostics::parse(&log, &blg, &stdout, work.path(), None);
+        let sources = Scope::new(work.path()).unwrap();
+        let diags = diagnostics::parse(&log, &blg, &stdout, work.path(), Some(&sources));
 
         if project.expected.outcome == Outcome::Success {
             assert!(diags.iter().all(|d| d.severity != Severity::Error), "{name}: unexpected errors: {diags:#?}");
