@@ -137,7 +137,8 @@ fn planted(app: &App) -> Vec<PathBuf> {
     [
         known(app.data().to_path_buf(), &["builds", "trusted-projects.json", ".trusted-projects.json.lock"]),
         known(app.builds(), &["project.json", "log.txt", "cache", "work", "results"]),
-        known(app.output().parent().unwrap().to_path_buf(), &["out"]),
+        // `failed` is the app's note that the last build didn't work out.
+        known(app.output().parent().unwrap().to_path_buf(), &["out", "failed"]),
     ]
     .concat()
 }
