@@ -116,29 +116,40 @@ fn an_app_owns_a_project_for_as_long_as_it_has_it_open() {
     assert_eq!(claim(&two), Ok(false));
 }
 
-#[cfg(unix)]
 #[test]
 fn every_path_to_a_folder_is_the_same_project() {
     let (data, dir, other) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap(), project());
     let folder = dir.path().join("Thesis");
     fs::create_dir_all(folder.join("parts")).unwrap();
     fs::write(folder.join("main.tex"), "").unwrap();
-    let link = dir.path().join("link");
-    std::os::unix::fs::symlink(&folder, &link).unwrap();
-    std::os::unix::fs::symlink(dir.path(), dir.path().join("up")).unwrap();
-
-    let _owner = app(data.path(), &link);
-    let mut aliases = vec![folder.clone(), folder.join("parts/.."), dir.path().join("up/link")];
+    let mut aliases = vec![folder.join("parts/..")];
     // Only where the disk takes both spellings for one folder.
     aliases.extend(Some(dir.path().join("THESIS")).filter(|path| path.is_dir()));
-    for alias in aliases {
-        let second = app(data.path(), other.path());
-        second.open_project(config(&alias)).unwrap();
-        assert!(info(&second).read_only, "{}", alias.display());
+    #[cfg(unix)]
+    {
+        std::os::unix::fs::symlink(&folder, dir.path().join("link")).unwrap();
+        std::os::unix::fs::symlink(dir.path(), dir.path().join("up")).unwrap();
+        aliases.extend([dir.path().join("link"), dir.path().join("up/link")]);
     }
-    fs::rename(&folder, dir.path().join("Renamed")).unwrap();
-    let second = app(data.path(), &dir.path().join("Renamed"));
-    assert!(info(&second).read_only, "it is still the folder the owner has open");
+
+    for owned in [&folder, aliases.last().unwrap()] {
+        let _owner = app(data.path(), owned);
+        for alias in aliases.iter().chain([&folder]) {
+            let second = app(data.path(), other.path());
+            second.open_project(config(alias)).unwrap();
+            assert!(info(&second).read_only, "{} while {} is open", alias.display(), owned.display());
+        }
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn a_renamed_folder_is_still_the_project_its_owner_has_open() {
+    let (data, dir) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+    fs::create_dir(dir.path().join("Thesis")).unwrap();
+    let _owner = app(data.path(), &dir.path().join("Thesis"));
+    fs::rename(dir.path().join("Thesis"), dir.path().join("Renamed")).unwrap();
+    assert!(info(&app(data.path(), &dir.path().join("Renamed"))).read_only);
 }
 
 #[test]
