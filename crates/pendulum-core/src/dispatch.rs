@@ -104,11 +104,7 @@ pub struct Core {
     close: Option<CloseSink>,
     picker: Option<FolderPicker>,
     recent: Option<RecentStore>,
-    /// Serializes changes to the recent list, which is read, changed and written whole.
-    recent_lock: Mutex<()>,
     trust: Option<TrustStore>,
-    /// Serializes changes to the trusted projects, which are read, changed and written whole.
-    trust_lock: Mutex<()>,
     recovery: Option<RecoveryStore>,
     /// Serializes changes to the project's files. `pendulum.json` is read, changed and written
     /// whole, and a save must not land halfway through a move or trash of the same file: its last
@@ -129,9 +125,7 @@ impl Core {
             close: None,
             picker: None,
             recent: None,
-            recent_lock: Mutex::new(()),
             trust: None,
-            trust_lock: Mutex::new(()),
             recovery: None,
             changes: Mutex::new(()),
             trash: Box::new(os_trash),
@@ -221,7 +215,6 @@ impl Core {
         // The project is open now. The recent list is only a shortcut: failing to save it must not
         // report the open as failed.
         if let Some(store) = &self.recent {
-            let _guard = self.recent_lock.lock().unwrap_or_else(|e| e.into_inner());
             let _ = store.record(dir, &name);
         }
         Ok(self.info(&self.project()))
@@ -383,7 +376,6 @@ impl Core {
             }
             Request::ProjectForgetRecent(args) => {
                 let store = self.recent_store()?;
-                let _guard = self.recent_lock.lock().unwrap_or_else(|e| e.into_inner());
                 store.forget(&args.path)?;
                 json(Response::RecentProjects(store.list()))
             }
@@ -399,7 +391,6 @@ impl Core {
                     .as_ref()
                     .ok_or_else(|| CoreError::new(ErrorCode::Forbidden, "build trust can't be changed here"))?;
                 let project = self.project_in(session)?;
-                let _guard = self.trust_lock.lock().unwrap_or_else(|e| e.into_inner());
                 store.set(&project.config.project_root, args.trusted)?;
                 json(Response::Workspace(self.info(&project)))
             }
