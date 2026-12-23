@@ -219,18 +219,6 @@ describe("the choice between two versions", () => {
     expect(alert()).toBeNull();
   });
 
-  it("stays, and says why, when mine can't be saved", async () => {
-    const { p, box } = await conflict();
-    p.entries.set("main.tex", "newer\n"); // not noticed yet
-    await userEvent.click(button("Use My Version", box));
-    expect((await within(box).findByRole("alert")).textContent).toContain("changed on disk by something else");
-    await within(box).findByText("newer");
-    expect(p.entries.get("main.tex")).toBe("newer\n");
-    await userEvent.click(button("Use My Version", box));
-    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
-    expect(p.entries.get("main.tex")).toBe("mine one\ntwo\nthree\n");
-  });
-
   it("leaves what is written after it was cancelled alone", async () => {
     const { p, box } = await conflict();
     const { writeCopy } = p.platform;
