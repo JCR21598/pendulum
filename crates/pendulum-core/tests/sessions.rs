@@ -104,7 +104,7 @@ fn project_request(command: &str) -> Value {
         "project.updateSettings" => json!({ "mainFile": null, "engine": "lualatex", "bibliography": null }),
         "project.setBuildTrust" => json!({ "trusted": true }),
         "toolchain.detect" => json!({ "task": 1 }),
-        "recovery.list" => return json!({ "command": command }),
+        "recovery.list" | "project.claim" => return json!({ "command": command }),
         other => panic!("{other} is new: add it here, or to APP_COMMANDS if it isn't about the open project"),
     };
     json!({ "command": command, "args": args })

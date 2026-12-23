@@ -56,6 +56,7 @@ impl App {
     }
 
     /// Wait for it to end by itself, without a failure.
+    #[allow(dead_code)] // not every test file that uses this module has such a part
     pub fn finish(mut self) {
         let _ = std::io::copy(&mut self.output, &mut std::io::sink());
         assert!(self.child.wait().unwrap().success());

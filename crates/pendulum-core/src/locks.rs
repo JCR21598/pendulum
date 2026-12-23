@@ -22,6 +22,11 @@ pub fn is_claimed(file: &File) -> bool {
     matches!(file.try_lock_shared(), Err(TryLockError::WouldBlock))
 }
 
+/// Hold the lock file at `path` if nobody else does.
+pub fn try_hold(path: &Path) -> Option<Held> {
+    hold_within(path, GLANCE).ok()
+}
+
 /// Hold the lock file at `path`, creating it if needed, waiting up to `limit` for whoever has it. The
 /// file says nothing and stays behind: removing it would let two apps hold two files of that name.
 pub fn hold_within(path: &Path, limit: Duration) -> Result<Held, Taken> {
@@ -84,13 +89,14 @@ mod tests {
     fn a_lock_is_held_by_one_at_a_time_until_it_is_dropped() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("not there yet/a.lock");
-        let held = hold_within(&path, GLANCE).unwrap();
+        let held = try_hold(&path).unwrap();
+        assert!(try_hold(&path).is_none());
         assert!(hold_within(&path, Duration::from_millis(5)).is_err());
         std::thread::scope(|scope| {
             let waiting = scope.spawn(|| hold_within(&path, Duration::from_secs(20)));
             drop(held);
             assert!(waiting.join().unwrap().is_ok());
         });
-        assert!(hold_within(&path, GLANCE).is_ok());
+        assert!(try_hold(&path).is_some());
     }
 }

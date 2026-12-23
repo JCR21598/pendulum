@@ -126,6 +126,9 @@ export function createTauriPlatform(invoke: Invoke, diagnostics: DiagnosticsMode
       async writeRecovery(entry) {
         expectKind(await call({ command: "recovery.write", args: entry }), "ack");
       },
+      async claimProject() {
+        return expectKind(await call({ command: "project.claim" }), "workspace").data;
+      },
       async updateSettings(update) {
         return expectKind(await call({ command: "project.updateSettings", args: update }), "workspace").data;
       },

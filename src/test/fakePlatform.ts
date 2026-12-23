@@ -25,6 +25,7 @@ export function sampleWorkspace(overrides: Partial<WorkspaceInfo> = {}): Workspa
       issues: [],
     },
     buildTrusted: false,
+    readOnly: false,
     autosave: true,
     ...overrides,
   };
@@ -104,6 +105,7 @@ export function fakePlatform(overrides: Partial<FakePlatform> = {}): FakePlatfor
     recentProjects: async () => [],
     openRecentProject: unsupported,
     forgetRecentProject: async () => [],
+    claimProject: () => fake.openWorkspace(),
     updateSettings: unsupported,
     setBuildTrust: unsupported,
     checkToolchain: async () => sampleToolchain(),

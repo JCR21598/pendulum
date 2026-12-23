@@ -83,6 +83,11 @@ export interface ProjectPlatform {
   readRecovery(id: string): Promise<TextFile>;
   /** Keep unsaved text outside the project, in place of what is kept under the same id. */
   writeRecovery(entry: RecoveryWrite): Promise<void>;
+  /**
+   * Own the project, so that it can be changed here. Fails with `readOnly` while another running app
+   * owns it. Files may have changed since they were read.
+   */
+  claimProject(): Promise<WorkspaceInfo>;
   /** Change the project's shared settings (`pendulum.json`). */
   updateSettings(update: SettingsUpdate): Promise<WorkspaceInfo>;
   /** Trust the open project's own build settings, or stop. Kept on this computer only. */

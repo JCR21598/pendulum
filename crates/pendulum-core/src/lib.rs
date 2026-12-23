@@ -16,6 +16,7 @@ pub mod error;
 pub mod files;
 mod locks;
 pub mod names;
+pub mod ownership;
 pub mod process;
 pub mod qa;
 pub mod recent;

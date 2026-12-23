@@ -108,6 +108,10 @@ pub enum Request {
     /// Open a recent project. The path must be one `project.recent` lists.
     #[serde(rename = "project.openRecent")]
     ProjectOpenRecent(ProjectArgs),
+    /// Own the project, so that it can be changed here, if no other running app does any more. Fails
+    /// with `readOnly` if one still does. Files may have changed meanwhile: the UI reads them again.
+    #[serde(rename = "project.claim")]
+    ProjectClaim,
     /// Remove a project from the recent list. Its folder is left alone.
     #[serde(rename = "project.forgetRecent")]
     ProjectForgetRecent(ProjectArgs),
@@ -247,6 +251,9 @@ pub struct WorkspaceInfo {
     pub settings: ProjectSettings,
     /// Whether the user trusts this project's own build settings (see [`crate::trust`]).
     pub build_trusted: bool,
+    /// Another running app owns the project, so nothing in it can be changed here: commands that would
+    /// fail with `readOnly`. See `project.claim`.
+    pub read_only: bool,
     /// Whether edits are saved by themselves. Not in the bundled sample, which is part of the app.
     pub autosave: bool,
 }
@@ -408,6 +415,41 @@ fn check_version(version: &str) -> Result<(), CoreError> {
 }
 
 impl Request {
+    /// Whether this changes the project, or what is kept for it on this computer, and so is only for the
+    /// app that owns it.
+    pub fn needs_ownership(&self) -> bool {
+        match self {
+            Request::FileWriteText(_)
+            | Request::FileWriteCopy(_)
+            | Request::FileCreate(_)
+            | Request::FolderCreate(_)
+            | Request::EntryMove(_)
+            | Request::EntryTrash(_)
+            | Request::EntryPutBack(_)
+            // Unsaved text that the owner is keeping is not a leftover to recover.
+            | Request::RecoveryList
+            | Request::RecoveryRead(_)
+            | Request::RecoveryWrite(_)
+            | Request::ProjectUpdateSettings(_)
+            | Request::ProjectSetBuildTrust(_) => true,
+            Request::WorkspaceOpen
+            | Request::FileReadText(_)
+            | Request::FileReadPdf(_)
+            | Request::FolderList(_)
+            // Names no project, and an id the UI knows is of text it kept itself.
+            | Request::RecoveryDiscard(_)
+            | Request::ProjectChoose
+            | Request::ProjectRecent
+            | Request::ProjectOpenRecent(_)
+            | Request::ProjectForgetRecent(_)
+            | Request::ProjectClaim
+            | Request::ToolchainDetect(_)
+            | Request::AppClose(_)
+            | Request::DiagnosticsReport(_)
+            | Request::QaReply(_) => false,
+        }
+    }
+
     fn validate(&self) -> Result<(), CoreError> {
         match self {
             Request::FileReadText(args)
@@ -452,6 +494,7 @@ impl Request {
             | Request::ProjectSetBuildTrust(_)
             | Request::ProjectChoose
             | Request::ProjectRecent
+            | Request::ProjectClaim
             | Request::RecoveryList
             | Request::AppClose(_) => Ok(()),
         }
