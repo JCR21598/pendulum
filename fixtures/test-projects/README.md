@@ -34,8 +34,8 @@ outcome (PDF text, page count, citations, raster figures, SyncTeX probe, and dia
 
 Hostile projects that a build of an untrusted project must block. `tests/security.rs` stages each
 one at `<sandbox>/home/project`, so `../` paths land in a throwaway folder. It builds the project
-three times. An unsafe control build, with every protection off, must show the escape. The app's own
-sandboxed build must then block it, both by default and with the project trusted: nothing written or
+three times. An unsafe control build, with every protection off, must show the escape. The command
+behind the app's Compile button must then block it, both by default and with the project trusted: nothing written or
 changed outside the build's folders, and no outside text in the PDF.
 
 | Project | Escape attempt | Status |
@@ -54,6 +54,8 @@ process inside the sandbox, and again outside it to prove the attempt would have
 ## Running checks
 
 - Fast fake-compiler tests (no TeX required): `cargo test -p fake-latexmk --test fake_compiler`
+- Queueing, cancelling, timeouts and kept PDFs, through the app's build command (no TeX required):
+  `cargo test -p fake-latexmk --test builds`
 - Real TeX verification (skips cleanly if TeX Live / Poppler tools are missing): `npm run test:tex`
   (set `PENDULUM_REQUIRE_TEX=1` to fail instead of skipping when TeX is missing).
 - Real TeX verification that also fails if any project was skipped: `npm run test:tex:required`. CI runs this on

@@ -53,7 +53,7 @@ Deliberate limits:
 
 ### Desktop QA smoke
 
-`npm run test:qa` builds the app with the `qa` feature and drives the real window: startup, the QA bridge, editing, saving to disk, two apps side by side, stopping and idle exit. It exits non-zero when the app exits or hangs during startup, when the bridge doesn't answer, or when any assertion fails. On Linux it runs in the `rust` job, not its own, to reuse that job's setup and cache and save billed minutes.
+`npm run test:qa` builds the app with the `qa` feature and drives the real window: startup, the QA bridge, editing, saving to disk, compiling (with a stand-in for LaTeX), two apps side by side, stopping and idle exit. It exits non-zero when the app exits or hangs during startup, when the bridge doesn't answer, or when any assertion fails. On Linux it runs in the `rust` job, not its own, to reuse that job's setup and cache and save billed minutes.
 
 ### Real TeX correctness
 
