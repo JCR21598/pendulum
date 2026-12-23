@@ -4,7 +4,7 @@
 mod process;
 
 use pendulum_core::recent::{MAX_RECENT, RECENT_FILE, RecentStore};
-use pendulum_core::trust::{TRUST_FILE, TrustStore};
+use pendulum_core::trust::TrustStore;
 use std::fs;
 use std::path::Path;
 
@@ -93,6 +93,7 @@ fn a_change_by_another_app_shows_without_a_restart() {
 #[cfg(unix)]
 #[test]
 fn a_list_that_cannot_be_read_now_is_not_replaced() {
+    use pendulum_core::trust::TRUST_FILE;
     use std::os::unix::fs::PermissionsExt;
     let dir = tempfile::tempdir().unwrap();
     let store = TrustStore::new(dir.path());
