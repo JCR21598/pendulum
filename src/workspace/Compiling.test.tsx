@@ -131,6 +131,28 @@ describe("Compile", () => {
     expect(within(dialog).queryByRole("button", { name: "Show More" })).toBeNull();
   });
 
+  it("waits for a save under way, also of a file that was changed back since", async () => {
+    const p = await openWorkspace(project());
+    const write = p.platform.writeText;
+    let written!: () => void;
+    p.platform.writeText = async (...args) => {
+      await new Promise<void>((resolve) => (written = resolve));
+      return write(...args);
+    };
+    await typeInEditor("main.tex", "x");
+    await userEvent.click(screen.getByRole("button", { name: "Save" }));
+    await waitFor(() => expect(written).toBeDefined());
+    (await editor("main.tex")).focus();
+    await userEvent.keyboard("{Backspace}");
+    p.platform.writeText = write;
+    await userEvent.click(compile());
+    await settle();
+    expect(p.builds).toEqual([]);
+    act(() => written());
+    await status(/Compiled in/);
+    expect(p.builds).toEqual(["one\n"]);
+  });
+
   it("can be cancelled", async () => {
     const p = project({}, { build: () => new Promise(() => {}) });
     const cancelBuild = vi.spyOn(p.platform, "cancelBuild");
@@ -228,6 +250,22 @@ describe("automatic compiling", () => {
     const later = await openWorkspace(project({ buildTrusted: true }));
     await settle();
     expect(later.builds).toEqual([]);
+  });
+
+  it("goes on with the build under way when how it runs is changed", async () => {
+    let finish!: () => void;
+    const build = () => new Promise<BuildReport>((resolve) => (finish = () => resolve(sampleBuild({ built: { build: 7 } }))));
+    const p = project({ buildTrusted: true }, { build });
+    const startBuild = vi.spyOn(p.platform, "startBuild");
+    await openWorkspace(p);
+    await status("Compiling…");
+    await userEvent.click(await screen.findByRole("button", { name: "TeX Live 2026" }));
+    const dialog = await screen.findByRole("dialog", { name: "Compile Settings" });
+    await userEvent.click(within(dialog).getByRole("checkbox", { name: /Compile when I stop typing/ }));
+    await status("Compiling…");
+    act(() => finish());
+    await waitFor(() => expect(shown()).toBe("%PDF-1.7 build 7"));
+    expect(startBuild).toHaveBeenCalledTimes(1);
   });
 
   it("says when a build couldn't run", async () => {

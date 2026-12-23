@@ -399,8 +399,10 @@ export function Workspace({ timings = AUTOSAVE_TIMINGS }: { timings?: AutosaveTi
   const pdfLoads = useRef(0);
   /** The same, for QA commands and builds, which run outside of rendering. */
   const latestToolchain = useRef(toolchain);
+  const latestAutoCompile = useRef(autoCompile);
   useEffect(() => {
     latestToolchain.current = toolchain;
+    latestAutoCompile.current = autoCompile;
   });
 
   const commands = useRef<FileCommands>({ modal: false, save() {}, saveAll() {}, compile() {}, closeTab() {}, cycleTab() {} });
@@ -494,22 +496,23 @@ export function Workspace({ timings = AUTOSAVE_TIMINGS }: { timings?: AutosaveTi
     [patchLoaded],
   );
 
-  /** Tell the builds what they depend on now. */
+  /** Tell the builds what they depend on now. It stays the same function, or a build under way would be lost. */
   const configureBuilds = useCallback(() => {
     if (live.current.load.status !== "ready") return;
     const { info, builds } = live.current.load.loaded;
     const { mainFile, engine, bibliography } = info.settings;
     const { result } = latestToolchain.current;
+    const { enabled, idleMs } = latestAutoCompile.current;
     // Without LaTeX every one of them would fail. Compiling by hand says what is missing.
     const ready = result !== null && result !== "error" && result.issues.every(({ severity }) => severity !== "error");
     // Building saves the open files, so where they aren't saved by themselves it waits to be asked.
     const mayWrite = info.autosave && !info.readOnly;
     builds.configure({
-      automatic: autoCompile.enabled && info.buildTrusted && mayWrite && ready && mainFile !== null,
-      idleMs: autoCompile.idleMs,
+      automatic: enabled && info.buildTrusted && mayWrite && ready && mainFile !== null,
+      idleMs,
       settings: JSON.stringify([mainFile, engine, bibliography, info.buildTrusted]),
     });
-  }, [autoCompile]);
+  }, []);
 
   /**
    * Take in what the core says the workspace is now. Load the PDF if it is another one now, and
@@ -537,7 +540,7 @@ export function Workspace({ timings = AUTOSAVE_TIMINGS }: { timings?: AutosaveTi
     [patchLoaded, loadPdf, recheckToolchain, configureBuilds],
   );
   const loadedInfo = loaded?.info;
-  useEffect(configureBuilds, [configureBuilds, loadedInfo, toolchain.result]);
+  useEffect(configureBuilds, [configureBuilds, loadedInfo, toolchain.result, autoCompile]);
 
   /** The open documents now, whatever was on screen when the caller was made. */
   const openDocuments = useCallback(
@@ -790,6 +793,8 @@ export function Workspace({ timings = AUTOSAVE_TIMINGS }: { timings?: AutosaveTi
   /** Save all that is unsaved before a build. Resolves why there can't be one, or `null`. */
   const saveForBuild = useCallback(
     async (documents: Documents) => {
+      // A file can look unchanged while an older text of it is still being written.
+      await documents.settling();
       if (switchingRef.current) return `Not compiled, because ${SWITCHING}.`;
       const { dirty, conflicts } = documents.files();
       const blocked = [...dirty].filter((path) => conflicts.has(path));

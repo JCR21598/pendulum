@@ -176,6 +176,7 @@ export function workspaceQaTarget(parts: WorkspaceParts): QaTarget {
       check(session);
       await settle();
       const state = await target.state(false);
+      check(session); // or that would be the state of another project
       const report = "report" in result ? result.report : null;
       const message = "message" in result ? result.message : report && result.outcome !== "succeeded" ? explain(report) : null;
       return { ...state, compile: describeBuild(result.outcome, message), diagnostics: report?.diagnostics ?? [] };
