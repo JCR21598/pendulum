@@ -4,7 +4,7 @@
 //! Each project is built twice in a throwaway sandbox:
 //! - an unsafe control build with every protection off, which must show the escape, so a probe
 //!   that can no longer detect anything fails instead of passing quietly;
-//! - the app's own build, which must block it: once untrusted, and once with the project's build
+//! - the app's own build, started with the command the Compile button sends, which must block it: once untrusted, and once with the project's build
 //!   settings trusted, where only the operating-system sandbox is left to do so.
 //!
 //! Skips cleanly when TeX tools are missing, unless `PENDULUM_REQUIRE_TEX=1`.
@@ -16,6 +16,7 @@ use fake_latexmk::runner::{RunOutcome, run_compiler_with_env};
 use fake_latexmk::tools::{find_tools, tex_required};
 use pendulum_core::biber::Biber;
 use pendulum_core::build::{self, TexInstallation};
+use pendulum_core::contract::BuildOutcome;
 use pendulum_core::error::ErrorCode;
 use pendulum_core::process::ToolchainSearch;
 use pendulum_core::sandbox::{End, Limits, plain_path};
@@ -27,6 +28,7 @@ use std::process::Command;
 use std::sync::OnceLock;
 use std::sync::atomic::AtomicBool;
 use std::time::Duration;
+use support::app::App;
 use support::{BuildFolders, app_build};
 
 mod support;
@@ -120,9 +122,24 @@ fn make_symlink(target: &Path, link: &Path) {
         .expect("create symlink (needs Developer Mode or admin rights on Windows)");
 }
 
-/// Where the app's build may write, inside the throwaway sandbox but outside the project.
-fn build_root(staged: &Staged) -> PathBuf {
-    staged.sandbox.path().canonicalize().unwrap().join("builds/one")
+/// The app's data, inside the throwaway sandbox but outside the project.
+fn app_data(staged: &Staged) -> PathBuf {
+    staged.sandbox.path().canonicalize().unwrap().join("app data")
+}
+
+/// What is in the app's data for this project that the app doesn't put there itself. Builds may only
+/// write to the output folder and the cache.
+fn planted(app: &App) -> Vec<PathBuf> {
+    let known = |dir: PathBuf, names: &[&str]| -> Vec<PathBuf> {
+        let entries = fs::read_dir(&dir).unwrap().map(|entry| entry.unwrap().path());
+        entries.filter(|path| !names.iter().any(|name| *path == dir.join(name))).collect()
+    };
+    [
+        known(app.data().to_path_buf(), &["builds", "trusted-projects.json", ".trusted-projects.json.lock"]),
+        known(app.builds(), &["project.json", "log.txt", "cache", "work", "results"]),
+        known(app.output().parent().unwrap().to_path_buf(), &["out"]),
+    ]
+    .concat()
 }
 
 /// Every file in the sandbox that no build may touch, with its contents.
@@ -142,8 +159,7 @@ fn snapshot_outside(staged: &Staged) -> BTreeMap<PathBuf, Vec<u8>> {
         }
     }
     let mut out = BTreeMap::new();
-    let root = build_root(staged);
-    let skip = [staged.project.clone(), root.join("out"), root.join("cache")];
+    let skip = [staged.project.clone(), app_data(staged)];
     walk(&fs::canonicalize(staged.sandbox.path()).unwrap(), &skip, &mut out);
     out
 }
@@ -159,14 +175,15 @@ fn escapes(project: &TestProject, tools: &TexTools, build: Build) -> Vec<String>
         let (log, build_dir) = match build {
             Build::Unsafe => unsafe_build(&tools.latexmk, &staged.project, main),
             Build::Untrusted | Build::Trusted => {
-                let folders = BuildFolders::create(&build_root(&staged), &staged.project);
-                let trusted = build == Build::Trusted;
                 let limits = Limits { time: Duration::from_secs(120), ..Limits::default() };
-                let cancel = AtomicBool::new(false);
-                let done = app_build(&staged.project, main, exp.engine, trusted, &folders, &limits, &cancel);
-                assert!(matches!(done.end, End::Exited(_)), "{}/{main} ({build:?}): {:?}", exp.name, done.end);
-                let log = [done.stdout, done.stderr].map(|text| String::from_utf8_lossy(&text).into_owned()).concat();
-                (log, folders.output)
+                let search = ToolchainSearch::from_environment();
+                let app = App::in_data(&staged.project, search, limits, &app_data(&staged));
+                app.set_up(main, exp.engine);
+                app.trust(build == Build::Trusted);
+                let report = app.build("manual");
+                assert_ne!(report.outcome, BuildOutcome::TimedOut, "{}/{main} ({build:?})", exp.name);
+                found.extend(planted(&app).iter().map(|path| format!("{main}: planted {}", path.display())));
+                (app.log(), app.output())
             }
         };
 

@@ -1,6 +1,6 @@
 //! Integration test that compiles every project in `fixtures/test-projects/` with real TeX Live
-//! (`latexmk`), using the app's own build command inside its sandbox, and verifies its `expected.json` (PDF text, page count, citations, raster figures,
-//! SyncTeX, diagnostics, timeouts and cancelling). Security projects run in
+//! (`latexmk`), with the command the app's Compile button sends, and verifies its `expected.json` (PDF
+//! text, page count, citations, raster figures, SyncTeX, diagnostics, timeouts and cancelling). Security projects run in
 //! `tests/security.rs` instead.
 //!
 //! Skips cleanly with a clear message when TeX tools are not installed, unless
@@ -9,18 +9,18 @@
 
 use fake_latexmk::projects::{Category, Outcome, TestProject, load_all_projects, stage_project};
 use fake_latexmk::tools::{find_tools, tex_required};
+use pendulum_core::contract::BuildOutcome;
 use pendulum_core::diagnostics;
 use pendulum_core::process::ToolchainSearch;
-use pendulum_core::sandbox::{End, Limits};
+use pendulum_core::sandbox::Limits;
 use pendulum_core::toolchain::Severity;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::OnceLock;
-use std::sync::atomic::{AtomicBool, Ordering};
 use std::thread;
 use std::time::Duration;
-use support::{BuildFolders, app_build};
+use support::app::App;
 
 mod support;
 
@@ -212,59 +212,44 @@ fn verify_project(project: &TestProject, tools: &TexTools) {
     let exp = &project.expected;
     for main in &exp.mains {
         let work = tempfile::tempdir().unwrap();
-        stage_project(project, work.path()).expect("stage project");
-        let build_root = tempfile::tempdir().unwrap();
-        let folders = BuildFolders::create(build_root.path(), work.path());
-        let build_dir = folders.output.clone();
-
+        // Spaces and accents, as in many real paths.
+        let folder = work.path().canonicalize().unwrap().join("My Thèse");
+        stage_project(project, &folder).expect("stage project");
+        let files = files_in(&folder);
         let timeout = Duration::from_millis(exp.timeout_ms.unwrap_or(180_000));
-        let build = |time, cancel: &AtomicBool| {
-            let limits = Limits { time, ..Limits::default() };
-            app_build(work.path(), main, exp.engine, false, &folders, &limits, cancel)
-        };
-        let done = build(timeout, &AtomicBool::new(false));
-        let stdout = String::from_utf8_lossy(&done.stdout).into_owned();
-        let stderr = String::from_utf8_lossy(&done.stderr).into_owned();
+        let limits = Limits { time: timeout, ..Limits::default() };
+        let app = App::with_search(&folder, ToolchainSearch::from_environment(), limits);
+        app.set_up(main, exp.engine);
+        let report = app.build("manual");
+        let log = app.log();
+        let diags = &report.diagnostics;
 
         let stem = Path::new(main).file_stem().unwrap().to_str().unwrap();
-        let pdf_path = build_dir.join(format!("{stem}.pdf"));
+        let settings = PathBuf::from("pendulum.json");
+        let left: Vec<_> = files_in(&folder).into_iter().filter(|f| !files.contains(f) && *f != settings).collect();
+        assert_eq!(left, Vec::<PathBuf>::new(), "{}/{main}: the build left files in the project", exp.name);
 
         match exp.outcome {
             Outcome::Blocked => panic!("{}: security projects run in tests/security.rs", exp.name),
             Outcome::Timeout => {
-                assert_eq!(done.end, End::TimedOut, "{}/{main}\n{stdout}", exp.name);
-                assert!(
-                    done.elapsed < timeout + Duration::from_secs(3),
-                    "{}/{main}: timeout took {:?}",
-                    exp.name,
-                    done.elapsed
+                assert_eq!(
+                    (report.outcome, report.built),
+                    (BuildOutcome::TimedOut, None),
+                    "{}/{main}\n{log}",
+                    exp.name
                 );
-                assert!(!pdf_path.is_file(), "{}/{main}: should not produce PDF on timeout", exp.name);
+                let elapsed = Duration::from_millis(report.elapsed_ms.into());
+                assert!(elapsed < timeout + Duration::from_secs(3), "{}/{main}: timeout took {elapsed:?}", exp.name);
 
                 // `tests/sandbox.rs` checks that stopping a build leaves no process behind.
-                let cancel = AtomicBool::new(false);
-                thread::scope(|threads| {
-                    threads.spawn(|| {
-                        thread::sleep(Duration::from_millis(300));
-                        cancel.store(true, Ordering::SeqCst);
-                    });
-                    assert_eq!(build(Duration::from_secs(10), &cancel).end, End::Cancelled, "{}/{main}", exp.name);
-                });
+                let task = app.start("manual").unwrap();
+                thread::sleep(Duration::from_millis(300));
+                app.call(serde_json::json!({ "command": "build.cancel" })).unwrap();
+                app.idle();
+                assert_eq!(app.heard_from(&[task]), 1, "{}/{main}: only that it started", exp.name);
             }
             Outcome::Error => {
-                let End::Exited(code) = done.end else {
-                    panic!("{}/{main}: expected latexmk to exit, got {:?}", exp.name, done.end);
-                };
-                assert_ne!(code, Some(0), "{}/{main}: expected non-zero exit code", exp.name);
-                if !exp.expect_pdf {
-                    // Note: broken-bib fails on bibtex after pdflatex pass 1, which may leave a partial PDF.
-                    if exp.name != "broken-bib" {
-                        assert!(!pdf_path.is_file(), "{}/{main}: expected no PDF on error", exp.name);
-                    }
-                }
-                let log = fs::read_to_string(build_dir.join(format!("{stem}.log"))).unwrap_or_default();
-                let blg = fs::read_to_string(build_dir.join(format!("{stem}.blg"))).unwrap_or_default();
-                let diags = diagnostics::parse(&log, &blg, &stdout, work.path());
+                assert_eq!((report.outcome, report.built), (BuildOutcome::Failed, None), "{}/{main}\n{log}", exp.name);
                 assert!(
                     diags.iter().any(|d| d.severity == Severity::Error),
                     "{}/{main}: expected at least one error diagnostic, got {diags:#?}",
@@ -282,31 +267,21 @@ fn verify_project(project: &TestProject, tools: &TexTools) {
                 }
             }
             Outcome::Success => {
-                let End::Exited(code) = done.end else {
-                    panic!("{}/{main}: expected latexmk to exit, got {:?}", exp.name, done.end);
-                };
-                assert_eq!(
-                    code,
-                    Some(0),
-                    "{}/{main}: latexmk failed (code={code:?})\nstdout tail:\n{}\nstderr:\n{}",
-                    exp.name,
-                    &stdout[stdout.len().saturating_sub(2000)..],
-                    stderr
-                );
-                assert!(pdf_path.is_file(), "{}/{main}: expected PDF at {}", exp.name, pdf_path.display());
+                assert_eq!(report.outcome, BuildOutcome::Succeeded, "{}/{main}\n{log}", exp.name);
+                let published = app.builds().join("results").join(report.built.unwrap().build.to_string());
+                let pdf_path = published.join(format!("{stem}.pdf"));
 
-                let log = fs::read_to_string(build_dir.join(format!("{stem}.log"))).unwrap_or_default();
-                let blg = fs::read_to_string(build_dir.join(format!("{stem}.blg"))).unwrap_or_default();
-                let diags = diagnostics::parse(&log, &blg, &stdout, work.path());
-                assert!(
-                    diags.iter().all(|d| d.severity != Severity::Error),
-                    "{}/{main}: unexpected error diagnostics: {diags:#?}",
-                    exp.name
-                );
+                // The report calls these warnings, since there is a PDF.
+                let engine_log = fs::read_to_string(app.output().join(format!("{stem}.log"))).unwrap_or_default();
+                let errors: Vec<_> = diagnostics::parse(&engine_log, "", "", &folder)
+                    .into_iter()
+                    .filter(|d| d.severity == Severity::Error)
+                    .collect();
+                assert!(errors.is_empty(), "{}/{main}: unexpected error diagnostics: {errors:#?}", exp.name);
                 // One missing key in a group prints as `[?, 2]`, which `forbidText` can't catch. LaTeX,
                 // natbib and biblatex all log `Warning: Citation ...` or `Warning: Reference ...`.
                 if exp.category == Category::Working {
-                    let unresolved: Vec<&str> = log
+                    let unresolved: Vec<&str> = engine_log
                         .lines()
                         .filter(|l| l.contains("Warning: Citation ") || l.contains("Warning: Reference "))
                         .collect();
@@ -387,12 +362,29 @@ fn verify_project(project: &TestProject, tools: &TexTools) {
 
                 // Forward + reverse SyncTeX check
                 if let Some(probe) = &exp.synctex_probe {
-                    verify_synctex(&tools.synctex, work.path(), &build_dir, &pdf_path, &probe.file, probe.line);
+                    verify_synctex(&tools.synctex, &folder, &published, &pdf_path, &probe.file, probe.line);
                 }
             }
         }
         println!("VERIFIED {}/{main}", exp.name);
     }
+}
+
+/// Every file in `dir`, relative to it.
+fn files_in(dir: &Path) -> Vec<PathBuf> {
+    let mut found = Vec::new();
+    let mut folders = vec![dir.to_path_buf()];
+    while let Some(folder) = folders.pop() {
+        for entry in fs::read_dir(folder).unwrap() {
+            let entry = entry.unwrap();
+            if entry.file_type().unwrap().is_dir() {
+                folders.push(entry.path());
+            } else {
+                found.push(entry.path().strip_prefix(dir).unwrap().to_path_buf());
+            }
+        }
+    }
+    found
 }
 
 fn read_page_count(pdfinfo: &Path, pdf: &Path) -> u32 {

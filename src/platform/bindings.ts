@@ -1,6 +1,6 @@
 // Generated from crates/pendulum-core by `npm run contract`. Do not edit by hand.
 
-export type Request = { "command": "workspace.open" } | { "command": "file.readText", "args": FileArgs } | { "command": "file.readPdf", "args": FileArgs } | { "command": "file.writeText", "args": TextFile } | { "command": "file.writeCopy", "args": CopyArgs } | { "command": "folder.list", "args": FileArgs } | { "command": "file.create", "args": FileArgs } | { "command": "folder.create", "args": FileArgs } | { "command": "entry.move", "args": MoveArgs } | { "command": "entry.trash", "args": FileArgs } | { "command": "entry.putBack", "args": IdArgs } | { "command": "recovery.list" } | { "command": "recovery.read", "args": IdArgs } | { "command": "recovery.write", "args": RecoveryWrite } | { "command": "recovery.discard", "args": IdArgs } | { "command": "project.choose" } | { "command": "project.recent" } | { "command": "project.openRecent", "args": ProjectArgs } | { "command": "project.claim" } | { "command": "project.forgetRecent", "args": ProjectArgs } | { "command": "project.updateSettings", "args": SettingsUpdate } | { "command": "project.setBuildTrust", "args": TrustArgs } | { "command": "project.watch", "args": TaskArgs } | { "command": "toolchain.detect", "args": TaskArgs } | { "command": "app.close", "args": CloseArgs } | { "command": "diagnostics.report", "args": DiagnosticsReport } | { "command": "qa.reply", "args": QaReply };
+export type Request = { "command": "workspace.open" } | { "command": "file.readText", "args": FileArgs } | { "command": "file.readPdf", "args": FileArgs } | { "command": "file.writeText", "args": TextFile } | { "command": "file.writeCopy", "args": CopyArgs } | { "command": "folder.list", "args": FileArgs } | { "command": "file.create", "args": FileArgs } | { "command": "folder.create", "args": FileArgs } | { "command": "entry.move", "args": MoveArgs } | { "command": "entry.trash", "args": FileArgs } | { "command": "entry.putBack", "args": IdArgs } | { "command": "recovery.list" } | { "command": "recovery.read", "args": IdArgs } | { "command": "recovery.write", "args": RecoveryWrite } | { "command": "recovery.discard", "args": IdArgs } | { "command": "project.choose" } | { "command": "project.recent" } | { "command": "project.openRecent", "args": ProjectArgs } | { "command": "project.claim" } | { "command": "project.forgetRecent", "args": ProjectArgs } | { "command": "project.updateSettings", "args": SettingsUpdate } | { "command": "project.setBuildTrust", "args": TrustArgs } | { "command": "project.watch", "args": TaskArgs } | { "command": "toolchain.detect", "args": TaskArgs } | { "command": "build.start", "args": BuildArgs } | { "command": "build.cancel" } | { "command": "build.readPdf", "args": BuiltPdf } | { "command": "build.readLog", "args": LogArgs } | { "command": "app.close", "args": CloseArgs } | { "command": "diagnostics.report", "args": DiagnosticsReport } | { "command": "qa.reply", "args": QaReply };
 
 export type FileArgs = { 
 /**
@@ -58,6 +58,26 @@ export type TaskArgs = {
  */
 task: number, };
 
+export type BuildArgs = { 
+/**
+ * As in [`TaskArgs`].
+ */
+task: number, trigger: BuildTrigger, };
+
+export type BuildTrigger = "manual" | "automatic";
+
+export type LogArgs = { 
+/**
+ * Where to start: 0, or `next` of the part before.
+ */
+offset: number, };
+
+export type BuiltPdf = { 
+/**
+ * The build's number in this project. Later ones are higher.
+ */
+build: number, };
+
 export type SettingsUpdate = { mainFile: string | null, engine: Engine | null, bibliography: Bibliography | null, };
 
 export type CloseArgs = { step: CloseStep, };
@@ -74,7 +94,7 @@ event: string,
  */
 metrics: { [key in string]: number }, };
 
-export type Response = { "kind": "workspace", "data": WorkspaceInfo } | { "kind": "text", "data": TextFile } | { "kind": "written", "data": WrittenFile } | { "kind": "recovery", "data": Recovery } | { "kind": "folder", "data": FolderListing } | { "kind": "recentProjects", "data": Array<RecentProject> } | { "kind": "cancelled" } | { "kind": "ack" };
+export type Response = { "kind": "workspace", "data": WorkspaceInfo } | { "kind": "text", "data": TextFile } | { "kind": "written", "data": WrittenFile } | { "kind": "recovery", "data": Recovery } | { "kind": "folder", "data": FolderListing } | { "kind": "recentProjects", "data": Array<RecentProject> } | { "kind": "buildLog", "data": BuildLog } | { "kind": "cancelled" } | { "kind": "ack" };
 
 export type WorkspaceInfo = { 
 /**
@@ -91,9 +111,14 @@ location: string,
  */
 mainFile: string | null, 
 /**
- * The compiled PDF for the main file, relative to the build output folder.
+ * The name of the main file's PDF. Until a build has made one, it is read from where another program
+ * would have put it (`file.readPdf`), and need not exist.
  */
-pdfFile: string | null, settings: ProjectSettings, 
+pdfFile: string | null, 
+/**
+ * The last PDF Pendulum made of the main file, to read with `build.readPdf`.
+ */
+builtPdf: BuiltPdf | null, settings: ProjectSettings, 
 /**
  * Whether the user trusts this project's own build settings (see [`crate::trust`]).
  */
@@ -304,13 +329,48 @@ export type SessionEvent = { session: number,
  */
 task: number, event: ProjectEvent, };
 
-export type ProjectEvent = { "kind": "toolchain.progress", "data": ToolchainProgress } | { "kind": "toolchain.detected", "data": ToolchainStatus } | { "kind": "toolchain.failed", "data": CoreError } | { "kind": "files.changed", "data": ProjectChanges } | { "kind": "files.watchFailed", "data": CoreError };
+export type ProjectEvent = { "kind": "toolchain.progress", "data": ToolchainProgress } | { "kind": "toolchain.detected", "data": ToolchainStatus } | { "kind": "toolchain.failed", "data": CoreError } | { "kind": "build.started", "data": BuildStart } | { "kind": "build.finished", "data": BuildReport } | { "kind": "build.failed", "data": CoreError } | { "kind": "files.changed", "data": ProjectChanges } | { "kind": "files.watchFailed", "data": CoreError };
 
 export type ToolchainProgress = { 
 /**
  * How many of the programs found have answered, or failed to.
  */
 checked: number, total: number, };
+
+export type BuildStart = { 
+/**
+ * The main file, as the settings name it when the build starts.
+ */
+mainFile: string, };
+
+export type BuildReport = { outcome: BuildOutcome, mainFile: string, 
+/**
+ * Why it failed, when no error among the `diagnostics` says so.
+ */
+message: string | null, diagnostics: Array<Diagnostic>, 
+/**
+ * The PDF it made, if it succeeded: the same as before if nothing in it changed.
+ */
+built: BuiltPdf | null, elapsedMs: number, };
+
+export type BuildOutcome = "succeeded" | "failed" | "timedOut";
+
+export type Diagnostic = { severity: Severity, message: string, 
+/**
+ * The source file it is about, project-relative. `null` when that isn't known, or it isn't in the
+ * project.
+ */
+file: string | null, 
+/**
+ * 1-based line in `file`.
+ */
+line: number | null, };
+
+export type BuildLog = { text: string, 
+/**
+ * The offset of the next part; `null` when this is the last one.
+ */
+next: number | null, };
 
 export type ProjectChanges = { 
 /**

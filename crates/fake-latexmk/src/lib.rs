@@ -43,6 +43,16 @@ impl FakeLatexmk {
         Self::stage_from(&bin, scenario)
     }
 
+    /// Stage a whole TeX installation around the fake `latexmk`, enough for the app to find and use it.
+    pub fn stage_installation_from(source_bin: &Path, scenario: &FakeScenario) -> io::Result<Self> {
+        let staged = Self::stage_from(source_bin, scenario)?;
+        for name in ["pdflatex", "xelatex", "lualatex", "kpsewhich"] {
+            let name = format!("{name}{}", std::env::consts::EXE_SUFFIX);
+            stage_executable(source_bin, &staged.dir.path().join(name))?;
+        }
+        Ok(staged)
+    }
+
     /// Replace the staged scenario JSON without re-copying the binary.
     pub fn update_scenario(&self, scenario: &FakeScenario) -> io::Result<()> {
         let json = serde_json::to_string_pretty(scenario).map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e))?;

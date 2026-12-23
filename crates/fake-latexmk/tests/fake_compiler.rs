@@ -98,7 +98,7 @@ fn detects_fake_latexmk_through_core_process_policy() {
 fn core_process_policy_times_out_hanging_fake_latexmk() {
     let tmp = tempfile::tempdir().unwrap();
     let pid_file = tmp.path().join("child.pid");
-    let fake = stage(&FakeScenario::never_ends(&pid_file));
+    let fake = stage(&FakeScenario { version: None, ..FakeScenario::never_ends(&pid_file) });
 
     let mut search = ToolchainSearch::new(vec![fake.bin_dir()]);
     search.timeout = Duration::from_millis(200);
@@ -118,7 +118,7 @@ fn core_process_policy_times_out_hanging_fake_latexmk() {
 fn core_process_policy_ends_what_a_cancelled_program_started() {
     let tmp = tempfile::tempdir().unwrap();
     let pid_file = tmp.path().join("child.pid");
-    let fake = stage(&FakeScenario::never_ends(&pid_file));
+    let fake = stage(&FakeScenario { version: None, ..FakeScenario::never_ends(&pid_file) });
     let search = ToolchainSearch::new(vec![fake.bin_dir()]);
 
     thread::scope(|threads| {

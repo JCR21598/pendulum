@@ -64,6 +64,7 @@ pub(crate) enum TaskKind {
     Toolchain,
     /// Doesn't finish by itself.
     Watch,
+    Build,
 }
 
 impl TaskKind {
@@ -72,6 +73,7 @@ impl TaskKind {
         match self {
             TaskKind::Toolchain => ProjectEvent::ToolchainFailed(error),
             TaskKind::Watch => ProjectEvent::FilesWatchFailed(error),
+            TaskKind::Build => ProjectEvent::BuildFailed(error),
         }
     }
 }
@@ -81,6 +83,17 @@ struct State {
     ended: bool,
     /// The latest task of each kind, until it finishes.
     tasks: Vec<(TaskKind, CancelToken)>,
+}
+
+impl State {
+    fn cancel(&mut self, kind: TaskKind) {
+        self.tasks.retain(|(other, task)| {
+            if *other == kind {
+                task.cancel();
+            }
+            *other != kind
+        });
+    }
 }
 
 /// One opening of a project. Dropping it ends it.
@@ -131,14 +144,14 @@ impl Session {
             })
             .map_err(|_| CoreError::new(ErrorCode::Io, "a background task could not be started"))?;
         // It can't have sent anything yet: that takes the lock held here.
-        state.tasks.retain(|(other, earlier)| {
-            if *other == kind {
-                earlier.cancel();
-            }
-            *other != kind
-        });
+        state.cancel(kind);
         state.tasks.push((kind, cancel));
         Ok(())
+    }
+
+    /// Cancel the task of this kind, if one is running. It sends no event after this returns.
+    pub fn cancel(&self, kind: TaskKind) {
+        lock(&self.state).cancel(kind);
     }
 
     /// Cancel every task. No event is sent for this session after this returns, and none can start.

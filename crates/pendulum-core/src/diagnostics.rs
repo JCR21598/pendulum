@@ -164,7 +164,7 @@ fn placed_error(line: &str) -> Option<(&str, u32, &str)> {
             let known = |ending: &&str| path.trim_end_matches('"').ends_with(*ending);
             let message = rest[digits + 2..].trim();
             // Else something other than a place, such as a time.
-            return (TEX_FILES.iter().any(|e| known(&e)) && !message.is_empty())
+            return (TEX_FILES.iter().any(known) && !message.is_empty())
                 .then(|| Some((path, rest[..digits].parse().ok()?, message)))
                 .flatten();
         }

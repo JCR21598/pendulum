@@ -3,10 +3,12 @@
 //! `npm run contract` to regenerate them.
 
 use crate::contract::{
-    CloseArgs, CloseStep, CopyArgs, DiagnosticsReport, FileArgs, FolderEntry, FolderListing, IdArgs, MoveArgs,
-    ProjectArgs, ProjectChanges, ProjectEvent, Recovery, Request, Response, SessionEvent, TaskArgs, TextFile,
-    ToolchainProgress, TrustArgs, WorkspaceInfo, WrittenFile,
+    BuildArgs, BuildLog, BuildOutcome, BuildReport, BuildStart, BuildTrigger, BuiltPdf, CloseArgs, CloseStep, CopyArgs,
+    DiagnosticsReport, FileArgs, FolderEntry, FolderListing, IdArgs, LogArgs, MoveArgs, ProjectArgs, ProjectChanges,
+    ProjectEvent, Recovery, Request, Response, SessionEvent, TaskArgs, TextFile, ToolchainProgress, TrustArgs,
+    WorkspaceInfo, WrittenFile,
 };
+use crate::diagnostics::Diagnostic;
 use crate::error::{CoreError, ErrorCode};
 use crate::process::Program;
 use crate::qa::{
@@ -40,6 +42,10 @@ pub fn typescript_bindings() -> String {
         ProjectArgs::decl(&cfg),
         TrustArgs::decl(&cfg),
         TaskArgs::decl(&cfg),
+        BuildArgs::decl(&cfg),
+        BuildTrigger::decl(&cfg),
+        LogArgs::decl(&cfg),
+        BuiltPdf::decl(&cfg),
         SettingsUpdate::decl(&cfg),
         CloseArgs::decl(&cfg),
         CloseStep::decl(&cfg),
@@ -71,6 +77,11 @@ pub fn typescript_bindings() -> String {
         SessionEvent::decl(&cfg),
         ProjectEvent::decl(&cfg),
         ToolchainProgress::decl(&cfg),
+        BuildStart::decl(&cfg),
+        BuildReport::decl(&cfg),
+        BuildOutcome::decl(&cfg),
+        Diagnostic::decl(&cfg),
+        BuildLog::decl(&cfg),
         ProjectChanges::decl(&cfg),
         CoreError::decl(&cfg),
         ErrorCode::decl(&cfg),
@@ -116,7 +127,7 @@ pub fn json_schema() -> String {
     let schema = serde_json::json!({
         "$schema": "https://json-schema.org/draft/2020-12/schema",
         "title": "Pendulum core contract",
-        "description": "Requests the UI may send, the JSON replies and errors it gets back, and the events it is sent about background work. `file.readPdf` replies with raw PDF bytes instead of JSON. In QA builds the host also sends the UI `qaCommand`s, which it answers with `qa.reply`. Generated from crates/pendulum-core; do not edit by hand.",
+        "description": "Requests the UI may send, the JSON replies and errors it gets back, and the events it is sent about background work. `file.readPdf` and `build.readPdf` reply with raw PDF bytes instead of JSON. In QA builds the host also sends the UI `qaCommand`s, which it answers with `qa.reply`. Generated from crates/pendulum-core; do not edit by hand.",
         "properties": { "request": request, "response": response, "error": error, "event": event, "qaCommand": qa_command },
         "$defs": defs,
     });
