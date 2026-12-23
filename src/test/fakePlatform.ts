@@ -149,9 +149,11 @@ export function fakePlatform(overrides: Partial<FakePlatform> = {}): FakePlatfor
         (error: unknown) => tell({ kind: "build.failed", data: { code: "processFailed", message: String(error) } }),
       );
     },
-    cancelBuild: async () => void (building = null),
+    cancelBuild: async (task) => {
+      if (building === task) building = null;
+    },
     readBuiltPdf: async (build) => new TextEncoder().encode(`%PDF-1.7 build ${build}\n%%EOF`),
-    readBuildLog: async () => ({ text: "This is pdfTeX", next: null }),
+    readBuildLog: async () => ({ log: 1, text: "This is pdfTeX", next: null }),
     onEvent: (handler) => {
       listeners.add(handler);
       return () => void listeners.delete(handler);

@@ -470,6 +470,7 @@ impl Core {
                 let project = self.project_in(session)?;
                 let request = BuildRequest {
                     store: Arc::clone(self.build_store()?),
+                    ownership: project.ownership.get().cloned(),
                     project: project.sources.root().to_path_buf(),
                     main_file: project.config.main_file.clone(),
                     trust: self.trust.clone(),
@@ -485,8 +486,8 @@ impl Core {
                 project.session.start(TaskKind::Build, args.task, move |task: &Task| request.run(task))?;
                 json(Response::Ack)
             }
-            Request::BuildCancel => {
-                self.project_in(session)?.session.cancel(TaskKind::Build);
+            Request::BuildCancel(args) => {
+                self.project_in(session)?.session.cancel_task(TaskKind::Build, args.task);
                 json(Response::Ack)
             }
             Request::BuildReadPdf(pdf) => {
@@ -495,7 +496,7 @@ impl Core {
             }
             Request::BuildReadLog(args) => {
                 let project = self.project_in(session)?;
-                json(Response::BuildLog(self.build_store()?.project(&project.sources).read_log(args.offset)?))
+                json(Response::BuildLog(self.build_store()?.project(&project.sources).read_log(args.log, args.offset)?))
             }
             Request::AppClose(args) => {
                 let sink = self

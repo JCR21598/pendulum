@@ -69,6 +69,7 @@ const BASE: &str = r#"(version 1)
 
 pub struct Tree {
     child: Child,
+    watchdog: unix::Watchdog,
     marker: Marker,
 }
 
@@ -149,10 +150,19 @@ impl Tree {
                 Ok(())
             });
         }
-        let child = cmd
+        let mut child = cmd
             .spawn()
             .map_err(|_| CoreError::new(ErrorCode::ProcessFailed, "the sandboxed build could not be started"))?;
-        Ok(Self { child, marker })
+        let pid = child.id();
+        let watchdog = unix::Watchdog::over(pid).map_err(|e| {
+            unix::kill_group(pid as i32);
+            let _ = child.wait();
+            Unavailable::new(
+                IsolationCapability::Processes,
+                format!("The program that ends a build when Pendulum crashes could not be started ({e})."),
+            )
+        })?;
+        Ok(Self { child, watchdog, marker })
     }
 
     pub fn take_stdout(&mut self) -> ChildStdout {
@@ -188,6 +198,7 @@ impl Tree {
             }
             std::thread::sleep(Duration::from_millis(2));
         }
+        self.watchdog.stop();
         self.child.wait().ok().and_then(|status| status.code())
     }
 }

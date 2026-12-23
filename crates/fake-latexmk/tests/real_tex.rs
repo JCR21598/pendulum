@@ -208,6 +208,41 @@ fn project_never_ends() {
     run_single_project("never-ends");
 }
 
+/// The document alone decides which bibliography program it works with. Choosing the other one says so.
+#[test]
+fn the_chosen_bibliography_program_is_the_one_that_runs() {
+    if cached_tex_tools().is_none() {
+        return;
+    }
+    let [bibtex, biber] = [
+        "\\documentclass{article}\n\\begin{document}\n\\cite{a}\n\\bibliographystyle{plain}\n\\bibliography{refs}\n\\end{document}\n",
+        "\\documentclass{article}\n\\usepackage[backend=biber]{biblatex}\n\\addbibresource{refs.bib}\n\\begin{document}\n\\cite{a}\n\\printbibliography\n\\end{document}\n",
+    ];
+    for (source, right, wrong, needs) in
+        [(bibtex, "bibtex", "biber", "needs BibTeX"), (biber, "biber", "bibtex", "needs Biber")]
+    {
+        let work = tempfile::tempdir().unwrap();
+        fs::write(work.path().join("main.tex"), source).unwrap();
+        fs::write(work.path().join("refs.bib"), "@misc{a, title={One}, author={Two, T.}, year={2026}}\n").unwrap();
+        let app = App::with_search(work.path(), ToolchainSearch::from_environment(), Limits::default());
+        let build = |bibliography: &str| {
+            app.set(serde_json::json!({ "mainFile": "main.tex", "engine": null, "bibliography": bibliography }));
+            app.build("manual")
+        };
+        for choice in [right, "auto", "none"] {
+            let report = build(choice);
+            assert_eq!(report.outcome, BuildOutcome::Succeeded, "{right} with {choice}: {report:?}\n{}", app.log());
+            let unresolved = report.diagnostics.iter().any(|d| d.message.contains("Citation"));
+            assert_eq!(unresolved, choice == "none", "{right} with {choice}: {:?}", report.diagnostics);
+        }
+        for _ in 0..2 {
+            let report = build(wrong);
+            assert_eq!((report.outcome, report.built), (BuildOutcome::Failed, None), "{right} with {wrong}");
+            assert!(report.message.as_ref().is_some_and(|m| m.contains(needs)), "{right} with {wrong}: {report:?}");
+        }
+    }
+}
+
 fn verify_project(project: &TestProject, tools: &TexTools) {
     let exp = &project.expected;
     for main in &exp.mains {
@@ -244,9 +279,9 @@ fn verify_project(project: &TestProject, tools: &TexTools) {
                 // `tests/sandbox.rs` checks that stopping a build leaves no process behind.
                 let task = app.start("manual").unwrap();
                 thread::sleep(Duration::from_millis(300));
-                app.call(serde_json::json!({ "command": "build.cancel" })).unwrap();
+                app.cancel(task);
                 app.idle();
-                assert_eq!(app.heard_from(&[task]), 1, "{}/{main}: only that it started", exp.name);
+                assert_eq!(app.heard_from(&[task]).len(), 1, "{}/{main}: only that it started", exp.name);
             }
             Outcome::Error => {
                 assert_eq!((report.outcome, report.built), (BuildOutcome::Failed, None), "{}/{main}\n{log}", exp.name);
@@ -284,7 +319,7 @@ fn verify_project(project: &TestProject, tools: &TexTools) {
 
                 // The report calls these warnings, since there is a PDF.
                 let engine_log = fs::read_to_string(app.output().join(format!("{stem}.log"))).unwrap_or_default();
-                let errors: Vec<_> = diagnostics::parse(&engine_log, "", "", &folder)
+                let errors: Vec<_> = diagnostics::parse(&engine_log, "", "", &folder, None)
                     .into_iter()
                     .filter(|d| d.severity == Severity::Error)
                     .collect();

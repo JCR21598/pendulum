@@ -9,8 +9,8 @@ export interface BuildWork {
   save(): Promise<string | null>;
   /** Start a build, in place of one under way. How it goes comes as `build.*` events with this number. */
   start(task: number, trigger: BuildTrigger): Promise<void>;
-  /** Stop the build under way, if there is one. */
-  cancel(): Promise<void>;
+  /** Stop the build with this number, if it is still under way. */
+  cancel(task: number): Promise<void>;
   /** A build ended by itself. */
   finished(report: BuildReport): void;
 }
@@ -93,6 +93,7 @@ export class Builds {
   #due = false;
   #held = false;
   #run: Run | null = null;
+  #calls: Promise<unknown> = Promise.resolve();
   #state = NO_BUILD;
   readonly #listeners = new Set<() => void>();
 
@@ -129,7 +130,7 @@ export class Builds {
     this.#revision++;
     if (this.#run) this.#show({ again: this.#options.automatic });
     if (!this.#options.automatic) return;
-    clearTimeout(this.#timer);
+    this.#forgetChanges(); // the wait starts anew, also for one that was over already
     this.#timer = setTimeout(() => {
       this.#timer = undefined;
       this.#due = true;
@@ -173,10 +174,10 @@ export class Builds {
   /** Stop the build under way, and don't go on with what changed since it began. */
   cancel() {
     if (!this.#run) return;
-    const { started } = this.#run;
+    const run = this.#run;
     this.#forgetChanges();
     this.#end({ outcome: "cancelled" });
-    if (started) this.#work?.cancel().catch((error: unknown) => console.error("The build couldn't be stopped:", error));
+    this.#stop(run);
   }
 
   /** The user has read the message. */
@@ -193,6 +194,23 @@ export class Builds {
       this.#work?.finished(report);
       this.#end({ outcome: report.outcome, report });
     }
+  }
+
+  /**
+   * Send the core a command once it has taken in the one before. It works on several at a time, so a build
+   * could otherwise start after it was cancelled.
+   */
+  #call(command: () => Promise<void>): Promise<void> {
+    const turn = this.#calls.then(command);
+    this.#calls = turn.catch(() => {});
+    return turn;
+  }
+
+  /** Tell the core to stop `run`, if it was asked for it. */
+  #stop({ task, started }: Run) {
+    const work = this.#work;
+    if (!started || !work) return;
+    this.#call(() => work.cancel(task)).catch((error: unknown) => console.error("The build couldn't be stopped:", error));
   }
 
   /** Start the automatic build that is due, if nothing is in its way. */
@@ -218,13 +236,16 @@ export class Builds {
       if (this.#run === run) this.#end({ outcome: "notRun", message });
     };
     const prepare = async () => {
-      // Stopped right away, since saving can take a while, or fail.
-      const [problem] = await Promise.all([work.save(), stale?.started ? work.cancel() : null]);
+      // Right away, since saving can take a while, or fail.
+      if (stale) this.#stop(stale);
+      const problem = await work.save();
       if (this.#run !== run) return;
       if (problem !== null) return this.#end({ outcome: "notRun", message: problem });
       run.started = true;
       this.#show({ status: "building" });
-      await work.start(run.task, trigger);
+      await this.#call(async () => {
+        if (this.#run === run) await work.start(run.task, trigger);
+      });
     };
     prepare().catch(failed);
     return result;

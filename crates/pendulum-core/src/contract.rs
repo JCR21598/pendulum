@@ -139,9 +139,9 @@ pub enum Request {
     /// `forbidden` for an automatic build of a project the user doesn't trust.
     #[serde(rename = "build.start")]
     BuildStart(BuildArgs),
-    /// Stop the build under way, if any. No event about it comes after the reply.
+    /// Stop this build, if it is still under way. No event about it comes after the reply.
     #[serde(rename = "build.cancel")]
-    BuildCancel,
+    BuildCancel(TaskArgs),
     /// Read the PDF a build made, as [`WorkspaceInfo`] or [`BuildReport`] names it. The reply is raw
     /// bytes. Fails with `notFound` once a newer build has replaced it.
     #[serde(rename = "build.readPdf")]
@@ -233,6 +233,8 @@ pub enum BuildTrigger {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct LogArgs {
+    /// The log that `offset` is in: `log` of the part before, or `null` for the first part.
+    pub log: Option<u32>,
     /// Where to start: 0, or `next` of the part before.
     pub offset: u32,
 }
@@ -438,6 +440,9 @@ pub enum BuildOutcome {
 /// Part of a build's log.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS, JsonSchema)]
 pub struct BuildLog {
+    /// Which build's log it is. When that isn't the one asked for, a newer build has replaced it, and this
+    /// is the first part of the new one.
+    pub log: u32,
     pub text: String,
     /// The offset of the next part; `null` when this is the last one.
     pub next: Option<u32>,
@@ -558,7 +563,7 @@ impl Request {
             | Request::ProjectUpdateSettings(_)
             | Request::ProjectSetBuildTrust(_)
             | Request::BuildStart(_)
-            | Request::BuildCancel => true,
+            | Request::BuildCancel(_) => true,
             Request::WorkspaceOpen
             | Request::FileReadText(_)
             | Request::FileReadPdf(_)
@@ -623,7 +628,7 @@ impl Request {
             | Request::ProjectWatch(_)
             | Request::ToolchainDetect(_)
             | Request::BuildStart(_)
-            | Request::BuildCancel
+            | Request::BuildCancel(_)
             | Request::BuildReadPdf(_)
             | Request::BuildReadLog(_)
             | Request::ProjectSetBuildTrust(_)

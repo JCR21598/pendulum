@@ -1,6 +1,6 @@
 // Generated from crates/pendulum-core by `npm run contract`. Do not edit by hand.
 
-export type Request = { "command": "workspace.open" } | { "command": "file.readText", "args": FileArgs } | { "command": "file.readPdf", "args": FileArgs } | { "command": "file.writeText", "args": TextFile } | { "command": "file.writeCopy", "args": CopyArgs } | { "command": "folder.list", "args": FileArgs } | { "command": "file.create", "args": FileArgs } | { "command": "folder.create", "args": FileArgs } | { "command": "entry.move", "args": MoveArgs } | { "command": "entry.trash", "args": FileArgs } | { "command": "entry.putBack", "args": IdArgs } | { "command": "recovery.list" } | { "command": "recovery.read", "args": IdArgs } | { "command": "recovery.write", "args": RecoveryWrite } | { "command": "recovery.discard", "args": IdArgs } | { "command": "project.choose" } | { "command": "project.recent" } | { "command": "project.openRecent", "args": ProjectArgs } | { "command": "project.claim" } | { "command": "project.forgetRecent", "args": ProjectArgs } | { "command": "project.updateSettings", "args": SettingsUpdate } | { "command": "project.setBuildTrust", "args": TrustArgs } | { "command": "project.watch", "args": TaskArgs } | { "command": "toolchain.detect", "args": TaskArgs } | { "command": "build.start", "args": BuildArgs } | { "command": "build.cancel" } | { "command": "build.readPdf", "args": BuiltPdf } | { "command": "build.readLog", "args": LogArgs } | { "command": "app.close", "args": CloseArgs } | { "command": "diagnostics.report", "args": DiagnosticsReport } | { "command": "qa.reply", "args": QaReply };
+export type Request = { "command": "workspace.open" } | { "command": "file.readText", "args": FileArgs } | { "command": "file.readPdf", "args": FileArgs } | { "command": "file.writeText", "args": TextFile } | { "command": "file.writeCopy", "args": CopyArgs } | { "command": "folder.list", "args": FileArgs } | { "command": "file.create", "args": FileArgs } | { "command": "folder.create", "args": FileArgs } | { "command": "entry.move", "args": MoveArgs } | { "command": "entry.trash", "args": FileArgs } | { "command": "entry.putBack", "args": IdArgs } | { "command": "recovery.list" } | { "command": "recovery.read", "args": IdArgs } | { "command": "recovery.write", "args": RecoveryWrite } | { "command": "recovery.discard", "args": IdArgs } | { "command": "project.choose" } | { "command": "project.recent" } | { "command": "project.openRecent", "args": ProjectArgs } | { "command": "project.claim" } | { "command": "project.forgetRecent", "args": ProjectArgs } | { "command": "project.updateSettings", "args": SettingsUpdate } | { "command": "project.setBuildTrust", "args": TrustArgs } | { "command": "project.watch", "args": TaskArgs } | { "command": "toolchain.detect", "args": TaskArgs } | { "command": "build.start", "args": BuildArgs } | { "command": "build.cancel", "args": TaskArgs } | { "command": "build.readPdf", "args": BuiltPdf } | { "command": "build.readLog", "args": LogArgs } | { "command": "app.close", "args": CloseArgs } | { "command": "diagnostics.report", "args": DiagnosticsReport } | { "command": "qa.reply", "args": QaReply };
 
 export type FileArgs = { 
 /**
@@ -67,6 +67,10 @@ task: number, trigger: BuildTrigger, };
 export type BuildTrigger = "manual" | "automatic";
 
 export type LogArgs = { 
+/**
+ * The log that `offset` is in: `log` of the part before, or `null` for the first part.
+ */
+log: number | null, 
 /**
  * Where to start: 0, or `next` of the part before.
  */
@@ -366,7 +370,12 @@ file: string | null,
  */
 line: number | null, };
 
-export type BuildLog = { text: string, 
+export type BuildLog = { 
+/**
+ * Which build's log it is. When that isn't the one asked for, a newer build has replaced it, and this
+ * is the first part of the new one.
+ */
+log: number, text: string, 
 /**
  * The offset of the next part; `null` when this is the last one.
  */

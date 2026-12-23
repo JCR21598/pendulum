@@ -46,7 +46,8 @@ A project is an ordinary folder of LaTeX sources; Pendulum never moves its files
   start a document, or the project is too large to search in full (over 200 `.tex` files or 1,000 folders), the app
   asks which one to build and saves the choice here. `engine` is
   `pdflatex`, `xelatex` or `lualatex` (default `pdflatex`); `bibliography` is `auto`, `bibtex`, `biber` or `none`
-  (default `auto`: latexmk runs what the document needs). Missing or invalid values fall back to the defaults and are
+  (default `auto`: latexmk runs what the document needs; a build says so when the document needs the other one than
+  was chosen). Missing or invalid values fall back to the defaults and are
   listed under the header. A file Pendulum can't fully read (invalid JSON, or a newer `version`) is never rewritten.
   Unknown keys are kept when the app updates the file. Moving the main file updates `mainFile`.
 - **Build trust** is off for every project until it is turned on in **Compile Settings**. It is kept on this machine
@@ -340,7 +341,7 @@ protections apply to every build. The code is in `build.rs` and `sandbox/`, both
 - **Network:** none, including programs on this computer.
 - **Environment:** built from scratch, so tokens and other variables from the user's session are never passed on.
 - **Limits:** 5 minutes, 4 GiB of memory and 64 processes, plus 2 GiB per file on macOS and Linux. Reaching one, or
-  cancelling, stops the whole process tree.
+  cancelling, stops the whole process tree. So does a crash of the app, and what that build left isn't used again.
 
 If any part can't be set up, the build is blocked and the message says which protection is missing. There is no
 unsandboxed fallback. The app checks this when it looks for TeX, by trying to read a forbidden file from inside the

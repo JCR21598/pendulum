@@ -43,6 +43,12 @@
     "BuildLog": {
       "description": "Part of a build's log.",
       "properties": {
+        "log": {
+          "description": "Which build's log it is. When that isn't the one asked for, a newer build has replaced it, and this\nis the first part of the new one.",
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
         "next": {
           "description": "The offset of the next part; `null` when this is the last one.",
           "format": "uint32",
@@ -57,6 +63,7 @@
         }
       },
       "required": [
+        "log",
         "text"
       ],
       "type": "object"
@@ -545,6 +552,15 @@
     "LogArgs": {
       "additionalProperties": false,
       "properties": {
+        "log": {
+          "description": "The log that `offset` is in: `log` of the part before, or `null` for the first part.",
+          "format": "uint32",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
         "offset": {
           "description": "Where to start: 0, or `next` of the part before.",
           "format": "uint32",
@@ -1928,15 +1944,19 @@
         },
         {
           "additionalProperties": false,
-          "description": "Stop the build under way, if any. No event about it comes after the reply.",
+          "description": "Stop this build, if it is still under way. No event about it comes after the reply.",
           "properties": {
+            "args": {
+              "$ref": "#/$defs/TaskArgs"
+            },
             "command": {
               "const": "build.cancel",
               "type": "string"
             }
           },
           "required": [
-            "command"
+            "command",
+            "args"
           ],
           "type": "object"
         },

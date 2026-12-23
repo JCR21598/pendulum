@@ -6,7 +6,7 @@
 //! ```text
 //! builds/<project>/
 //!   project.json            which folder it is for, written at each build
-//!   log.txt                 everything the last build had to say
+//!   log-<n>.txt             everything the last build had to say, numbered since the next one replaces it
 //!   cache/                  what TeX's tools keep between builds
 //!   work/<settings>/out/    where the engine works, kept so that the next build is quick
 //!   results/<build>/        the PDF, its SyncTeX data and result.json
@@ -14,10 +14,13 @@
 //!
 //! **A result is published whole.** The PDF and its SyncTeX data are copied next to each other, and the
 //! folder with both gets its name in one step. So they always belong together, and a build that fails, is
-//! stopped or crashes leaves the last good result as it was. Results are numbered and never change.
+//! stopped or crashes leaves the last good result as it was. Results are numbered and never change. A
+//! build that was cancelled in time publishes nothing, however far it was.
 //!
 //! **Builds take turns**, also with one of an earlier session that is still stopping: two of them never
-//! write to the same folder. Each reads the settings and the build trust when its turn comes.
+//! write to the same folder. Each reads the settings and the build trust when its turn comes. The app
+//! owns the project until its last build has stopped (see [`crate::ownership`]), so another app's builds
+//! don't get in between either. If the app crashes, what its build leaves isn't used again.
 //!
 //! Hostile projects can write anything to their output folder, links included, so nothing in there is
 //! opened except through a [`Scope`] or a handle that doesn't lead out of it.
@@ -27,12 +30,13 @@ use crate::build::{self, Build, TexInstallation};
 use crate::contract::{BuildLog, BuildOutcome, BuildReport, BuildStart, BuildTrigger, BuiltPdf, ProjectEvent};
 use crate::diagnostics::{self, Diagnostic};
 use crate::error::{CoreError, ErrorCode};
-use crate::files::{MAX_PDF_BYTES, read_pdf, version_of, version_read};
+use crate::files::{MAX_PDF_BYTES, read_bytes, read_pdf, version_of};
+use crate::ownership::Ownership;
 use crate::process::{CancelToken, ToolchainSearch};
-use crate::sandbox::{End, Finished, Limits};
+use crate::sandbox::{End, Finished, Limits, random_name};
 use crate::scope::Scope;
 use crate::session::Task;
-use crate::settings::{self, ProjectSettings};
+use crate::settings::{self, Bibliography, ProjectSettings};
 use crate::toolchain::{Severity, Toolchain, detect};
 use crate::trust::TrustStore;
 use cap_std::ambient_authority;
@@ -47,11 +51,8 @@ use std::time::{Duration, SystemTime};
 const BUILDS_FOLDER: &str = "builds";
 const PROJECT_FILE: &str = "project.json";
 const RESULT_FILE: &str = "result.json";
-const LOG_FILE: &str = "log.txt";
-/// In a work folder while a build is under way in it, so one that was cut short can be told.
-const UNFINISHED: &str = "unfinished";
-/// In a work folder whose last build failed.
-const FAILED: &str = "failed";
+/// In a work folder: how the last build in it ended ([`Last`]).
+const STATE_FILE: &str = "state";
 const RESULT_VERSION: u64 = 1;
 
 /// Results kept for one project, each for another main file.
@@ -65,6 +66,8 @@ const MAX_DEPTH: usize = 32;
 const MAX_LOG_BYTES: u64 = 32 * 1024 * 1024;
 /// The most of the build log that one reply has, in bytes.
 const LOG_PAGE: usize = 512 * 1024;
+/// How much of a result is written before looking whether the build was cancelled.
+const CHUNK: usize = 4 * 1024 * 1024;
 const POLL: Duration = Duration::from_millis(10);
 
 /// The builds of every project, in the app's data folder.
@@ -204,13 +207,35 @@ impl ProjectBuilds {
         read_pdf(&scope, &note.pdf, MAX_PDF_BYTES)
     }
 
-    /// Part of the last build's log, from byte `offset`.
-    pub fn read_log(&self, offset: u32) -> Result<BuildLog, CoreError> {
+    fn log(&self, number: u32) -> PathBuf {
+        self.dir.join(format!("log-{number}.txt"))
+    }
+
+    /// The numbers of the logs there are: one, but for the moment that a new one takes its place.
+    fn logs(&self) -> Vec<u32> {
+        let files = fs::read_dir(&self.dir).into_iter().flatten().flatten();
+        let number = |name: &str| name.strip_prefix("log-")?.strip_suffix(".txt")?.parse().ok();
+        files.filter_map(|file| number(file.file_name().to_str()?)).collect()
+    }
+
+    /// Start the log of a new build, in place of the last one's.
+    fn new_log(&self) -> io::Result<File> {
+        let old = self.logs();
+        let log = File::create(self.log(old.iter().max().map_or(1, |last| last + 1)))?;
+        for number in old {
+            let _ = fs::remove_file(self.log(number));
+        }
+        Ok(log)
+    }
+
+    /// Part of the last build's log, from byte `offset`. That counts in log number `log`: if there is a newer
+    /// one, this starts at its beginning.
+    pub fn read_log(&self, log: Option<u32>, offset: u32) -> Result<BuildLog, CoreError> {
         let io = |_| CoreError::new(ErrorCode::Io, "the build log could not be read");
-        let mut file = File::open(self.dir.join(LOG_FILE)).map_err(|e| match e.kind() {
-            io::ErrorKind::NotFound => CoreError::new(ErrorCode::NotFound, "the project has no build log yet"),
-            _ => io(e),
-        })?;
+        let none = || CoreError::new(ErrorCode::NotFound, "the project has no build log yet");
+        let latest = self.logs().into_iter().max().ok_or_else(none)?;
+        let offset = if log == Some(latest) { offset } else { 0 };
+        let mut file = File::open(self.log(latest)).map_err(io)?;
         file.seek(SeekFrom::Start(offset.into())).map_err(io)?;
         // Room for the rest of a character the page would end in.
         let mut bytes = Vec::new();
@@ -222,7 +247,7 @@ impl ProjectBuilds {
             bytes.truncate(end);
         }
         let next = more.then(|| offset.saturating_add(bytes.len() as u32));
-        Ok(BuildLog { text: String::from_utf8_lossy(&bytes).into_owned(), next })
+        Ok(BuildLog { log: latest, text: String::from_utf8_lossy(&bytes).into_owned(), next })
     }
 
     fn result(&self, build: u32) -> PathBuf {
@@ -247,55 +272,62 @@ impl ProjectBuilds {
         self.numbers().into_iter().filter_map(|build| Some((build, self.note(build)?))).collect()
     }
 
-    /// Publish the PDF called `pdf` in `output`, with its SyncTeX data. When both are what is published
-    /// already, that result stays the latest.
-    fn publish(&self, output: &Scope, main_file: &str, pdf: &str) -> Result<BuiltPdf, CoreError> {
+    /// Publish the PDF called `pdf` in `output`, with its SyncTeX data if there is any: a document can turn
+    /// that off. When both are what is published already, that result stays the latest. `None` when `task`
+    /// was cancelled before the result was out.
+    fn publish(&self, output: &Scope, main_file: &str, pdf: &str, task: &Task) -> Result<Option<BuiltPdf>, CoreError> {
         let failed = |_| CoreError::new(ErrorCode::Io, "the new PDF could not be kept: is the disk full?");
-        let mut source = output.open(pdf)?;
+        // Read as a whole, so that what is checked is what is kept.
+        let pdf_bytes = read_pdf(output, pdf, MAX_PDF_BYTES)
+            .map_err(|e| CoreError::new(e.code, format!("LaTeX made no PDF that can be shown: {}", e.message)))?;
         let synctex = format!("{}.synctex.gz", stem(main_file));
-        let mut synctex_source = output.open(&synctex).ok();
-
-        let mut contents = version_read(&source).map_err(failed)?;
-        if let Some(file) = &synctex_source {
-            contents.push_str(&version_read(file).map_err(failed)?);
-        }
+        let synctex_bytes = match read_bytes(output, &synctex, MAX_PDF_BYTES) {
+            Ok(bytes) => Some(bytes),
+            Err(e) if matches!(e.code, ErrorCode::NotFound | ErrorCode::FileTooLarge) => None,
+            Err(e) => return Err(e),
+        };
+        let contents = version_of(&pdf_bytes) + &synctex_bytes.as_deref().map(version_of).unwrap_or_default();
         let results = self.results();
         if let Some((build, note)) = results.iter().find(|(_, note)| note.main_file == main_file)
             && note.contents == contents
         {
-            return Ok(BuiltPdf { build: *build });
+            return Ok(Some(BuiltPdf { build: *build }));
         }
 
         let folder = self.dir.join("results");
         let new = folder.join("new");
         let _ = fs::remove_dir_all(&new); // of a build that didn't get to the end of this
         let build = self.numbers().first().map_or(1, |last| last + 1);
-        let mut publish = || -> io::Result<()> {
+        let publish = || -> io::Result<bool> {
             fs::create_dir_all(&new)?;
-            let copy = |from: &mut File, name: &str| -> io::Result<()> {
-                from.rewind()?;
-                let mut to = File::create(new.join(name))?;
-                io::copy(from, &mut to)?;
-                to.sync_all()
-            };
-            copy(&mut source, pdf)?;
-            if let Some(file) = &mut synctex_source {
-                copy(file, &synctex)?;
+            let files = [(pdf, Some(&pdf_bytes)), (&synctex, synctex_bytes.as_ref())];
+            for (name, bytes) in files.into_iter().filter_map(|(name, bytes)| Some((name, bytes?))) {
+                let mut file = File::create(new.join(name))?;
+                for chunk in bytes.chunks(CHUNK) {
+                    if task.cancel_token().is_cancelled() {
+                        return Ok(false);
+                    }
+                    file.write_all(chunk)?;
+                }
+                file.sync_all()?;
             }
             let note = ResultNote {
                 version: RESULT_VERSION,
                 main_file: main_file.to_string(),
                 pdf: pdf.to_string(),
-                synctex: synctex_source.is_some().then_some(synctex.clone()),
-                contents: contents.clone(),
+                synctex: synctex_bytes.is_some().then_some(synctex.clone()),
+                contents,
             };
             atomic::write(&new.join(RESULT_FILE), &serde_json::to_vec_pretty(&note)?)?;
-            fs::rename(&new, self.result(build))
+            task.commit(|| fs::rename(&new, self.result(build))).transpose().map(|done| done.is_some())
         };
-        publish().map_err(|e| {
+        let published = publish();
+        if !matches!(published, Ok(true)) {
             let _ = fs::remove_dir_all(&new);
-            failed(e)
-        })?;
+        }
+        if !published.map_err(failed)? {
+            return Ok(None);
+        }
 
         // The latest of each of the last few main files stays.
         let mut kept = vec![main_file.to_string()];
@@ -306,7 +338,7 @@ impl ProjectBuilds {
                 kept.push(note.main_file);
             }
         }
-        Ok(BuiltPdf { build })
+        Ok(Some(BuiltPdf { build }))
     }
 }
 
@@ -324,6 +356,8 @@ fn stem(main_file: &str) -> &str {
 pub(crate) struct BuildRequest {
     pub store: Arc<BuildStore>,
     pub project: PathBuf,
+    /// Held until the build has stopped, also when the project is closed before that.
+    pub ownership: Option<Ownership>,
     /// As in [`crate::dispatch::CoreConfig`].
     pub main_file: Option<String>,
     pub trust: Option<TrustStore>,
@@ -340,6 +374,7 @@ impl BuildRequest {
     /// Build once it is this one's turn. Returns the event that says how it went.
     pub fn run(self, task: &Task) -> Result<ProjectEvent, CoreError> {
         let cancel = task.cancel_token();
+        let _until_this_returns = &self.ownership;
         // Nobody hears what a cancelled task returns.
         let cancelled = || CoreError::new(ErrorCode::ProcessFailed, "the build was cancelled");
         let _turn = self.store.turn(cancel).ok_or_else(cancelled)?;
@@ -368,32 +403,41 @@ impl BuildRequest {
             engine: settings.engine,
             bibliography: settings.bibliography,
             trust_settings: trusted,
-            afresh: work.dir.join(FAILED).exists(),
+            afresh: work.last != Last::Fine,
             output: work.output.clone(),
             cache: builds.dir.join("cache"),
         };
-        let mut done = work.run(&build, &installation.tex, &self.store.limits, cancel)?;
+        let mut log = builds.new_log().map_err(no_log)?;
+        let limits = self.store.limits;
+        let mut done = work.run(&build, &installation.tex, &sources, &limits, cancel, &log)?;
         if done.failed_on_leftovers {
             // Something an earlier build left half done is in the way, not the document.
             work.clear(&sources)?;
-            done = work.run(&build, &installation.tex, &self.store.limits, cancel)?;
+            let _ = writeln!(log, "\n===== Files of an earlier build were in the way. Starting over =====");
+            let before = done.finished.elapsed;
+            let limits = Limits { time: limits.time.saturating_sub(before), ..limits };
+            done = work.run(&build, &installation.tex, &sources, &limits, cancel, &log)?;
+            done.finished.elapsed += before;
         }
         if done.finished.end == End::Cancelled || cancel.is_cancelled() {
             return Err(cancelled());
         }
 
         let pdf = pdf_for(&main_file);
-        let Built { finished, mut diagnostics, empty, .. } = done;
+        let Built { finished, mut diagnostics, empty, bibliography, .. } = done;
+        let has_error = diagnostics.iter().any(|d| d.severity == Severity::Error);
+        let mismatch = bibliography.and_then(|used| other_bibliography(settings.bibliography, used));
         let (outcome, message) = match finished.end {
+            End::Exited(code) if mismatch.is_some() && (code == Some(0) || !has_error) => {
+                (BuildOutcome::Failed, mismatch)
+            }
             End::Exited(Some(0)) if empty => {
                 (BuildOutcome::Failed, Some("LaTeX made no PDF, because the document has no pages.".to_string()))
             }
             End::Exited(Some(0)) => (BuildOutcome::Succeeded, None),
             End::Exited(code) => (BuildOutcome::Failed, unexplained(&diagnostics, &finished, code)),
             End::TimedOut => {
-                let minutes = self.store.limits.time.as_secs().div_ceil(60);
-                let unit = if minutes == 1 { "minute" } else { "minutes" };
-                let text = format!("The build was stopped because it took longer than {minutes} {unit}.");
+                let text = format!("The build was stopped because it took longer than {}.", duration(limits.time));
                 (BuildOutcome::TimedOut, Some(text))
             }
             End::OutOfMemory => {
@@ -412,12 +456,56 @@ impl BuildRequest {
             diagnostics.iter_mut().for_each(|d| d.severity = Severity::Warning);
         }
         let built = match outcome {
-            BuildOutcome::Succeeded => Some(builds.publish(&work.scope()?, &main_file, &pdf)?),
+            BuildOutcome::Succeeded => {
+                Some(builds.publish(&work.scope()?, &main_file, &pdf, task)?.ok_or_else(cancelled)?)
+            }
             _ => None,
         };
         let elapsed_ms = u32::try_from(finished.elapsed.as_millis()).unwrap_or(u32::MAX);
         Ok(ProjectEvent::BuildFinished(BuildReport { outcome, main_file, message, diagnostics, built, elapsed_ms }))
     }
+}
+
+fn no_log(_: io::Error) -> CoreError {
+    CoreError::new(ErrorCode::Io, "the build log could not be written: is the disk full?")
+}
+
+/// "5 minutes", or "20 seconds" where it isn't whole minutes.
+fn duration(time: Duration) -> String {
+    let (number, unit) = match time.as_secs() {
+        seconds if seconds > 0 && seconds % 60 == 0 => (seconds / 60, "minute"),
+        seconds => (seconds, "second"),
+    };
+    format!("{number} {unit}{}", if number == 1 { "" } else { "s" })
+}
+
+/// What to say when the project's settings ask for another bibliography program than the document, which
+/// alone decides which one runs. `auto` goes along with the document, and with `none` neither runs.
+fn other_bibliography(chosen: Bibliography, used: Bibliography) -> Option<String> {
+    let name = |program| if program == Bibliography::Biber { "Biber" } else { "BibTeX" };
+    let fits = chosen == used || !matches!(chosen, Bibliography::Bibtex | Bibliography::Biber);
+    (!fits).then(|| {
+        let (used, chosen) = (name(used), name(chosen));
+        format!(
+            "This document needs {used} for its bibliography, but Compile Settings say {chosen}. Choose {used} or Automatic there."
+        )
+    })
+}
+
+/// The bibliography program the document in `output` works with, going by the files that the engine used in
+/// its last run. `None` for one without a bibliography, or whose bibliography is among its sources.
+fn bibliography_of(output: &Scope, stem: &str, blg: &str) -> Option<Bibliography> {
+    let files = read_log(output, &format!("{stem}.fls"))?;
+    let used = |action: &str, extension: &str| {
+        files.lines().filter_map(|line| line.strip_prefix(action)?.trim_end().strip_suffix(extension)).any(|path| {
+            let name = path.rsplit(['/', '\\']).next().unwrap_or(path);
+            name == stem
+        })
+    };
+    if used("OUTPUT ", ".bcf") {
+        return Some(Bibliography::Biber);
+    }
+    (used("INPUT ", ".bbl") && blg.starts_with("This is BibTeX")).then_some(Bibliography::Bibtex)
 }
 
 /// What to say about a failure that no diagnostic explains.
@@ -449,7 +537,40 @@ struct Work {
     /// Holds `output`. Builds can't write here.
     dir: PathBuf,
     output: PathBuf,
-    log: PathBuf,
+    last: Last,
+}
+
+/// How the last build in a work folder ended.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Last {
+    /// It worked, or there was none.
+    Fine,
+    Failed,
+    /// It was ended before it was done, so files can be half written.
+    Stopped,
+    /// It didn't end while the app was there. Something it started could still be writing.
+    Running,
+}
+
+impl Last {
+    fn of(work: &Path) -> Self {
+        match fs::read_to_string(work.join(STATE_FILE)).as_deref() {
+            Ok("failed") => Self::Failed,
+            Ok("stopped") => Self::Stopped,
+            Ok(_) => Self::Running,
+            Err(_) => Self::Fine,
+        }
+    }
+
+    fn keep(self, work: &Path) -> io::Result<()> {
+        let text = match self {
+            Self::Fine => return fs::remove_file(work.join(STATE_FILE)),
+            Self::Failed => "failed",
+            Self::Stopped => "stopped",
+            Self::Running => "running",
+        };
+        fs::write(work.join(STATE_FILE), text)
+    }
 }
 
 /// How running a build went.
@@ -460,6 +581,8 @@ struct Built {
     empty: bool,
     /// It failed over files of an earlier build rather than the document's own.
     failed_on_leftovers: bool,
+    /// The bibliography program the document works with, if any.
+    bibliography: Option<Bibliography>,
 }
 
 impl Work {
@@ -481,13 +604,25 @@ impl Work {
         atomic::write(&builds.dir.join(PROJECT_FILE), &note).map_err(failed)?;
 
         let all = builds.dir.join("work");
+        let mut same = None;
+        let mut crashed = false;
         for other in fs::read_dir(&all).into_iter().flatten().flatten() {
-            if *other.file_name() != *name {
+            let ours = other.file_name().to_str().is_some_and(|other| other.split('-').next() == Some(&name));
+            let running = Last::of(&other.path()) == Last::Running;
+            if ours && !running && same.is_none() {
+                same = Some(other.path());
+                continue;
+            }
+            crashed |= ours && running;
+            // The output first: while any is left, the folder stays marked.
+            if removed(&other.path().join("out")) {
                 let _ = fs::remove_dir_all(other.path());
             }
         }
-        let dir = all.join(name);
-        let work = Self { output: dir.join("out"), dir, log: builds.dir.join(LOG_FILE) };
+        // Another name than that of one where something could still be writing.
+        let new = || all.join(if crashed { format!("{name}-{}", &random_name()[..8]) } else { name.clone() });
+        let dir = same.unwrap_or_else(new);
+        let work = Self { output: dir.join("out"), last: Last::of(&dir), dir };
         fs::create_dir_all(&work.output).map_err(failed)?;
         work.mirror(sources)?;
         Ok(work)
@@ -521,18 +656,25 @@ impl Work {
         &self,
         build: &Build,
         tex: &TexInstallation,
+        sources: &Scope,
         limits: &Limits,
         cancel: &CancelToken,
+        mut log: &File,
     ) -> Result<Built, CoreError> {
-        let no_log = |_| CoreError::new(ErrorCode::Io, "the build log could not be written: is the disk full?");
-        let mut log = File::create(&self.log).map_err(no_log)?;
-        let unfinished = self.dir.join(UNFINISHED);
-        let cut_short = unfinished.exists();
-        File::create(&unfinished).map_err(no_log)?;
+        Last::Running.keep(&self.dir).map_err(no_log)?;
         let stem = stem(&build.main_file);
         let logs = [format!("{stem}.log"), format!("{stem}.blg")];
-        let before = self.scope().map(|output| logs.clone().map(|name| written(&output, &name)))?;
-        let finished = build::run_logged(build, tex, limits, cancel.flag(), Some(log.try_clone().map_err(no_log)?))?;
+        let pair = [format!("{stem}.pdf"), format!("{stem}.synctex.gz")];
+        let look = |output: &Scope, names: &[String; 2]| names.clone().map(|name| written(output, &name));
+        let (before, pair_before) = self.scope().map(|output| (look(&output, &logs), look(&output, &pair)))?;
+        let finished = build::run_logged(build, tex, limits, cancel.flag(), Some(log.try_clone().map_err(no_log)?));
+        let last = match finished.as_ref().map(|finished| finished.end) {
+            Ok(End::Exited(Some(0))) => Last::Fine,
+            Ok(End::Exited(_)) => Last::Failed,
+            _ => Last::Stopped,
+        };
+        let _ = last.keep(&self.dir);
+        let finished = finished?;
 
         let output = self.scope()?;
         let succeeded = finished.end == End::Exited(Some(0));
@@ -546,22 +688,34 @@ impl Work {
             }
             text
         });
-        let printed = String::from_utf8_lossy(&finished.stdout);
-        let failed = matches!(finished.end, End::Exited(code) if code != Some(0));
-        let left_over = failed
-            && (cut_short || [&*tex_log, &*printed].iter().any(|text| diagnostics::blames_output(text, &build.output)));
-        if matches!(finished.end, End::Exited(_)) {
-            let _ = fs::remove_file(&unfinished);
+        if succeeded {
+            let [pdf, synctex] = look(&output, &pair);
+            if pdf != pair_before[0] && synctex.is_some() && synctex == pair_before[1] {
+                // It belongs to the PDF before this one.
+                let gone = Dir::open_ambient_dir(&self.output, ambient_authority())
+                    .and_then(|output| output.remove_file(&pair[1]));
+                gone.map_err(|_| CoreError::new(ErrorCode::Io, "files of an earlier build could not be removed"))?;
+            }
         }
-        let _ =
-            if failed { File::create(self.dir.join(FAILED)).map(drop) } else { fs::remove_file(self.dir.join(FAILED)) };
+        let printed = String::from_utf8_lossy(&finished.stdout);
+        let left_over = last == Last::Failed
+            && (self.last == Last::Stopped
+                || [&*tex_log, &*printed].iter().any(|text| diagnostics::blames_output(text, &build.output)));
+        // The file as it is now, for a build that had nothing to do.
+        let last_blg = if succeeded { &blg } else { &read_log(&output, &logs[1]).unwrap_or_default() };
         Ok(Built {
-            diagnostics: diagnostics::parse(&tex_log, &blg, &printed, &build.project),
+            diagnostics: diagnostics::parse(&tex_log, &blg, &printed, &build.project, Some(sources)),
+            bibliography: bibliography_of(&output, stem, last_blg),
             empty: succeeded && tex_log.contains("No pages of output."),
             failed_on_leftovers: left_over,
             finished,
         })
     }
+}
+
+/// Remove a folder. Returns whether it is gone.
+fn removed(dir: &Path) -> bool {
+    fs::remove_dir_all(dir).map_or_else(|e| e.kind() == io::ErrorKind::NotFound, |()| true)
 }
 
 /// When the file called `name` was last written, and its size.
@@ -609,4 +763,84 @@ fn private_folder(dir: &Path) -> io::Result<()> {
     #[cfg(unix)]
     std::os::unix::fs::DirBuilderExt::mode(&mut builder, 0o700);
     builder.create(dir)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::session::{Background, Session, TaskKind};
+    use std::sync::mpsc::channel;
+
+    /// Do `work` as a build task, which `cancelled` ends before it starts.
+    fn as_task<T: Send + 'static>(cancelled: bool, work: impl FnOnce(&Task) -> T + Send + 'static) -> T {
+        let session = Session::new(1, Arc::<Background>::default());
+        let ((go, wait), (tell, result)) = (channel::<()>(), channel());
+        let task = move |task: &Task| {
+            let _ = wait.recv();
+            let _ = tell.send(work(task));
+            Err(CoreError::new(ErrorCode::Io, "done"))
+        };
+        session.start(TaskKind::Build, 1, task).unwrap();
+        if cancelled {
+            session.cancel(TaskKind::Build);
+        }
+        drop(go);
+        result.recv().unwrap()
+    }
+
+    fn publish(dir: &Path, pdf: &str, cancelled: bool) -> Result<Option<BuiltPdf>, CoreError> {
+        let output = dir.join("out");
+        fs::create_dir_all(&output).unwrap();
+        fs::write(output.join("main.pdf"), pdf).unwrap();
+        let builds = ProjectBuilds { dir: dir.to_path_buf() };
+        as_task(cancelled, move |task| builds.publish(&Scope::new(output)?, "main.tex", "main.pdf", task))
+    }
+
+    #[test]
+    fn a_cancelled_build_or_a_broken_pdf_leaves_the_last_result() {
+        let dir = tempfile::tempdir().unwrap();
+        let first = publish(dir.path(), "%PDF-1.4 one", false).unwrap();
+        assert!(first.is_some());
+        assert_eq!(publish(dir.path(), "%PDF-1.4 two", true).unwrap(), None);
+        assert_eq!(publish(dir.path(), "", false).unwrap_err().code, ErrorCode::NotPdf);
+        let builds = ProjectBuilds { dir: dir.path().to_path_buf() };
+        assert_eq!(builds.latest("main.tex"), first);
+        assert_eq!(builds.read_pdf(first.unwrap().build).unwrap(), b"%PDF-1.4 one");
+        assert!(!dir.path().join("results/new").exists());
+    }
+
+    #[test]
+    fn the_rest_of_a_replaced_log_is_the_new_one_from_its_start() {
+        let dir = tempfile::tempdir().unwrap();
+        let builds = ProjectBuilds { dir: dir.path().to_path_buf() };
+        assert_eq!(builds.read_log(None, 0).unwrap_err().code, ErrorCode::NotFound);
+        builds.new_log().unwrap().write_all(&vec![b'a'; LOG_PAGE + 5]).unwrap();
+        let first = builds.read_log(None, 0).unwrap();
+        let rest = builds.read_log(Some(first.log), first.next.unwrap()).unwrap();
+        assert_eq!((rest.log, &*rest.text, rest.next), (first.log, "aaaaa", None));
+        builds.new_log().unwrap().write_all(b"new").unwrap();
+        let rest = builds.read_log(Some(first.log), first.next.unwrap()).unwrap();
+        assert_eq!((rest.log != first.log, &*rest.text), (true, "new"));
+        assert_eq!(builds.logs().len(), 1);
+    }
+
+    #[test]
+    fn the_document_decides_which_bibliography_program_it_needs() {
+        let dir = tempfile::tempdir().unwrap();
+        let output = Scope::new(dir.path()).unwrap();
+        let used = |fls: &str, blg: &str| {
+            fs::write(dir.path().join("my main.fls"), fls).unwrap();
+            bibliography_of(&output, "my main", blg)
+        };
+        assert_eq!(used("PWD /p\nOUTPUT /b/out/my main.bcf\n", ""), Some(Bibliography::Biber));
+        assert_eq!(used("OUTPUT C:\\b\\my main.bcf\r\n", ""), Some(Bibliography::Biber));
+        let bbl = "INPUT ./my main.bbl\n";
+        assert_eq!(used(bbl, "This is BibTeX, Version 0.99d"), Some(Bibliography::Bibtex));
+        assert_eq!(used(bbl, ""), None, "it came with the project");
+        assert_eq!(used("OUTPUT /b/out/other.bcf\n", "This is BibTeX, Version 0.99d"), None);
+        for chosen in [Bibliography::Auto, Bibliography::None, Bibliography::Biber] {
+            assert_eq!(other_bibliography(chosen, Bibliography::Biber), None);
+        }
+        assert!(other_bibliography(Bibliography::Bibtex, Bibliography::Biber).unwrap().contains("needs Biber"));
+    }
 }

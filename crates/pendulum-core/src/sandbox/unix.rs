@@ -57,6 +57,32 @@ pub fn has_exited(child: &Child) -> io::Result<bool> {
     Ok(unsafe { info.si_pid() } != 0)
 }
 
+/// Kills a process group when the app is gone, if it crashes in the middle of a build, say. The group's
+/// own processes don't notice that.
+pub struct Watchdog(Child);
+
+impl Watchdog {
+    pub fn over(pgid: u32) -> io::Result<Self> {
+        // `read` returns once nobody can write to the pipe any more, which only the app can.
+        Command::new("/bin/sh")
+            .args(["-c", "read -r _; kill -s KILL -- \"-$1\"", "sh", &pgid.to_string()])
+            .env_clear()
+            .current_dir("/")
+            .stdin(Stdio::piped())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .process_group(0)
+            .spawn()
+            .map(Self)
+    }
+
+    /// Call it off. Do that before the group's leader is reaped: the number can be another group's then.
+    pub fn stop(&mut self) {
+        let _ = self.0.kill();
+        let _ = self.0.wait();
+    }
+}
+
 pub fn kill_group(pgid: i32) {
     // SAFETY: killpg only sends a signal. The group's leader hasn't been reaped, so the id is ours.
     unsafe { libc::killpg(pgid, libc::SIGKILL) };

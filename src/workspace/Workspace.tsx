@@ -818,7 +818,7 @@ export function Workspace({ timings = AUTOSAVE_TIMINGS }: { timings?: AutosaveTi
     const stop = openedBuilds.start(openedDocuments, {
       save: () => saveForBuild(openedDocuments),
       start: (task, trigger) => at.core.startBuild(task, trigger),
-      cancel: () => at.core.cancelBuild(),
+      cancel: (task) => at.core.cancelBuild(task),
       finished: ({ mainFile, built }) => {
         const info = live.current.load.status === "ready" ? live.current.load.loaded.info : null;
         if (session.current === at && built && info?.mainFile === mainFile) applyInfo({ ...info, builtPdf: built });

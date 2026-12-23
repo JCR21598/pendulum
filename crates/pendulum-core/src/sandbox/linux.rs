@@ -340,6 +340,7 @@ fn filter(arch: u32) -> Vec<libc::sock_filter> {
 
 pub struct Tree {
     child: Child,
+    watchdog: unix::Watchdog,
 }
 
 impl Tree {
@@ -362,10 +363,19 @@ impl Tree {
                 confine(&rules, &mut program)
             });
         }
-        let child = cmd.spawn().map_err(|e| {
+        let mut child = cmd.spawn().map_err(|e| {
             CoreError::new(ErrorCode::ProcessFailed, format!("the sandboxed build could not be started ({e})"))
         })?;
-        Ok(Self { child })
+        let pid = child.id();
+        let watchdog = unix::Watchdog::over(pid).map_err(|e| {
+            unix::kill_group(pid as i32);
+            let _ = child.wait();
+            Unavailable::new(
+                IsolationCapability::Processes,
+                format!("The program that ends a build when Pendulum crashes could not be started ({e})."),
+            )
+        })?;
+        Ok(Self { child, watchdog })
     }
 
     pub fn take_stdout(&mut self) -> ChildStdout {
@@ -397,6 +407,7 @@ impl Tree {
             unix::kill_group(pgid as i32);
             std::thread::sleep(Duration::from_millis(2));
         }
+        self.watchdog.stop();
         self.child.wait().ok().and_then(|status| status.code())
     }
 }
@@ -409,7 +420,8 @@ fn confine(rules: &OwnedFd, program: &mut [libc::sock_filter]) -> io::Result<()>
         // Files the app has open must not reach the build: Landlock doesn't check open files.
         done(libc::syscall(libc::SYS_close_range, 3u32, u32::MAX, libc::CLOSE_RANGE_CLOEXEC))?;
         done(libc::prctl(libc::PR_SET_NO_NEW_PRIVS, 1, 0, 0, 0) as i64)?;
-        // latexmk doesn't outlive the app if that crashes, so it starts nothing more.
+        // latexmk doesn't outlive the app if that crashes, so it starts nothing more. The watchdog ends
+        // what it had started.
         done(libc::prctl(libc::PR_SET_PDEATHSIG, libc::SIGKILL, 0, 0, 0) as i64)?;
         done(libc::syscall(libc::SYS_landlock_restrict_self, rules.as_raw_fd(), 0u32))?;
         let filter = libc::sock_fprog { len: program.len() as u16, filter: program.as_mut_ptr() };

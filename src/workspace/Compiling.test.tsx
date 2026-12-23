@@ -106,7 +106,10 @@ describe("Compile", () => {
       built: null,
       diagnostics: [{ severity: "error", message: "Undefined control sequence.", file: "chapter.tex", line: 4 }],
     };
-    const readBuildLog = vi.fn(async (offset: number) => (offset === 0 ? { text: "first part, ", next: 12 } : { text: "the end", next: null }));
+    let log = 1;
+    const readBuildLog = vi.fn(async (asked: number | null, offset: number) =>
+      asked === log && offset > 0 ? { log, text: "the end", next: null } : { log, text: `first part of ${log}, `, next: 12 },
+    );
     const p = await openWorkspace(project({}, { readBuildLog }));
     await userEvent.click(compile());
     await waitFor(() => expect(shown()).toBe("%PDF-1.7 build 1"));
@@ -118,11 +121,14 @@ describe("Compile", () => {
     expect(shown()).toBe("%PDF-1.7 build 1");
 
     await userEvent.click(screen.getByRole("button", { name: "Show Log" }));
-    const log = await screen.findByRole("dialog", { name: "Build Log" });
-    await within(log).findByText("first part,");
-    await userEvent.click(within(log).getByRole("button", { name: "Show More" }));
-    await within(log).findByText("first part, the end");
-    expect(within(log).queryByRole("button", { name: "Show More" })).toBeNull();
+    const dialog = await screen.findByRole("dialog", { name: "Build Log" });
+    await within(dialog).findByText("first part of 1,");
+    log = 2; // compiled again meanwhile
+    await userEvent.click(within(dialog).getByRole("button", { name: "Show More" }));
+    await within(dialog).findByText("first part of 2,");
+    await userEvent.click(within(dialog).getByRole("button", { name: "Show More" }));
+    await within(dialog).findByText("first part of 2, the end");
+    expect(within(dialog).queryByRole("button", { name: "Show More" })).toBeNull();
   });
 
   it("can be cancelled", async () => {

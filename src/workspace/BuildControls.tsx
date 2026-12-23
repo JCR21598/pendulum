@@ -100,16 +100,18 @@ export function BuildLogDialog({ core, onClose }: { core: ProjectPlatform; onClo
   const [next, setNext] = useState<number | null>(0);
   const [error, setError] = useState<string | null>(null);
   const [asked, setAsked] = useState(0);
-  const from = useRef(0);
+  const from = useRef<{ log: number | null; offset: number }>({ log: null, offset: 0 });
 
   useEffect(() => {
     let current = true;
-    core.readBuildLog(from.current).then(
+    const { log, offset } = from.current;
+    core.readBuildLog(log, offset).then(
       (part) => {
         if (!current) return;
-        setText((before) => before + part.text);
+        // Another one when the project was compiled again meanwhile.
+        setText((before) => (part.log === log ? before + part.text : part.text));
         setNext(part.next);
-        from.current = part.next ?? from.current;
+        from.current = { log: part.log, offset: part.next ?? offset };
       },
       (error: unknown) => current && setError(error instanceof Error ? error.message : String(error)),
     );

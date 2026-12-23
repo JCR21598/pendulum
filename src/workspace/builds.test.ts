@@ -163,6 +163,39 @@ describe("Compile", () => {
     expect(work.finished).not.toHaveBeenCalled();
   });
 
+  it("is cancelled only once the core has taken in that it started", async () => {
+    const { builds, work, started } = setup();
+    const told: string[] = [];
+    const taken: (() => void)[] = [];
+    work.start.mockImplementation((task, trigger) => {
+      told.push(`start ${task}`);
+      started.push({ task, trigger, texts: "" });
+      return new Promise((resolve) => taken.push(resolve));
+    });
+    work.cancel.mockImplementation(async (task) => void told.push(`cancel ${task}`));
+    const first = builds.compile();
+    await pass();
+    builds.cancel();
+    expect(await first).toEqual({ outcome: "cancelled" });
+    const second = builds.compile();
+    await pass();
+    const { task } = started[0]!;
+    expect(told).toEqual([`start ${task}`]);
+    taken[0]!();
+    await pass();
+    expect(told).toEqual([`start ${task}`, `cancel ${task}`, `start ${task + 1}`]);
+
+    // One that is cancelled before its turn comes never starts.
+    builds.cancel();
+    void builds.compile();
+    await pass();
+    builds.cancel();
+    taken[1]!();
+    await pass();
+    expect(await second).toEqual({ outcome: "cancelled" });
+    expect(told.filter((call) => call.startsWith("start"))).toHaveLength(2);
+  });
+
   it("starts over with other settings", async () => {
     const { builds, options, started, work } = setup();
     const first = builds.compile();
@@ -253,6 +286,19 @@ describe("automatic builds", () => {
     expect(started).toHaveLength(2);
   });
 
+  it("wait for the last of several edits, also when an earlier pause came during a build", async () => {
+    const { started, edit, finish } = setup({ automatic: true });
+    await pass();
+    edit("a.tex", "two");
+    await pass(IDLE); // due, but the first build is still under way
+    edit("a.tex", "three");
+    await pass(IDLE / 2);
+    await finish();
+    expect(started).toHaveLength(1);
+    await pass(IDLE / 2);
+    expect(started.map(({ texts }) => texts)).toEqual(["one|one", "three|one"]);
+  });
+
   it("leave nothing over for later once Compile is pressed", async () => {
     const { builds, started, edit, finish } = setup({ automatic: true });
     await pass();
@@ -297,6 +343,7 @@ describe("automatic builds", () => {
     edit("a.tex", "two");
     builds.configure({ ...options, automatic: false, settings: "not trusted" });
     expect(builds.state().status).toBe("cancelled");
+    await pass();
     expect(work.cancel).toHaveBeenCalledTimes(1);
     await pass(60_000);
     expect(started).toHaveLength(1);

@@ -6,11 +6,13 @@ use fake_latexmk::runner::is_pid_alive;
 use fake_latexmk::scenario::FakeScenario;
 use pendulum_core::contract::{BuildOutcome, BuildReport, ProjectEvent, Reply};
 use pendulum_core::error::{CoreError, ErrorCode};
+use pendulum_core::process::ToolchainSearch;
 use pendulum_core::sandbox::Limits;
 use pendulum_core::toolchain::Severity;
 use serde_json::json;
 use std::fs;
 use std::path::{Path, PathBuf};
+use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
 use support::app::{App, LIMIT};
 
@@ -60,10 +62,10 @@ fn find(dir: &Path, name: &str) -> Option<PathBuf> {
 }
 
 /// Wait until the hanging build's child runs, and return its process id.
-fn hanging_child(app: &App) -> u32 {
+fn hanging_child(data: &Path) -> u32 {
     let deadline = Instant::now() + LIMIT;
     loop {
-        if let Some(pid) = find(app.data(), "child.pid").and_then(|file| fs::read_to_string(file).ok()) {
+        if let Some(pid) = find(data, "child.pid").and_then(|file| fs::read_to_string(file).ok()) {
             return pid.parse().unwrap();
         }
         assert!(Instant::now() < deadline, "the build didn't start");
@@ -149,7 +151,7 @@ fn a_newer_build_ends_the_one_under_way_and_only_its_result_counts() {
     let (_temp, dir) = project(&[("main.tex", MAIN)]);
     let app = App::open(&dir, &tex.bin_dir(), Limits::default());
     let first = app.start("manual").unwrap();
-    let child = hanging_child(&app);
+    let child = hanging_child(app.data());
     assert!(matches!(app.next(first), ProjectEvent::BuildStarted(_)));
 
     // Several at once: each takes the place of the one before, and the last builds what is there then.
@@ -161,7 +163,8 @@ fn a_newer_build_ends_the_one_under_way_and_only_its_result_counts() {
     assert_eq!(pdf(&app, published(&app, &report)).unwrap(), "%PDF-1.4\nlatest");
     assert_ends(child);
     app.idle();
-    assert_eq!(app.heard_from(&tasks[..4]), 0, "builds that were replaced say nothing more");
+    let others = app.heard_from(&tasks[..4]);
+    assert!(others.iter().all(|event| matches!(event, ProjectEvent::BuildStarted(_))), "{others:?}");
     assert_eq!(app.info().built_pdf, report.built);
 }
 
@@ -171,12 +174,14 @@ fn a_cancelled_build_ends_with_all_it_started_and_the_next_one_works() {
     let (_temp, dir) = project(&[("main.tex", MAIN)]);
     let app = App::open(&dir, &tex.bin_dir(), Limits::default());
     let task = app.start("manual").unwrap();
-    let child = hanging_child(&app);
+    let child = hanging_child(app.data());
     assert!(matches!(app.next(task), ProjectEvent::BuildStarted(_)));
-    app.call(json!({ "command": "build.cancel" })).unwrap();
+    app.cancel(task - 1); // of an earlier build, and late
+    assert!(is_pid_alive(child));
+    app.cancel(task);
     app.idle();
     assert_ends(child);
-    assert_eq!(app.heard_from(&[task]), 0);
+    assert!(app.heard_from(&[task]).is_empty());
     assert_eq!(app.info().built_pdf, None);
 
     // What it left half written makes the next one fail, which then starts from scratch.
@@ -192,10 +197,10 @@ fn a_build_that_takes_too_long_is_ended_and_says_so() {
     let (_temp, dir) = project(&[("main.tex", MAIN)]);
     let app = App::open(&dir, &tex.bin_dir(), Limits { time: Duration::from_secs(1), ..Limits::default() });
     let task = app.start("manual").unwrap();
-    let child = hanging_child(&app);
+    let child = hanging_child(app.data());
     let report = app.finish(task);
     assert_eq!((report.outcome, report.built), (BuildOutcome::TimedOut, None));
-    assert_eq!(report.message.as_deref(), Some("The build was stopped because it took longer than 1 minute."));
+    assert_eq!(report.message.as_deref(), Some("The build was stopped because it took longer than 1 second."));
     assert_ends(child);
 }
 
@@ -205,12 +210,114 @@ fn closing_a_project_ends_its_build_and_opening_it_again_waits_for_that() {
     let (_temp, dir) = project(&[("main.tex", MAIN)]);
     let app = App::open(&dir, &tex.bin_dir(), Limits::default());
     let old = app.start("manual").unwrap();
-    let child = hanging_child(&app);
+    let child = hanging_child(app.data());
     tex.update_scenario(&FakeScenario::document()).unwrap();
     app.reopen(&dir);
     published(&app, &app.build("manual"));
     assert!(!is_pid_alive(child), "the two overlapped");
-    assert!(app.heard_from(&[old]) <= 1, "at most that it started");
+    assert!(app.heard_from(&[old]).len() <= 1, "at most that it started");
+}
+
+/// Another running app can have the project only once nothing of this one's build is left.
+#[test]
+fn a_closed_project_is_owned_until_its_build_has_ended() {
+    let tex = install(&never_ends());
+    let (_temp, dir) = project(&[("main.tex", MAIN)]);
+    let (_other, elsewhere) = project(&[("main.tex", MAIN)]);
+    let app = App::open(&dir, &tex.bin_dir(), Limits::default());
+    let search = ToolchainSearch::new(vec![tex.bin_dir().canonicalize().unwrap()]);
+    let second = App::in_data(&dir, search, Limits::default(), app.data());
+    assert!(second.info().read_only);
+    app.start("manual").unwrap();
+    let child = hanging_child(app.data());
+    app.reopen(&elsewhere);
+    let deadline = Instant::now() + LIMIT;
+    while second.call(json!({ "command": "project.claim" })).is_err() {
+        assert!(Instant::now() < deadline, "the project was never let go");
+    }
+    assert!(!is_pid_alive(child), "it was let go too early");
+}
+
+/// Not a test: the app that `a_crash_ends_the_build` starts, and kills.
+#[test]
+#[ignore = "run by another test as a child process"]
+fn app_that_crashes() {
+    let path = |name| PathBuf::from(std::env::var_os(name).unwrap());
+    let search = ToolchainSearch::new(vec![path("TEST_BIN")]);
+    let app = App::in_data(&path("TEST_PROJECT"), search, Limits::default(), &path("TEST_DATA"));
+    let task = app.start("manual").unwrap();
+    app.finish(task);
+}
+
+#[test]
+fn a_crash_ends_the_build_and_the_next_one_works_elsewhere() {
+    let tex = install(&never_ends());
+    let bin = tex.bin_dir().canonicalize().unwrap();
+    let (_temp, dir) = project(&[("main.tex", MAIN)]);
+    let data = tempfile::tempdir().unwrap();
+    let mut crashing = Command::new(std::env::current_exe().unwrap())
+        .args(["--ignored", "--exact", "app_that_crashes"])
+        .envs([("TEST_BIN", &*bin), ("TEST_PROJECT", &*dir), ("TEST_DATA", data.path())])
+        .stdout(Stdio::null())
+        .spawn()
+        .unwrap();
+    let child = hanging_child(data.path());
+    // Only now, or it would be the one that owns the project.
+    let app = App::in_data(&dir, ToolchainSearch::new(vec![bin]), Limits::default(), data.path());
+    let output = app.output();
+    crashing.kill().unwrap();
+    crashing.wait().unwrap();
+    assert_ends(child);
+
+    tex.update_scenario(&FakeScenario::document()).unwrap();
+    app.call(json!({ "command": "project.claim" })).expect("the crashed app owns nothing any more");
+    published(&app, &app.build("manual"));
+    assert_ne!(app.output(), output);
+    assert!(!output.exists());
+}
+
+/// Synctex data that isn't of the new PDF is worse than none.
+#[test]
+fn a_pdf_is_never_published_with_the_synctex_data_of_another() {
+    let tex = install(&FakeScenario::document());
+    let (_temp, dir) = project(&[("main.tex", MAIN)]);
+    let app = App::open(&dir, &tex.bin_dir(), Limits::default());
+    published(&app, &app.build("manual"));
+    let synctex = || find(&app.builds().join("results"), "main.synctex.gz");
+    assert!(synctex().is_some());
+    let only_pdf = FakeScenario::version_only("4.87-fake").with_output_file("main.pdf", "%PDF-1.4 other");
+    tex.update_scenario(&only_pdf).unwrap();
+    let build = published(&app, &app.build("manual"));
+    assert_eq!((pdf(&app, build).unwrap().as_str(), synctex()), ("%PDF-1.4 other", None));
+
+    let broken = FakeScenario::version_only("4.87-fake").with_output_file("main.pdf", "half a file");
+    tex.update_scenario(&broken).unwrap();
+    let task = app.start("manual").unwrap();
+    assert!(matches!(app.next(task), ProjectEvent::BuildStarted(_)));
+    let ProjectEvent::BuildFailed(error) = app.next(task) else { panic!("it was published") };
+    assert_eq!(error.code, ErrorCode::NotPdf);
+    assert_eq!(app.info().built_pdf.unwrap().build, build);
+}
+
+/// However often a build starts over, it has one time limit and one log.
+#[test]
+fn starting_over_counts_towards_the_same_limit_and_log() {
+    let tex = install(&never_ends());
+    let (_temp, dir) = project(&[("main.tex", MAIN)]);
+    let app = App::open(&dir, &tex.bin_dir(), Limits::default());
+    let task = app.start("manual").unwrap();
+    hanging_child(app.data());
+    app.cancel(task);
+    app.idle();
+    let leftovers = FakeScenario { fails_with: Some("child.pid".into()), ..FakeScenario::document() };
+    tex.update_scenario(&leftovers.with_delay_ms(300)).unwrap();
+    let report = app.build("manual");
+    published(&app, &report);
+    let log = app.log();
+    let [first, over, last] =
+        ["File ended while", "Starting over", "This is a fake engine"].map(|text| log.find(text).unwrap());
+    assert!(first < over && over < last, "{log}");
+    assert!(report.elapsed_ms >= 600, "{}", report.elapsed_ms);
 }
 
 #[test]
@@ -219,7 +326,7 @@ fn automatic_builds_are_only_for_trusted_projects() {
     let (_temp, dir) = project(&[("main.tex", MAIN), (".latexmkrc", "")]);
     let app = App::open(&dir, &tex.bin_dir(), Limits::default());
     assert_eq!(app.start("automatic").unwrap_err().code, ErrorCode::Forbidden);
-    assert_eq!(find(app.data(), "log.txt"), None, "nothing ran");
+    assert_eq!(find(app.data(), "log-1.txt"), None, "nothing ran");
     published(&app, &app.build("manual"));
 
     app.trust(true);
@@ -227,7 +334,7 @@ fn automatic_builds_are_only_for_trusted_projects() {
     // Its own programs may be running, so no longer trusting it stops them.
     tex.update_scenario(&never_ends()).unwrap();
     app.start("automatic").unwrap();
-    let child = hanging_child(&app);
+    let child = hanging_child(app.data());
     app.trust(false);
     app.idle();
     assert_ends(child);

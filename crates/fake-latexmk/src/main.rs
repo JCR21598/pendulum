@@ -91,6 +91,7 @@ fn main() -> ExitCode {
     if let Some(file) = &scenario.fails_with
         && outdir.join(file).exists()
     {
+        thread::sleep(Duration::from_millis(scenario.delay_ms));
         println!("{}/main.aux:3: File ended while scanning use of \\@newl@bel.", outdir.display());
         return ExitCode::from(12);
     }

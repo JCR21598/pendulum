@@ -5,10 +5,12 @@ use pendulum_core::builds::BuildStore;
 use pendulum_core::contract::{BuildReport, ProjectEvent, Reply, Response, SessionEvent, WorkspaceInfo};
 use pendulum_core::dispatch::{Core, CoreConfig};
 use pendulum_core::error::CoreError;
+use pendulum_core::ownership::Owners;
 use pendulum_core::process::ToolchainSearch;
 use pendulum_core::sandbox::Limits;
 use pendulum_core::trust::TrustStore;
 use serde_json::{Value, json};
+use std::cell::RefCell;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
@@ -23,6 +25,8 @@ pub struct App {
     core: Core,
     search: ToolchainSearch,
     events: Receiver<SessionEvent>,
+    /// Events that came while waiting for another task's.
+    others: RefCell<Vec<SessionEvent>>,
     tasks: AtomicU32,
     /// How long a build may take, with some time to spare.
     patience: Duration,
@@ -50,6 +54,7 @@ impl App {
         let tx = Mutex::new(tx);
         let core = Core::new(CoreConfig::for_folder(project, search.clone()))
             .unwrap()
+            .with_owners(Owners::new(data))
             .with_trust(TrustStore::new(data))
             .with_builds(BuildStore::new(data).with_limits(limits))
             .with_events(Box::new(move |event| {
@@ -59,6 +64,7 @@ impl App {
             core,
             search,
             events,
+            others: RefCell::default(),
             tasks: AtomicU32::new(0),
             patience: limits.time + LIMIT,
             data: data.to_path_buf(),
@@ -83,10 +89,11 @@ impl App {
 
     /// The whole log of the last build.
     pub fn log(&self) -> String {
-        let (mut text, mut next) = (String::new(), Some(0));
+        let (mut text, mut next, mut log) = (String::new(), Some(0), None);
         while let Some(offset) = next {
-            match self.call(json!({ "command": "build.readLog", "args": { "offset": offset } })) {
+            match self.call(json!({ "command": "build.readLog", "args": { "log": log, "offset": offset } })) {
                 Ok(Reply::Json(Response::BuildLog(part))) => {
+                    assert_eq!(part.log, *log.get_or_insert(part.log));
                     text.push_str(&part.text);
                     next = part.next;
                 }
@@ -139,13 +146,18 @@ impl App {
         self.call(json!({ "command": "build.start", "args": { "task": task, "trigger": trigger } })).map(|_| task)
     }
 
-    /// The next event of `task`. Those of others are dropped.
+    pub fn cancel(&self, task: u32) {
+        self.call(json!({ "command": "build.cancel", "args": { "task": task } })).unwrap();
+    }
+
+    /// The next event of `task`. Those of others are kept for [`App::heard_from`].
     pub fn next(&self, task: u32) -> ProjectEvent {
         loop {
             let event = self.events.recv_timeout(self.patience).expect("the build says how it goes");
             if event.task == task {
                 return event.event;
             }
+            self.others.borrow_mut().push(event);
         }
     }
 
@@ -164,9 +176,15 @@ impl App {
         self.finish(self.start(trigger).unwrap())
     }
 
-    /// How many events of `tasks` came since the last one that was looked at.
-    pub fn heard_from(&self, tasks: &[u32]) -> usize {
-        self.events.try_iter().filter(|event| tasks.contains(&event.task)).count()
+    /// The events of `tasks` that weren't looked at yet.
+    pub fn heard_from(&self, tasks: &[u32]) -> Vec<ProjectEvent> {
+        self.others.borrow_mut().extend(self.events.try_iter());
+        self.others
+            .borrow()
+            .iter()
+            .filter(|event| tasks.contains(&event.task))
+            .map(|event| event.event.clone())
+            .collect()
     }
 
     /// Wait until no background work is left.

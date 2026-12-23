@@ -149,14 +149,14 @@ export function createTauriPlatform(invoke: Invoke, diagnostics: DiagnosticsMode
       async startBuild(task, trigger) {
         expectKind(await call({ command: "build.start", args: { task, trigger } }), "ack");
       },
-      async cancelBuild() {
-        expectKind(await call({ command: "build.cancel" }), "ack");
+      async cancelBuild(task) {
+        expectKind(await call({ command: "build.cancel", args: { task } }), "ack");
       },
       async readBuiltPdf(build) {
         return expectPdf(await call({ command: "build.readPdf", args: { build } }));
       },
-      async readBuildLog(offset) {
-        return expectKind(await call({ command: "build.readLog", args: { offset } }), "buildLog").data;
+      async readBuildLog(log, offset) {
+        return expectKind(await call({ command: "build.readLog", args: { log, offset } }), "buildLog").data;
       },
       onEvent(handler) {
         const listener = ({ detail }: CustomEvent<unknown>) => {

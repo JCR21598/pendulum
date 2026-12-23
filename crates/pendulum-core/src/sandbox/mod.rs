@@ -479,7 +479,7 @@ impl Drop for TempDir {
 }
 
 /// 128 random bits as hex, from the standard library's randomly seeded hasher.
-fn random_name() -> String {
+pub(crate) fn random_name() -> String {
     use std::hash::{BuildHasher, RandomState};
     format!("{:016x}{:016x}", RandomState::new().hash_one(0), RandomState::new().hash_one(std::process::id()))
 }

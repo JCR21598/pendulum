@@ -4,7 +4,12 @@
 //! see [`crate::build`]), BibTeX's and Biber's `.blg`, and what latexmk printed. Logs are written for
 //! people, so this only takes what it is sure about: a location it can't tell is left out, and
 //! messages it doesn't know are still in the full log.
+//!
+//! A hostile project decides what is in its logs, and this runs outside the sandbox. So it takes time in
+//! proportion to their length whatever they say, and opens nothing they name except through a [`Scope`].
 
+use crate::files::{MAX_TEXT_BYTES, read_text};
+use crate::scope::Scope;
 use crate::toolchain::Severity;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
@@ -23,8 +28,15 @@ pub struct Diagnostic {
     pub line: Option<u32>,
 }
 
-/// The most of one build that is reported. The rest is in the log.
-const MAX_DIAGNOSTICS: usize = 500;
+/// The most of one build that is reported. The rest is in the log. Errors have room of their own, since
+/// they come last.
+const MAX_ERRORS: usize = 100;
+const MAX_WARNINGS: usize = 400;
+/// Where a longer line, or message, is cut off, in bytes. TeX's own lines are shorter.
+const MAX_LINE: usize = 12_000;
+const MAX_MESSAGE: usize = 2_000;
+/// How deep files can be in each other for a warning to be placed. TeX itself allows far fewer.
+const MAX_OPEN_FILES: usize = 1_000;
 
 /// Endings of the files TeX says it opens, longest first where one starts another.
 const TEX_FILES: &[&str] = &[
@@ -37,9 +49,9 @@ const SUMMARIES: &[&str] = &["There were undefined", "There were multiply-define
 
 /// Extract errors and warnings. `log` is the engine's, `blg` the bibliography program's, and `output`
 /// what latexmk printed, which stands in for either one that is empty. `project` is the project
-/// folder, as the build saw it.
-pub fn parse(log: &str, blg: &str, output: &str, project: &Path) -> Vec<Diagnostic> {
-    let mut found = Found { list: Vec::new(), project };
+/// folder, as the build saw it, and `sources` is for looking something up in it.
+pub fn parse(log: &str, blg: &str, output: &str, project: &Path, sources: Option<&Scope>) -> Vec<Diagnostic> {
+    let mut found = Found { list: Vec::new(), project, sources };
     found.tex(if log.is_empty() { output } else { log });
     found.bibliography(if blg.is_empty() { output } else { blg });
     found.list
@@ -48,19 +60,25 @@ pub fn parse(log: &str, blg: &str, output: &str, project: &Path) -> Vec<Diagnost
 struct Found<'a> {
     list: Vec<Diagnostic>,
     project: &'a Path,
+    /// Taken by the first lookup. A build stops at its first error, so there is never another.
+    sources: Option<&'a Scope>,
 }
 
 impl Found<'_> {
     fn push(&mut self, severity: Severity, message: &str, file: Option<String>, line: Option<u32>) {
+        let most = if severity == Severity::Error { MAX_ERRORS } else { MAX_WARNINGS };
+        if self.list.iter().filter(|item| item.severity == severity).count() == most {
+            return;
+        }
         let line = line.filter(|_| file.is_some());
-        let item = Diagnostic { severity, message: message.trim().to_string(), file, line };
-        if self.list.len() < MAX_DIAGNOSTICS && !self.list.contains(&item) {
+        let item = Diagnostic { severity, message: cut(message.trim(), MAX_MESSAGE).to_string(), file, line };
+        if !self.list.contains(&item) {
             self.list.push(item);
         }
     }
 
     fn tex(&mut self, text: &str) {
-        let lines: Vec<&str> = text.lines().map(str::trim_end).collect();
+        let lines: Vec<&str> = text.lines().map(|line| cut(line, MAX_LINE).trim_end()).collect();
         let mut files = OpenFiles::default();
         // `! LaTeX Error: ...`, whose place comes with the `Emergency stop.` after it.
         let mut unplaced: Option<String> = None;
@@ -98,7 +116,7 @@ impl Found<'_> {
     }
 
     fn bibliography(&mut self, text: &str) {
-        for line in text.lines().map(str::trim) {
+        for line in text.lines().map(|line| cut(line, MAX_LINE).trim()) {
             // BibTeX: `<message>---line <N> of file <file.bib>`
             if let Some((message, place)) = line.split_once("---line ") {
                 if let Some((number, file)) = place.split_once(" of file ")
@@ -130,10 +148,10 @@ impl Found<'_> {
 
     /// The line that loads the package `message` says is missing. LaTeX looks at what follows
     /// `\usepackage{...}` before it loads the package, so it reports the line after it.
-    fn package_line(&self, message: &str, file: &str, reported: u32) -> u32 {
-        let find = || {
+    fn package_line(&mut self, message: &str, file: &str, reported: u32) -> u32 {
+        let mut find = || {
             let name = message.split_once("File `")?.1.split_once(".sty'")?.0;
-            let source = std::fs::read_to_string(self.project.join(file)).ok()?;
+            let source = read_text(self.sources.take()?, file, MAX_TEXT_BYTES).ok()?;
             let lines: Vec<&str> = source.lines().take(reported as usize).collect();
             let loads = |l: &&str| (l.contains("\\usepackage") || l.contains("\\RequirePackage")) && l.contains(name);
             lines.iter().rposition(loads).map(|i| i as u32 + 1)
@@ -197,7 +215,7 @@ fn warning(lines: &[&str]) -> Option<String> {
         let Some(more) = more else { break };
         message.push(' ');
         message.push_str(more.trim());
-        if name.is_none() {
+        if name.is_none() || message.len() > MAX_MESSAGE {
             break;
         }
     }
@@ -215,11 +233,16 @@ fn input_line(message: &str) -> Option<u32> {
 /// The files TeX is reading: it prints `(` and the name when it opens one, and `)` when it is done.
 /// Parentheses in other text usually come in pairs too, and so cancel out.
 #[derive(Default)]
-struct OpenFiles<'a>(Vec<Option<&'a str>>);
+struct OpenFiles<'a> {
+    /// For each parenthesis that is open, the innermost file there.
+    open: Vec<Option<&'a str>>,
+    /// Those beyond the most that are followed.
+    deeper: usize,
+}
 
 impl<'a> OpenFiles<'a> {
     fn current(&self) -> Option<&'a str> {
-        self.0.iter().rev().find_map(|file| *file)
+        self.open.last().copied().flatten()
     }
 
     fn read(&mut self, line: &'a str) {
@@ -232,11 +255,19 @@ impl<'a> OpenFiles<'a> {
             let opens = rest.as_bytes()[at] == b'(';
             rest = &rest[at + 1..];
             if !opens {
-                self.0.pop();
+                if self.deeper > 0 {
+                    self.deeper -= 1;
+                } else {
+                    self.open.pop();
+                }
                 continue;
             }
             let file = file_name(rest);
-            self.0.push(file);
+            if self.open.len() < MAX_OPEN_FILES {
+                self.open.push(file.or(self.current()));
+            } else {
+                self.deeper += 1;
+            }
             rest = &rest[file.map_or(0, str::len)..];
         }
     }
@@ -245,13 +276,19 @@ impl<'a> OpenFiles<'a> {
 /// The file name `text` starts with. Names can have spaces in them, so only its ending tells where
 /// one stops.
 fn file_name(text: &str) -> Option<&str> {
+    // The names of files with parentheses in them can't be told from what is around them.
+    let text = &text[..text.find(['(', ')']).unwrap_or(text.len())];
     let end = TEX_FILES
         .iter()
         .flat_map(|ending| text.match_indices(ending).map(move |(at, _)| at + ending.len()))
-        .filter(|&end| text[end..].chars().next().is_none_or(|c| matches!(c, ')' | '(' | '"' | ' ')))
+        .filter(|&end| text[end..].chars().next().is_none_or(|c| matches!(c, '"' | ' ')))
         .min()?;
-    let name = &text[..end];
-    (!name.contains(['(', ')'])).then_some(name)
+    Some(&text[..end])
+}
+
+/// The start of `text`, at most `most` bytes of it.
+fn cut(text: &str, most: usize) -> &str {
+    &text[..text.floor_char_boundary(most)]
 }
 
 #[cfg(test)]
@@ -267,7 +304,7 @@ mod tests {
     }
 
     fn tex(log: &str) -> Vec<Diagnostic> {
-        parse(log, "", "", Path::new("/work/my paper"))
+        parse(log, "", "", Path::new("/work/my paper"), None)
     }
 
     #[test]
@@ -321,14 +358,14 @@ mod tests {
     fn bibliography_problems_come_from_bibtex_and_biber() {
         let bibtex = "I was expecting a `,' or a `}'---line 3 of file bib/refs.bib\n : bad\n";
         assert_eq!(
-            parse("", bibtex, "", Path::new("/p")),
+            parse("", bibtex, "", Path::new("/p"), None),
             [at(Severity::Error, "I was expecting a `,' or a `}'", "bib/refs.bib", 3)]
         );
         let biber = "[0] Config.pm:307> INFO - This is Biber 2.21\n\
                      [81] Biber.pm:131> WARN - I didn't find a database entry for 'nope' (section 0)\n\
                      [99] Utils.pm:411> ERROR - Cannot find 'refs.bib'!\n";
         assert_eq!(
-            parse("", biber, "", Path::new("/p")),
+            parse("", biber, "", Path::new("/p"), None),
             [
                 nowhere(Severity::Warning, "I didn't find a database entry for 'nope' (section 0)"),
                 nowhere(Severity::Error, "Cannot find 'refs.bib'!"),
@@ -347,8 +384,46 @@ mod tests {
     }
 
     #[test]
-    fn a_flood_of_messages_is_cut_off() {
+    fn a_flood_of_messages_is_cut_off_but_the_error_at_the_end_is_not() {
+        let warning = |n| format!("LaTeX Warning: Reference `{n}' undefined on input line 4.\n");
+        let log: String = (1..2000).map(warning).chain(["./a.tex:3: Bad.\n".to_string()]).collect();
+        let found = tex(&log);
+        assert_eq!(found.len(), MAX_WARNINGS + 1);
+        assert_eq!(found.last().unwrap(), &at(Severity::Error, "Bad.", "a.tex", 3));
         let log: String = (1..2000).map(|n| format!("./a.tex:{n}: Bad.\n")).collect();
-        assert_eq!(tex(&log).len(), MAX_DIAGNOSTICS);
+        assert_eq!(tex(&log).len(), MAX_ERRORS);
+    }
+
+    #[test]
+    fn a_log_made_to_be_slow_to_read_is_read_in_time() {
+        const SIZE: usize = 8 * 1024 * 1024;
+        let started = std::time::Instant::now();
+        let [parentheses, names, lines, warnings] = [
+            "(".repeat(SIZE),
+            "(.tex".repeat(SIZE / 5),
+            "(\n".repeat(SIZE / 2),
+            format!("{}{}", "((((((((a.tex\n".repeat(1000), "LaTeX Warning: x.\n".repeat(SIZE / 18)),
+        ];
+        for log in [parentheses, names, lines, warnings] {
+            assert!(tex(&log).len() < 2);
+        }
+        assert!(started.elapsed() < std::time::Duration::from_secs(20), "{:?}", started.elapsed());
+    }
+
+    #[test]
+    fn a_missing_package_is_looked_up_only_inside_the_project() {
+        let (project, outside) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+        let source = "\\documentclass{a}\n\\usepackage{nope}\n\nmore\n";
+        std::fs::write(project.path().join("main.tex"), source).unwrap();
+        std::fs::write(outside.path().join("other.tex"), source).unwrap();
+        #[cfg(unix)]
+        std::os::unix::fs::symlink(outside.path().join("other.tex"), project.path().join("link.tex")).unwrap();
+        let sources = Scope::new(project.path()).unwrap();
+        let line = |file: &str| {
+            let log = format!("! LaTeX Error: File `nope.sty' not found.\n\n./{file}:4: Emergency stop.\n");
+            parse(&log, "", "", project.path(), Some(&sources))[0].line
+        };
+        assert_eq!(line("main.tex"), Some(2));
+        assert_eq!(line("link.tex"), Some(4), "the file outside was read");
     }
 }

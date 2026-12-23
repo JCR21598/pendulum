@@ -135,10 +135,13 @@ fn planted(app: &App) -> Vec<PathBuf> {
         entries.filter(|path| !names.iter().any(|name| *path == dir.join(name))).collect()
     };
     [
-        known(app.data().to_path_buf(), &["builds", "trusted-projects.json", ".trusted-projects.json.lock"]),
-        known(app.builds(), &["project.json", "log.txt", "cache", "work", "results"]),
-        // `failed` is the app's note that the last build didn't work out.
-        known(app.output().parent().unwrap().to_path_buf(), &["out", "failed"]),
+        known(
+            app.data().to_path_buf(),
+            &["builds", "projects", "trusted-projects.json", ".trusted-projects.json.lock"],
+        ),
+        known(app.builds(), &["project.json", "log-1.txt", "cache", "work", "results"]),
+        // `state` is the app's note about how the last build ended.
+        known(app.output().parent().unwrap().to_path_buf(), &["out", "state"]),
     ]
     .concat()
 }

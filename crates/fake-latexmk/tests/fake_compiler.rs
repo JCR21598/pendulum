@@ -175,7 +175,7 @@ fn fake_compiler_replays_saved_error_and_warning_scenarios() {
 
         let log = fs::read_to_string(outdir.join("main.log")).unwrap_or_default();
         let blg = fs::read_to_string(outdir.join("main.blg")).unwrap_or_default();
-        let diags = diagnostics::parse(&log, &blg, &stdout, work.path());
+        let diags = diagnostics::parse(&log, &blg, &stdout, work.path(), None);
 
         if project.expected.outcome == Outcome::Success {
             assert!(diags.iter().all(|d| d.severity != Severity::Error), "{name}: unexpected errors: {diags:#?}");
@@ -284,7 +284,7 @@ fn fake_compiler_cancel_kills_process_tree_without_strays() {
 
 #[test]
 fn bad_reference_has_two_warnings_not_errors() {
-    let diags = diagnostics::parse(fake_latexmk::scenario::LOG_BAD_REFERENCE, "", "", Path::new("/project"));
+    let diags = diagnostics::parse(fake_latexmk::scenario::LOG_BAD_REFERENCE, "", "", Path::new("/project"), None);
     assert_eq!(diags.len(), 2);
     assert!(diags.iter().all(|d| d.severity == Severity::Warning));
 }
