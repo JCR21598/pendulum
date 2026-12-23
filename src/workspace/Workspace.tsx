@@ -1375,38 +1375,64 @@ export function Workspace({ timings = AUTOSAVE_TIMINGS }: { timings?: AutosaveTi
     return run;
   };
 
+  // A dialog about an open file follows it when something else renames it, and goes away with it:
+  // else it would hold up saving and the shortcuts from where nobody sees it.
+  const about = dialog?.kind === "conflict" || dialog?.kind === "close" ? dialog.path : null;
+  useEffect(() => {
+    if (about === null || !openedDocuments?.has(about)) return;
+    const id = openedDocuments.id(about);
+    return openedDocuments.subscribe(() => {
+      const path = openedDocuments.find(id)?.path;
+      if (path === undefined) closeDialog();
+      else if (path !== about) setDialog((open) => (open?.kind === "conflict" || open?.kind === "close" ? { ...open, path } : open));
+    });
+  }, [about, openedDocuments, closeDialog]);
+
   /** Settle a file that something else changed (`disk`) or removed (`null`) under unsaved edits. */
   const resolveConflict = (path: string, resolution: Resolution, disk: TextFile | null) => {
     const at = session.current;
     if (!at || !documents?.has(path)) return closeDialog();
     const mine = documents.state(path).doc.toString();
+    const id = documents.id(path);
+    const dialogAt = dialogs.current;
     const settle = async () => {
       if (resolution === "keepBoth") {
         const copy = await at.core.writeCopy(path, mine);
         if (session.current !== at) return;
         void tree.refresh();
-        if (disk === null && copy.path === path) documents.keepMine(path, mine, copy.version);
-        else if (disk === null) dropTab(path);
-        else documents.takeDisk(path, disk.text, disk.version);
-        if (disk === null && copy.path !== path) void openFile(copy.path);
-        setNotice({ tone: "info", text: disk === null && copy.path === path ? `Restored ${path}.` : `Your version of ${path} is in ${copy.path}.` });
+        const restored = disk === null && copy.path === path;
+        setNotice({ tone: "info", text: restored ? `Restored ${path}.` : `Your version of ${path} is in ${copy.path}.` });
+        // Cancelled, or the file was closed or renamed meanwhile: what the editor has stays as it is.
+        if (dialogs.current !== dialogAt || documents.find(id)?.path !== path) return;
+        if (disk !== null) documents.takeDisk(path, disk.text, disk.version);
+        else if (restored) documents.keepMine(path, mine, copy.version);
+        else {
+          dropTab(path);
+          void openFile(copy.path);
+        }
       } else if (disk === null) dropTab(path);
       else if (resolution === "disk") documents.takeDisk(path, disk.text, disk.version);
       else {
         documents.keepMine(path, disk.text, disk.version);
-        await saveFiles([path]);
+        const saved = await saveDocument(documents, path, projectWriter());
         if (session.current !== at) return;
+        if (saved) setNotice({ tone: "info", text: `Saved ${nameOf(path)}.` });
       }
       if (path === settingsPath()) void refreshInfo();
-      closeDialog();
+      if (dialogs.current === dialogAt) closeDialog();
     };
     setBusy(true);
     setDialogError(null);
-    settle().catch((error: unknown) => {
-      if (session.current !== at) return;
-      setBusy(false);
-      setDialogError(`Your version could not be written: ${message(error)}.`);
-    });
+    settle()
+      .catch((error: unknown) => {
+        if (session.current !== at) return;
+        const text = `Your version could not be written: ${message(error)}.`;
+        if (dialogs.current !== dialogAt) return setNotice({ tone: "error", text });
+        setBusy(false);
+        setDialogError(text);
+      })
+      // The file can have changed again since it was read for the dialog, and that was looked at already.
+      .finally(() => session.current === at && look({ paths: [path], all: false, shared: false }));
   };
 
   // Quitting the app or closing its window. What is open now, not when this was rendered.

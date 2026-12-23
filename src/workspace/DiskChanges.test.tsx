@@ -145,6 +145,109 @@ describe("a file with unsaved changes", () => {
   });
 });
 
+describe("the choice between two versions", () => {
+  async function asked(path = "main.tex") {
+    await waitFor(() => expect(alert()).not.toBeNull());
+    await userEvent.click(button(`Resolve ${path}…`, alert()!));
+    const box = await screen.findByRole("dialog", { name: `Which version of ${path}?` });
+    await within(box).findByRole("button", { name: "Keep Both" });
+    return box;
+  }
+  async function conflict() {
+    const p = await open(fakeProject(FILES));
+    await typeInEditor("main.tex", "mine ");
+    elsewhere(p, { "main.tex": "theirs\n" });
+    return { p, box: await asked() };
+  }
+
+  it("goes on about a file whose name changed case meanwhile", async () => {
+    const { p } = await conflict();
+    const { readText } = p.platform;
+    p.platform.readText = (path) => readText(path === "main.tex" ? "Main.tex" : path); // as such disks do
+    elsewhere(p, { "main.tex": null, "Main.tex": "theirs\n" });
+    const box = await screen.findByRole("dialog", { name: "Which version of Main.tex?" });
+    await userEvent.click(await within(box).findByRole("button", { name: "Use My Version" }));
+    await waitFor(() => expect(p.entries.get("Main.tex")).toBe("mine one\ntwo\nthree\n"));
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+  });
+
+  it("goes away with the file, and holds nothing up", async () => {
+    const p = await open(fakeProject({ ...FILES, "pendulum.json": "{}" }), QUICK);
+    await openFile("pendulum.json");
+    await typeInEditor("pendulum.json", " ");
+    elsewhere(p, { "pendulum.json": "{ }" });
+    await asked("pendulum.json");
+    elsewhere(p, { "pendulum.json": " {}" }); // the same as here, so it is saved,
+    await settle();
+    elsewhere(p, { "pendulum.json": null }); // and there is nothing to keep once it is gone
+    await waitFor(() => expect(screen.queryByRole("tab", { name: /pendulum.json/ })).toBeNull());
+    expect(screen.queryByRole("dialog")).toBeNull();
+    await typeInEditor("main.tex", "saved ");
+    await waitFor(() => expect(p.entries.get("main.tex")).toBe("saved one\ntwo\nthree\n"));
+  });
+
+  it("shows what is on disk by then, not what it was when the dialog read it", async () => {
+    const { p, box } = await conflict();
+    const { readText } = p.platform;
+    const late: Array<() => void> = [];
+    let slow = true;
+    p.platform.readText = async (path) => {
+      const file = await readText(path);
+      if (slow && late.length === 0) await new Promise<void>((resolve) => late.push(resolve)); // the dialog is first
+      return file;
+    };
+    elsewhere(p, { "main.tex": "newer\n" });
+    await settle();
+    slow = false;
+    expect(within(box).queryByText("newer")).toBeNull();
+    await userEvent.click(button("Use Version on Disk", box));
+    await shows("main.tex", "newer\n");
+    expect(alert()).toBeNull();
+  });
+
+  it("shows what is on disk once mine has its own file", async () => {
+    const { p, box } = await conflict();
+    const { writeCopy } = p.platform;
+    p.platform.writeCopy = async (...args) => {
+      elsewhere(p, { "main.tex": "newer\n" });
+      await new Promise((resolve) => setTimeout(resolve, 60)); // noticed, and looked at
+      return writeCopy(...args);
+    };
+    await userEvent.click(button("Keep Both", box));
+    await shows("main.tex", "newer\n");
+    expect(p.entries.get("main-recovered.tex")).toBe("mine one\ntwo\nthree\n");
+    expect(alert()).toBeNull();
+  });
+
+  it("stays, and says why, when mine can't be saved", async () => {
+    const { p, box } = await conflict();
+    p.entries.set("main.tex", "newer\n"); // not noticed yet
+    await userEvent.click(button("Use My Version", box));
+    expect((await within(box).findByRole("alert")).textContent).toContain("changed on disk by something else");
+    await within(box).findByText("newer");
+    expect(p.entries.get("main.tex")).toBe("newer\n");
+    await userEvent.click(button("Use My Version", box));
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+    expect(p.entries.get("main.tex")).toBe("mine one\ntwo\nthree\n");
+  });
+
+  it("leaves what is written after it was cancelled alone", async () => {
+    const { p, box } = await conflict();
+    const { writeCopy } = p.platform;
+    let answer = () => {};
+    const late = new Promise<void>((resolve) => (answer = resolve));
+    p.platform.writeCopy = (...args) => late.then(() => writeCopy(...args));
+    await userEvent.click(button("Keep Both", box));
+    await userEvent.click(button("Cancel", box));
+    await typeInEditor("main.tex", "more, ");
+    answer();
+    await waitFor(() => expect(p.entries.get("main-recovered.tex")).toBe("mine one\ntwo\nthree\n"));
+    await settle();
+    expect(await text("main.tex")).toContain("more, ");
+    expect(alert()).not.toBeNull();
+  });
+});
+
 describe("notices", () => {
   it("of the window's own saves, late or twice, change nothing and read no settings", async () => {
     const readInfo = vi.fn(async () => sampleWorkspace());
