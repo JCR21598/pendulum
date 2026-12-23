@@ -1,5 +1,5 @@
 import type { EditorState, Text } from "@codemirror/state";
-import { PlatformError } from "../platform/platform";
+import { fileProblem } from "../platform/errors";
 import { isWithin, rebase } from "./tree/paths";
 
 /** Why an open file can't be saved: something else `changed` it on disk, or it is `missing`. */
@@ -50,8 +50,8 @@ export type WriteText = (path: string, text: string, version: string) => Promise
 
 /** What a failed write says about the file on disk, if anything. */
 function conflictIn(error: unknown): Conflict | null {
-  if (!(error instanceof PlatformError)) return null;
-  return error.code === "changedOnDisk" ? "changed" : error.code === "notFound" ? "missing" : null;
+  const problem = fileProblem(error);
+  return problem === "changed" || problem === "missing" ? problem : null;
 }
 
 /** 32 hex digits, as the core wants recovery ids. (`randomUUID` needs a secure context.) */

@@ -1,33 +1,14 @@
-import type { CloseStep, ErrorCode, Request, Response } from "./bindings";
+import type { CloseStep, Request, Response } from "./bindings";
+import { isErrorCode } from "./errors";
 import { type DiagnosticsMode, type Platform, PlatformError } from "./platform";
 
 /** The shape of `invoke` from `@tauri-apps/api/core`, injected so tests can fake it. */
 export type Invoke = (cmd: string, args?: Record<string, unknown>) => Promise<unknown>;
 
-const ERROR_CODES: ReadonlySet<string> = new Set<ErrorCode>([
-  "invalidRequest",
-  "payloadTooLarge",
-  "pathRejected",
-  "notFound",
-  "fileTooLarge",
-  "changedOnDisk",
-  "alreadyExists",
-  "permissionDenied",
-  "invalidName",
-  "notText",
-  "notPdf",
-  "processRejected",
-  "processFailed",
-  "forbidden",
-  "io",
-]);
-
 function toPlatformError(error: unknown): PlatformError {
   if (typeof error === "object" && error !== null && "code" in error && "message" in error) {
     const { code, message } = error as { code: unknown; message: unknown };
-    if (typeof code === "string" && ERROR_CODES.has(code) && typeof message === "string") {
-      return new PlatformError(code as ErrorCode, message);
-    }
+    if (isErrorCode(code) && typeof message === "string") return new PlatformError(code, message);
   }
   return new PlatformError("transport", typeof error === "string" ? error : "The core could not be reached.");
 }

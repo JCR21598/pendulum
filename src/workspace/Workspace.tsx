@@ -2,6 +2,7 @@ import { type RefObject, useCallback, useEffect, useLayoutEffect, useRef, useSta
 import { Group, Panel, Separator, useDefaultLayout } from "react-resizable-panels";
 import {
   type EntryKind,
+  fileProblem,
   type Platform,
   PlatformError,
   type QaRecoverAction,
@@ -106,7 +107,7 @@ async function readPdf(platform: Platform, path: string | null): Promise<PdfSour
     return { status: "loaded", data: await platform.readPdf(path) };
   } catch (error) {
     // The source still opens without a PDF; the preview says why there is none.
-    return { status: error instanceof PlatformError && error.code === "notFound" ? "missing" : "error", message: message(error) };
+    return { status: fileProblem(error) === "missing" ? "missing" : "error", message: message(error) };
   }
 }
 
@@ -759,10 +760,11 @@ export function Workspace({ timings = AUTOSAVE_TIMINGS }: { timings?: AutosaveTi
         path = opened;
       } catch (error) {
         if (stale()) return null;
+        const problem = fileProblem(error);
         const why =
-          error instanceof PlatformError && error.code === "notText"
+          problem === "notText"
             ? "it isn't a text file"
-            : error instanceof PlatformError && error.code === "fileTooLarge"
+            : problem === "tooLarge"
               ? "it is too large for the editor"
               : message(error);
         setNotice({ tone: "error", text: `${nameOf(path)} can't be opened in the editor: ${why}.` });

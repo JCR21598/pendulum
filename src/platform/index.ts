@@ -27,6 +27,7 @@ export type {
   WorkspaceInfo,
 } from "./bindings";
 export { PlatformProvider, usePlatform } from "./context";
+export { fileProblem, isErrorCode } from "./errors";
 export { type DiagnosticsMode, type Platform, PlatformError } from "./platform";
 
 declare global {

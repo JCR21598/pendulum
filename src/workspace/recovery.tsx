@@ -3,8 +3,8 @@
 import { type KeyboardEvent, type ReactNode, useEffect, useId, useRef, useState } from "react";
 import { flushSync } from "react-dom";
 import {
+  fileProblem,
   type Platform,
-  PlatformError,
   type QaRecoverAction,
   type Recovery,
   type RecoveryEdit,
@@ -638,7 +638,7 @@ export function ConflictDialog({
       (file) => !cancelled && setDisk({ file }),
       (error: unknown) => {
         if (cancelled) return;
-        const gone = error instanceof PlatformError && error.code === "notFound";
+        const gone = fileProblem(error) === "missing";
         setDisk(gone ? { file: null } : { error: message(error) });
       },
     );
