@@ -34,6 +34,9 @@ pub struct Build {
     pub bibliography: Bibliography,
     /// The user trusts this project's build settings: read its `.latexmkrc` and allow shell escape.
     pub trust_settings: bool,
+    /// Run the engine even if latexmk thinks there is nothing to do. After a failure it would only say that
+    /// it failed before, also once a missing package was installed, say.
+    pub afresh: bool,
     /// Where latexmk writes the PDF, logs and auxiliary files. Must exist.
     pub output: PathBuf,
     /// Font caches and unpacked tools, kept between builds. Must exist. Each project needs its own:
@@ -154,6 +157,9 @@ impl Build {
         if !self.trust_settings {
             // First: latexmk reads rc files before it looks at later options.
             args.push("-norc".into());
+        }
+        if self.afresh {
+            args.push("-g".into());
         }
         args.push(
             match self.engine {
@@ -351,6 +357,7 @@ mod tests {
             engine: Engine::Pdflatex,
             bibliography: Bibliography::Auto,
             trust_settings,
+            afresh: false,
             output: "/w/out".into(),
             cache: "/w/cache".into(),
         };
@@ -379,6 +386,7 @@ mod tests {
             engine: Engine::Pdflatex,
             bibliography: Bibliography::Auto,
             trust_settings: true,
+            afresh: false,
             output: "/w/out".into(),
             cache: "/w/cache".into(),
         };

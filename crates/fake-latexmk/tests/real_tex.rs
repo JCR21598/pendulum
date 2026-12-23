@@ -9,8 +9,8 @@
 
 use fake_latexmk::projects::{Category, Outcome, TestProject, load_all_projects, stage_project};
 use fake_latexmk::tools::{find_tools, tex_required};
-use pendulum_core::contract::BuildOutcome;
-use pendulum_core::diagnostics;
+use pendulum_core::contract::{BuildOutcome, BuildReport};
+use pendulum_core::diagnostics::{self, Diagnostic};
 use pendulum_core::process::ToolchainSearch;
 use pendulum_core::sandbox::Limits;
 use pendulum_core::toolchain::Severity;
@@ -253,6 +253,17 @@ fn verify_project(project: &TestProject, tools: &TexTools) {
                 assert!(
                     diags.iter().any(|d| d.severity == Severity::Error),
                     "{}/{main}: expected at least one error diagnostic, got {diags:#?}",
+                    exp.name
+                );
+                // Building it again without a change says the same.
+                let errors = |report: &BuildReport| -> Vec<Diagnostic> {
+                    report.diagnostics.iter().filter(|d| d.severity == Severity::Error).cloned().collect()
+                };
+                let again = app.build("manual");
+                assert_eq!(
+                    (again.outcome, errors(&again)),
+                    (BuildOutcome::Failed, errors(&report)),
+                    "{}/{main}",
                     exp.name
                 );
                 for want in &exp.expect_diagnostics {

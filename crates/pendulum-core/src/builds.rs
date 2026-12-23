@@ -50,6 +50,8 @@ const RESULT_FILE: &str = "result.json";
 const LOG_FILE: &str = "log.txt";
 /// In a work folder while a build is under way in it, so one that was cut short can be told.
 const UNFINISHED: &str = "unfinished";
+/// In a work folder whose last build failed.
+const FAILED: &str = "failed";
 const RESULT_VERSION: u64 = 1;
 
 /// Results kept for one project, each for another main file.
@@ -366,6 +368,7 @@ impl BuildRequest {
             engine: settings.engine,
             bibliography: settings.bibliography,
             trust_settings: trusted,
+            afresh: work.dir.join(FAILED).exists(),
             output: work.output.clone(),
             cache: builds.dir.join("cache"),
         };
@@ -550,6 +553,8 @@ impl Work {
         if matches!(finished.end, End::Exited(_)) {
             let _ = fs::remove_file(&unfinished);
         }
+        let _ =
+            if failed { File::create(self.dir.join(FAILED)).map(drop) } else { fs::remove_file(self.dir.join(FAILED)) };
         Ok(Built {
             diagnostics: diagnostics::parse(&tex_log, &blg, &printed, &build.project),
             empty: succeeded && tex_log.contains("No pages of output."),

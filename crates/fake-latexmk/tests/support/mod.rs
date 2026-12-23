@@ -52,6 +52,7 @@ pub fn build(project: &Path, main: &str, engine: ProjectEngine, trust_settings: 
         },
         bibliography: Bibliography::Auto,
         trust_settings,
+        afresh: false,
         output: folders.output.clone(),
         cache: folders.cache.clone(),
     }
