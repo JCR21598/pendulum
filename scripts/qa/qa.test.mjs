@@ -98,8 +98,8 @@ function windowTitles(pid) {
 }
 
 /** Wait until `check` returns something truthy, and return it. */
-async function until(what, check) {
-  for (let i = 0; i < 100; i++) {
+async function until(what, check, seconds = 10) {
+  for (let i = 0; i < seconds * 10; i++) {
     const result = await check();
     if (result) return result;
     await new Promise((r) => setTimeout(r, 100));
@@ -172,7 +172,7 @@ describe("QA mode", () => {
         const state = await until(`the search for LaTeX of session ${session} is over`, async () => {
           const state = await command("state", { text: false });
           return state.toolchain.status !== "checking" && state;
-        });
+        }, 120); // the first search on Windows has Biber unpack itself
         assert.equal(state.toolchain.status, "checked");
         assert.equal(state.workspace.session, session);
       };
