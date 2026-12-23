@@ -98,7 +98,8 @@ export function workspaceQaTarget(parts: WorkspaceParts): QaTarget {
     },
 
     async edit(given, line, text) {
-      const { documents, session } = loaded();
+      const { documents, session, info } = loaded();
+      if (info.readOnly) throw new PlatformError("readOnly", "The project is open in another window, so it can't be edited here.");
       let path = given;
       if (!documents.has(path)) {
         const file = await session.core.readText(path);

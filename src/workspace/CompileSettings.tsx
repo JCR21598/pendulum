@@ -182,19 +182,21 @@ export function CompileSettingsDialog({
     engine: engine !== settings.engine ? engine : null,
     bibliography: bibliography !== settings.bibliography ? bibliography : null,
   };
+  const writable = settings.writable && !info.readOnly;
   const changed = update.mainFile !== null || update.engine !== null || update.bibliography !== null;
 
   const waiting = checking || toolchain === null;
 
   const submit = (event: FormEvent) => {
     event.preventDefault();
-    if (changed && !busy && settings.writable) onSave(update);
+    if (changed && !busy && writable) onSave(update);
   };
 
   return (
     <Modal title="Compile Settings" wide onCancel={onCancel}>
       <form onSubmit={submit}>
         <p className="dialog-hint">Saved in pendulum.json, so everyone who opens this project builds it the same way.</p>
+        {info.readOnly && <p className="dialog-warning">This project is open in another Pendulum window. Change its settings there.</p>}
         {!settings.writable && (
           <p className="dialog-warning" role="alert">
             pendulum.json can&apos;t be changed until it is fixed. Fix it, then choose Check Again.
@@ -211,7 +213,7 @@ export function CompileSettingsDialog({
             value={mainFile}
             options={mains.map((m) => ({ value: m, label: m }))}
             placeholder="Choose the main file…"
-            disabled={!settings.writable}
+            disabled={!writable}
             onChange={(value) => edit({ mainFile: value })}
           />
           <span id={ids.engine} className="field-label">
@@ -224,7 +226,7 @@ export function CompileSettingsDialog({
               value,
               label: missing(toolchain, value) ? `${label} (not installed)` : label,
             }))}
-            disabled={!settings.writable}
+            disabled={!writable}
             onChange={(value) => edit({ engine: value })}
           />
           <span id={ids.bib} className="field-label">
@@ -237,7 +239,7 @@ export function CompileSettingsDialog({
               value,
               label: missing(toolchain, program) ? `${label} (not installed)` : label,
             }))}
-            disabled={!settings.writable}
+            disabled={!writable}
             onChange={(value) => edit({ bibliography: value })}
           />
         </div>
@@ -262,7 +264,7 @@ export function CompileSettingsDialog({
             <input
               type="checkbox"
               checked={info.buildTrusted}
-              disabled={busy}
+              disabled={busy || info.readOnly}
               aria-describedby={ids.trustHint}
               onChange={(event) => onTrust(event.target.checked)}
             />
@@ -343,7 +345,7 @@ export function CompileSettingsDialog({
           <button type="button" onClick={onCancel}>
             {changed ? "Cancel" : "Close"}
           </button>
-          <button type="submit" className="primary" disabled={busy || !changed || !settings.writable}>
+          <button type="submit" className="primary" disabled={busy || !changed || !writable}>
             Save
           </button>
         </div>

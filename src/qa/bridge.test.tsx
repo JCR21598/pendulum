@@ -198,7 +198,7 @@ describe("QA bridge", () => {
 
   it("reloads the workspace, dropping unsaved edits", async () => {
     const openWorkspace = vi.fn(async () => sampleWorkspace());
-    const { send, readyState } = qaPlatform({ openWorkspace });
+    const { send, readyState } = qaPlatform({ openWorkspace, readInfo: async () => sampleWorkspace() });
     await readyState();
     await send({ command: "edit", args: { path: "main.tex", line: 3, text: "Gone after reload" } });
     const reply = await send({ command: "reload" });

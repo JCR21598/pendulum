@@ -78,11 +78,6 @@ export function EditorPane({
   const pathRef = useRef(path);
   const readOnlyRef = useRef(readOnly);
 
-  useEffect(() => {
-    readOnlyRef.current = readOnly;
-    viewRef.current?.contentDOM.setAttribute("aria-readonly", String(readOnly));
-  }, [readOnly, documents]);
-
   // One view for the pane's lifetime; switching files swaps its state.
   useEffect(() => {
     const view = new EditorView({
@@ -101,6 +96,12 @@ export function EditorPane({
       viewRef.current = null;
     };
   }, [documents]);
+
+  // After the view is there.
+  useEffect(() => {
+    readOnlyRef.current = readOnly;
+    viewRef.current?.contentDOM.setAttribute("aria-readonly", String(readOnly));
+  }, [readOnly, documents]);
 
   // A layout effect, so a file shown with flushSync (QA edits) is in the view when it returns. It
   // runs on every render: a file reloaded from disk gets a new state without the path changing.

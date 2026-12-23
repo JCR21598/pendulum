@@ -593,12 +593,15 @@ export function RecoveryDialog({
 /** Open files that can't be saved until the user chooses a version. */
 export function Conflicts({
   conflicts,
+  dirty,
   disabled,
   onResolve,
 }: {
   conflicts: ReadonlyMap<string, Conflict>;
+  dirty: ReadonlySet<string>;
   disabled: boolean;
-  onResolve(path: string): void;
+  /** `null`: nothing can be done about them here. */
+  onResolve: ((path: string) => void) | null;
 }) {
   if (conflicts.size === 0) return null;
   return (
@@ -606,11 +609,15 @@ export function Conflicts({
       <ul>
         {[...conflicts].map(([path, conflict]) => (
           <li key={path}>
-            {conflict === "missing" ? `${path} was deleted or moved` : `${path} was changed`} outside Pendulum. Your edits
-            are in the editor, but not saved.{" "}
-            <button type="button" className="link-button" disabled={disabled} onClick={() => onResolve(path)}>
-              Resolve {nameOf(path)}…
-            </button>
+            {conflict === "missing" ? `${path} was deleted or moved` : `${path} was changed`} outside Pendulum
+            {dirty.has(path)
+              ? ". Your edits are in the editor, but not saved."
+              : `${conflict === "missing" ? "" : ", and can't be shown any more"}. The editor still has its text from before.`}{" "}
+            {onResolve && (
+              <button type="button" className="link-button" disabled={disabled} onClick={() => onResolve(path)}>
+                Resolve {nameOf(path)}…
+              </button>
+            )}
           </li>
         ))}
       </ul>
@@ -618,13 +625,15 @@ export function Conflicts({
   );
 }
 
-/** What to do about a file changed on disk (`null`: gone, or unreadable) while it has unsaved changes. */
+/** What to do about a file that is no longer on disk as the editor has it (`null`: gone, or unreadable). */
 export type Resolution = "keepBoth" | "mine" | "disk";
 
 export function ConflictDialog({
   core,
   path,
   mine,
+  dirty,
+  revision,
   busy,
   error,
   onResolve,
@@ -634,6 +643,10 @@ export function ConflictDialog({
   path: string;
   /** The text in the editor. */
   mine: string;
+  /** Whether it has unsaved changes. */
+  dirty: boolean;
+  /** Another number each time the file may have changed on disk again, which is then read again. */
+  revision: number;
   busy: boolean;
   error: string | null;
   onResolve(resolution: Resolution, disk: TextFile | null): void;
@@ -643,7 +656,10 @@ export function ConflictDialog({
   useEffect(() => {
     let cancelled = false;
     core.readText(path).then(
-      (file) => !cancelled && setDisk({ file }),
+      (file) => {
+        // The same as before stays as it is, with what the user has unfolded of it.
+        if (!cancelled) setDisk((shown) => (shown && "file" in shown && shown.file?.version === file.version ? shown : { file }));
+      },
       (error: unknown) => {
         if (cancelled) return;
         const gone = fileProblem(error) === "missing";
@@ -653,7 +669,7 @@ export function ConflictDialog({
     return () => {
       cancelled = true;
     };
-  }, [core, path]);
+  }, [core, path, revision]);
 
   const name = nameOf(path);
   const action = (text: string, resolution: Resolution, file: TextFile | null, className?: string) => (
@@ -678,7 +694,7 @@ export function ConflictDialog({
     body = <p>{path} was deleted or moved outside Pendulum. Your version is only in the editor.</p>;
     actions = (
       <>
-        {action("Discard Mine and Close", "disk", null, "dialog-action-start")}
+        {action(dirty ? "Discard Mine and Close" : "Close File", "disk", null, "dialog-action-start")}
         {action("Restore File", "keepBoth", null, "primary")}
       </>
     );

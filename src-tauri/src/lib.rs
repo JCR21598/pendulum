@@ -5,6 +5,7 @@
 use pendulum_core::contract::{DiagnosticsReport, Reply, SessionId};
 use pendulum_core::dispatch::{Core, CoreConfig, FolderPicker};
 use pendulum_core::error::{CoreError, ErrorCode};
+use pendulum_core::ownership::Owners;
 use pendulum_core::process::ToolchainSearch;
 use pendulum_core::recent::RecentStore;
 use pendulum_core::recovery::RecoveryStore;
@@ -174,10 +175,13 @@ pub fn run() {
                 .map_err(|e| format!("the project could not be opened: {e}"))?
                 .with_trust(TrustStore::new(&app_data))
                 .with_recovery(RecoveryStore::new(&app_data))
-                .with_recent(RecentStore::new(app_data))
+                .with_recent(RecentStore::new(&app_data))
                 .with_folder_picker(folder_picker(app.handle().clone()))
                 .with_events(events::sink(app.handle().clone()))
                 .with_close(close_sink.sink(app.handle().clone()));
+            if mode == DiagnosticsMode::Off {
+                core = core.with_owners(Owners::new(app_data)); // before any project of the user's is opened
+            }
             // Measurement runs always measure the sample; everyone else picks up where they left off.
             if mode == DiagnosticsMode::Off && !chosen_project {
                 core.reopen_recent();
