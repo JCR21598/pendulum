@@ -14,6 +14,26 @@ pub const STDOUT_BROKEN_BIB: &str = include_str!("../fixtures/broken-bib.stdout.
 /// Minimal valid PDF payload used by fake-compiler success/warning scenarios.
 pub const MINIMAL_FAKE_PDF: &str = "%PDF-1.4\n1 0 obj<<>>endobj\ntrailer<<>>\n%%EOF\n";
 
+/// A PDF with one empty page and `text` in a comment. Viewers can open it.
+pub fn fake_pdf(text: &str) -> String {
+    let mut pdf = String::from("%PDF-1.4\n");
+    for line in text.lines() {
+        pdf += &format!("%{line}\n");
+    }
+    let objects = [
+        "<</Type/Catalog/Pages 2 0 R>>",
+        "<</Type/Pages/Kids[3 0 R]/Count 1>>",
+        "<</Type/Page/Parent 2 0 R/MediaBox[0 0 200 200]>>",
+    ];
+    let mut table = String::from("xref\n0 4\n0000000000 65535 f \n");
+    for (i, object) in objects.iter().enumerate() {
+        table += &format!("{:010} 00000 n \n", pdf.len());
+        pdf += &format!("{} 0 obj{object}endobj\n", i + 1);
+    }
+    let start = pdf.len();
+    pdf + &table + &format!("trailer<</Size 4/Root 1 0 R>>\nstartxref\n{start}\n%%EOF\n")
+}
+
 /// Configuration read from `fake-latexmk.json` next to the staged `latexmk` binary.
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct FakeScenario {

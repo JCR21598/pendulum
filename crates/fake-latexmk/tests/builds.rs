@@ -3,7 +3,7 @@
 
 use fake_latexmk::FakeLatexmk;
 use fake_latexmk::runner::is_pid_alive;
-use fake_latexmk::scenario::FakeScenario;
+use fake_latexmk::scenario::{FakeScenario, fake_pdf};
 use pendulum_core::contract::{BuildOutcome, BuildReport, ProjectEvent, Reply};
 use pendulum_core::error::{CoreError, ErrorCode};
 use pendulum_core::process::ToolchainSearch;
@@ -95,7 +95,7 @@ fn a_build_publishes_the_pdf_with_its_synctex_data_and_leaves_the_project_alone(
     assert_eq!(app.info().built_pdf, None);
 
     let build = published(&app, &app.build("manual"));
-    assert_eq!(pdf(&app, build).unwrap(), format!("%PDF-1.4\n{source}"));
+    assert_eq!(pdf(&app, build).unwrap(), fake_pdf(&source));
     let synctex = find(&app.data().join("builds"), "result.json").unwrap().with_file_name("main.synctex.gz");
     assert_eq!(fs::read_to_string(synctex).unwrap(), format!("synctex of {source}"));
     let mut names: Vec<_> = fs::read_dir(&dir).unwrap().map(|e| e.unwrap().file_name()).collect();
@@ -127,7 +127,7 @@ fn a_failed_build_keeps_the_last_good_pdf() {
     let error = report.diagnostics.iter().find(|d| d.severity == Severity::Error).unwrap();
     assert_eq!((error.file.as_deref(), error.line), (Some("chapters/intro.tex"), Some(12)));
     assert_eq!(app.info().built_pdf.unwrap().build, build);
-    assert_eq!(pdf(&app, build).unwrap(), format!("%PDF-1.4\n{MAIN}"));
+    assert_eq!(pdf(&app, build).unwrap(), fake_pdf(MAIN));
 
     // One that says nothing useful still gets an explanation.
     let mut silent = FakeScenario::version_only("4.87-fake").with_exit_code(9);
@@ -141,7 +141,7 @@ fn a_failed_build_keeps_the_last_good_pdf() {
     fs::write(dir.join("main.tex"), "two").unwrap();
     let next = published(&app, &app.build("manual"));
     assert!(next > build);
-    assert_eq!(pdf(&app, next).unwrap(), "%PDF-1.4\ntwo");
+    assert_eq!(pdf(&app, next).unwrap(), fake_pdf("two"));
     assert_eq!(pdf(&app, build).unwrap_err().code, ErrorCode::NotFound);
 }
 
@@ -160,7 +160,7 @@ fn a_newer_build_ends_the_one_under_way_and_only_its_result_counts() {
     fs::write(dir.join("main.tex"), "latest").unwrap();
     fs::write(dir.join("go"), "").unwrap();
     let report = app.finish(*tasks.last().unwrap());
-    assert_eq!(pdf(&app, published(&app, &report)).unwrap(), "%PDF-1.4\nlatest");
+    assert_eq!(pdf(&app, published(&app, &report)).unwrap(), fake_pdf("latest"));
     assert_ends(child);
     app.idle();
     let others = app.heard_from(&tasks[..4]);
@@ -271,9 +271,13 @@ fn a_crash_ends_the_build_and_the_next_one_works_elsewhere() {
 
     tex.update_scenario(&FakeScenario::document()).unwrap();
     app.call(json!({ "command": "project.claim" })).expect("the crashed app owns nothing any more");
-    published(&app, &app.build("manual"));
-    assert_ne!(app.output(), output);
-    assert!(!output.exists());
+    // Also when it was built with other settings in between.
+    for engine in ["lualatex", "pdflatex"] {
+        app.set(json!({ "mainFile": null, "engine": engine, "bibliography": null }));
+        published(&app, &app.build("manual"));
+        assert_ne!(app.output(), output);
+        assert!(!output.exists());
+    }
 }
 
 /// Synctex data that isn't of the new PDF is worse than none.
@@ -285,12 +289,12 @@ fn a_pdf_is_never_published_with_the_synctex_data_of_another() {
     published(&app, &app.build("manual"));
     let synctex = || find(&app.builds().join("results"), "main.synctex.gz");
     assert!(synctex().is_some());
-    let only_pdf = FakeScenario::version_only("4.87-fake").with_output_file("main.pdf", "%PDF-1.4 other");
+    let only_pdf = FakeScenario::version_only("4.87-fake").with_output_file("main.pdf", fake_pdf("other"));
     tex.update_scenario(&only_pdf).unwrap();
     let build = published(&app, &app.build("manual"));
-    assert_eq!((pdf(&app, build).unwrap().as_str(), synctex()), ("%PDF-1.4 other", None));
+    assert_eq!((pdf(&app, build).unwrap(), synctex()), (fake_pdf("other"), None));
 
-    let broken = FakeScenario::version_only("4.87-fake").with_output_file("main.pdf", "half a file");
+    let broken = FakeScenario::version_only("4.87-fake").with_output_file("main.pdf", &fake_pdf("three")[..90]);
     tex.update_scenario(&broken).unwrap();
     let task = app.start("manual").unwrap();
     assert!(matches!(app.next(task), ProjectEvent::BuildStarted(_)));
@@ -383,7 +387,7 @@ fn each_main_file_has_a_pdf_of_its_own() {
     let info = app.set_main("slides/main.tex");
     assert_eq!(info.built_pdf, None, "it isn't shown another document's PDF");
     let slides = published(&app, &app.build("manual"));
-    assert_eq!(pdf(&app, slides).unwrap(), "%PDF-1.4\nslides");
+    assert_eq!(pdf(&app, slides).unwrap(), fake_pdf("slides"));
     assert_eq!(app.set_main("main.tex").built_pdf.unwrap().build, paper);
 }
 

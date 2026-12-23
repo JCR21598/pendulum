@@ -8,7 +8,7 @@
 //!   project.json            which folder it is for, written at each build
 //!   log-<n>.txt             everything the last build had to say, numbered since the next one replaces it
 //!   cache/                  what TeX's tools keep between builds
-//!   work/<settings>/out/    where the engine works, kept so that the next build is quick
+//!   work/<settings>-<n>/out/ where the engine works, kept so that the next build is quick
 //!   results/<build>/        the PDF, its SyncTeX data and result.json
 //! ```
 //!
@@ -33,7 +33,7 @@ use crate::error::{CoreError, ErrorCode};
 use crate::files::{MAX_PDF_BYTES, read_bytes, read_pdf, version_of};
 use crate::ownership::Ownership;
 use crate::process::{CancelToken, ToolchainSearch};
-use crate::sandbox::{End, Finished, Limits, random_name};
+use crate::sandbox::{End, Finished, Limits, plain_path, random_name};
 use crate::scope::Scope;
 use crate::session::Task;
 use crate::settings::{self, Bibliography, ProjectSettings};
@@ -64,6 +64,10 @@ const MAX_FOLDERS: usize = 5_000;
 const MAX_DEPTH: usize = 32;
 /// The most that is read of one of the engine's logs.
 const MAX_LOG_BYTES: u64 = 32 * 1024 * 1024;
+/// How BibTeX's logs begin.
+const BIBTEX: &[u8] = b"This is BibTeX";
+/// The most bibliographies of one document that are looked at to see what made them.
+const MAX_BIBLIOGRAPHIES: usize = 200;
 /// The most of the build log that one reply has, in bytes.
 const LOG_PAGE: usize = 512 * 1024;
 /// How much of a result is written before looking whether the build was cancelled.
@@ -233,9 +237,16 @@ impl ProjectBuilds {
     pub fn read_log(&self, log: Option<u32>, offset: u32) -> Result<BuildLog, CoreError> {
         let io = |_| CoreError::new(ErrorCode::Io, "the build log could not be read");
         let none = || CoreError::new(ErrorCode::NotFound, "the project has no build log yet");
-        let latest = self.logs().into_iter().max().ok_or_else(none)?;
+        let (latest, mut file) = loop {
+            let latest = self.logs().into_iter().max().ok_or_else(none)?;
+            match File::open(self.log(latest)) {
+                Ok(file) => break (latest, file),
+                // Replaced at this very moment.
+                Err(e) if e.kind() == io::ErrorKind::NotFound => {}
+                Err(e) => return Err(io(e)),
+            }
+        };
         let offset = if log == Some(latest) { offset } else { 0 };
-        let mut file = File::open(self.log(latest)).map_err(io)?;
         file.seek(SeekFrom::Start(offset.into())).map_err(io)?;
         // Room for the rest of a character the page would end in.
         let mut bytes = Vec::new();
@@ -279,6 +290,10 @@ impl ProjectBuilds {
         let failed = |_| CoreError::new(ErrorCode::Io, "the new PDF could not be kept: is the disk full?");
         // Read as a whole, so that what is checked is what is kept.
         let pdf_bytes = read_pdf(output, pdf, MAX_PDF_BYTES)
+            .and_then(|bytes| {
+                let cut_off = || CoreError::new(ErrorCode::NotPdf, format!("{pdf} is incomplete"));
+                ends_like_a_pdf(&bytes).then_some(bytes).ok_or_else(cut_off)
+            })
             .map_err(|e| CoreError::new(e.code, format!("LaTeX made no PDF that can be shown: {}", e.message)))?;
         let synctex = format!("{}.synctex.gz", stem(main_file));
         let synctex_bytes = match read_bytes(output, &synctex, MAX_PDF_BYTES) {
@@ -340,6 +355,26 @@ impl ProjectBuilds {
         }
         Ok(Some(BuiltPdf { build }))
     }
+}
+
+/// Whether a PDF has its end: where its table of contents, as it were, begins, and that being there. The
+/// end is written last, so a file without it was cut off, or is something else.
+fn ends_like_a_pdf(pdf: &[u8]) -> bool {
+    const START: &[u8] = b"startxref";
+    let end = &pdf[pdf.len().saturating_sub(2048)..];
+    let Some(at) = end.windows(START.len()).rposition(|w| w == START) else { return false };
+    let number = end[at + START.len()..].trim_ascii_start();
+    let digits = number.iter().take_while(|b| b.is_ascii_digit()).count();
+    let table = std::str::from_utf8(&number[..digits]).ok().and_then(|n| n.parse::<usize>().ok());
+    // What comes before the header, if anything, may not have been counted.
+    let header = pdf.windows(5).position(|w| w == b"%PDF-").unwrap_or(0);
+    let is_table = |at: usize| {
+        let table = pdf.get(at..).unwrap_or_default().trim_ascii_start();
+        // `xref`, or the object that holds it: `12 0 obj`.
+        table.starts_with(b"xref") || table.first().is_some_and(u8::is_ascii_digit)
+    };
+    number[digits..].trim_ascii_start().starts_with(b"%%EOF")
+        && table.is_some_and(|table| is_table(table) || is_table(table.saturating_add(header)))
 }
 
 /// latexmk writes `<stem>.pdf` into the output folder itself, whatever folder the main file is in.
@@ -494,18 +529,29 @@ fn other_bibliography(chosen: Bibliography, used: Bibliography) -> Option<String
 
 /// The bibliography program the document in `output` works with, going by the files that the engine used in
 /// its last run. `None` for one without a bibliography, or whose bibliography is among its sources.
-fn bibliography_of(output: &Scope, stem: &str, blg: &str) -> Option<Bibliography> {
-    let files = read_log(output, &format!("{stem}.fls"))?;
-    let used = |action: &str, extension: &str| {
-        files.lines().filter_map(|line| line.strip_prefix(action)?.trim_end().strip_suffix(extension)).any(|path| {
-            let name = path.rsplit(['/', '\\']).next().unwrap_or(path);
-            name == stem
-        })
+fn bibliography_of(output: &Scope, stem: &str) -> Option<Bibliography> {
+    let files = read_log(output, &format!("{stem}.fls"))?.replace('\\', "/");
+    let used = |action: &'static str, extension: &'static str| {
+        files.lines().filter_map(move |line| line.strip_prefix(action)?.trim_end().strip_suffix(extension))
     };
-    if used("OUTPUT ", ".bcf") {
+    if used("OUTPUT ", ".bcf").any(|path| path.rsplit('/').next() == Some(stem)) {
         return Some(Bibliography::Biber);
     }
-    (used("INPUT ", ".bbl") && blg.starts_with("This is BibTeX")).then_some(Bibliography::Bibtex)
+    // Chapters can each have one of their own, which BibTeX makes next to the chapter's other files.
+    let root = plain_path(output.root()).to_string_lossy().replace('\\', "/");
+    let mut lists: Vec<&str> = used("INPUT ", ".bbl")
+        .map(|path| path.strip_prefix(&*root).map_or(path, |inner| inner.trim_start_matches('/')))
+        .map(|path| path.strip_prefix("./").unwrap_or(path))
+        .collect();
+    lists.sort_unstable();
+    lists.dedup();
+    let by_bibtex = |list: &&str| {
+        let mut start = Vec::new();
+        let log = output.open(&format!("{list}.blg")).ok()?;
+        log.take(BIBTEX.len() as u64).read_to_end(&mut start).ok()?;
+        (start == BIBTEX).then_some(Bibliography::Bibtex)
+    };
+    lists.iter().take(MAX_BIBLIOGRAPHIES).find_map(by_bibtex)
 }
 
 /// What to say about a failure that no diagnostic explains.
@@ -605,23 +651,19 @@ impl Work {
 
         let all = builds.dir.join("work");
         let mut same = None;
-        let mut crashed = false;
         for other in fs::read_dir(&all).into_iter().flatten().flatten() {
             let ours = other.file_name().to_str().is_some_and(|other| other.split('-').next() == Some(&name));
-            let running = Last::of(&other.path()) == Last::Running;
-            if ours && !running && same.is_none() {
+            if ours && same.is_none() && Last::of(&other.path()) != Last::Running {
                 same = Some(other.path());
                 continue;
             }
-            crashed |= ours && running;
             // The output first: while any is left, the folder stays marked.
             if removed(&other.path().join("out")) {
                 let _ = fs::remove_dir_all(other.path());
             }
         }
-        // Another name than that of one where something could still be writing.
-        let new = || all.join(if crashed { format!("{name}-{}", &random_name()[..8]) } else { name.clone() });
-        let dir = same.unwrap_or_else(new);
+        // Never a name that was used before: after a crash, something could still be writing there.
+        let dir = same.unwrap_or_else(|| all.join(format!("{name}-{}", &random_name()[..8])));
         let work = Self { output: dir.join("out"), last: Last::of(&dir), dir };
         fs::create_dir_all(&work.output).map_err(failed)?;
         work.mirror(sources)?;
@@ -701,11 +743,9 @@ impl Work {
         let left_over = last == Last::Failed
             && (self.last == Last::Stopped
                 || [&*tex_log, &*printed].iter().any(|text| diagnostics::blames_output(text, &build.output)));
-        // The file as it is now, for a build that had nothing to do.
-        let last_blg = if succeeded { &blg } else { &read_log(&output, &logs[1]).unwrap_or_default() };
         Ok(Built {
             diagnostics: diagnostics::parse(&tex_log, &blg, &printed, &build.project, Some(sources)),
-            bibliography: bibliography_of(&output, stem, last_blg),
+            bibliography: bibliography_of(&output, stem),
             empty: succeeded && tex_log.contains("No pages of output."),
             failed_on_leftovers: left_over,
             finished,
@@ -788,6 +828,12 @@ mod tests {
         result.recv().unwrap()
     }
 
+    /// The least that counts as a whole PDF.
+    fn pdf(text: &str) -> String {
+        let body = format!("%PDF-1.4\n%{text}\n");
+        format!("{body}xref\n0 0\ntrailer<<>>\nstartxref\n{}\n%%EOF\n", body.len())
+    }
+
     fn publish(dir: &Path, pdf: &str, cancelled: bool) -> Result<Option<BuiltPdf>, CoreError> {
         let output = dir.join("out");
         fs::create_dir_all(&output).unwrap();
@@ -799,13 +845,16 @@ mod tests {
     #[test]
     fn a_cancelled_build_or_a_broken_pdf_leaves_the_last_result() {
         let dir = tempfile::tempdir().unwrap();
-        let first = publish(dir.path(), "%PDF-1.4 one", false).unwrap();
+        let first = publish(dir.path(), &pdf("one"), false).unwrap();
         assert!(first.is_some());
-        assert_eq!(publish(dir.path(), "%PDF-1.4 two", true).unwrap(), None);
-        assert_eq!(publish(dir.path(), "", false).unwrap_err().code, ErrorCode::NotPdf);
+        assert_eq!(publish(dir.path(), &pdf("two"), true).unwrap(), None);
+        let whole = pdf("two");
+        for broken in ["", "%PDF-1.4 two", &whole[..whole.len() - 9], &whole.replace("xref\n0", "x")] {
+            assert_eq!(publish(dir.path(), broken, false).unwrap_err().code, ErrorCode::NotPdf, "{broken}");
+        }
         let builds = ProjectBuilds { dir: dir.path().to_path_buf() };
         assert_eq!(builds.latest("main.tex"), first);
-        assert_eq!(builds.read_pdf(first.unwrap().build).unwrap(), b"%PDF-1.4 one");
+        assert_eq!(builds.read_pdf(first.unwrap().build).unwrap(), pdf("one").as_bytes());
         assert!(!dir.path().join("results/new").exists());
     }
 
@@ -828,16 +877,23 @@ mod tests {
     fn the_document_decides_which_bibliography_program_it_needs() {
         let dir = tempfile::tempdir().unwrap();
         let output = Scope::new(dir.path()).unwrap();
-        let used = |fls: &str, blg: &str| {
-            fs::write(dir.path().join("my main.fls"), fls).unwrap();
-            bibliography_of(&output, "my main", blg)
+        let write = |name: &str, text: &str| fs::write(dir.path().join(name), text).unwrap();
+        let used = |fls: &str| {
+            write("my main.fls", fls);
+            bibliography_of(&output, "my main")
         };
-        assert_eq!(used("PWD /p\nOUTPUT /b/out/my main.bcf\n", ""), Some(Bibliography::Biber));
-        assert_eq!(used("OUTPUT C:\\b\\my main.bcf\r\n", ""), Some(Bibliography::Biber));
-        let bbl = "INPUT ./my main.bbl\n";
-        assert_eq!(used(bbl, "This is BibTeX, Version 0.99d"), Some(Bibliography::Bibtex));
-        assert_eq!(used(bbl, ""), None, "it came with the project");
-        assert_eq!(used("OUTPUT /b/out/other.bcf\n", "This is BibTeX, Version 0.99d"), None);
+        assert_eq!(used("PWD /p\nOUTPUT /b/out/my main.bcf\n"), Some(Bibliography::Biber));
+        assert_eq!(used("OUTPUT C:\\b\\my main.bcf\r\n"), Some(Bibliography::Biber));
+        assert_eq!(used("INPUT ./my main.bbl\n"), None, "it came with the project");
+        write("my main.blg", "This is BibTeX, Version 0.99d");
+        assert_eq!(used("INPUT ./my main.bbl\n"), Some(Bibliography::Bibtex));
+        assert_eq!(used("OUTPUT /b/out/other.bcf\n"), None);
+        // One for each chapter.
+        fs::create_dir(dir.path().join("parts")).unwrap();
+        let chapter = format!("INPUT {}\n", plain_path(output.root()).join("parts/one.bbl").display());
+        assert_eq!(used(&chapter), None);
+        write("parts/one.blg", "This is BibTeX, Version 0.99d");
+        assert_eq!(used(&chapter), Some(Bibliography::Bibtex));
         for chosen in [Bibliography::Auto, Bibliography::None, Bibliography::Biber] {
             assert_eq!(other_bibliography(chosen, Bibliography::Biber), None);
         }

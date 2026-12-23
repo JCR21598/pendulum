@@ -5,7 +5,7 @@
 //! with a child process, writes saved log/artifact files into `-outdir`, prints saved stdout and
 //! stderr, and exits with the configured exit code.
 
-use fake_latexmk::scenario::{FakeScenario, RecordedInvocation};
+use fake_latexmk::scenario::{FakeScenario, RecordedInvocation, fake_pdf};
 use std::fs::{self, OpenOptions};
 use std::io::Write;
 use std::path::{Path, PathBuf};
@@ -159,7 +159,7 @@ fn build_main(args: &[String], outdir: &Path) -> std::io::Result<()> {
     for part in text.split("\\include{").skip(1).filter_map(|rest| rest.split_once('}')) {
         fs::write(outdir.join(part.0).with_extension("aux"), "")?;
     }
-    fs::write(file("pdf"), format!("%PDF-1.4\n{text}"))?;
+    fs::write(file("pdf"), fake_pdf(&text))?;
     fs::write(file("synctex.gz"), format!("synctex of {text}"))?;
     fs::write(file("log"), "This is a fake engine\n")
 }

@@ -214,15 +214,21 @@ fn the_chosen_bibliography_program_is_the_one_that_runs() {
     if cached_tex_tools().is_none() {
         return;
     }
+    let chapters = "\\documentclass{report}\n\\begin{document}\n\\include{chapter}\n\\end{document}\n";
     let [bibtex, biber] = [
         "\\documentclass{article}\n\\begin{document}\n\\cite{a}\n\\bibliographystyle{plain}\n\\bibliography{refs}\n\\end{document}\n",
         "\\documentclass{article}\n\\usepackage[backend=biber]{biblatex}\n\\addbibresource{refs.bib}\n\\begin{document}\n\\cite{a}\n\\printbibliography\n\\end{document}\n",
     ];
-    for (source, right, wrong, needs) in
-        [(bibtex, "bibtex", "biber", "needs BibTeX"), (biber, "biber", "bibtex", "needs Biber")]
-    {
+    for (source, right, wrong, needs) in [
+        (bibtex, "bibtex", "biber", "needs BibTeX"),
+        (chapters, "bibtex", "biber", "needs BibTeX"),
+        (biber, "biber", "bibtex", "needs Biber"),
+    ] {
         let work = tempfile::tempdir().unwrap();
         fs::write(work.path().join("main.tex"), source).unwrap();
+        // With a bibliography of its own, as the chapterbib package makes them.
+        let chapter = "One \\cite{a}.\n\\begingroup\\def\\jobname{chapter}\\bibliographystyle{plain}\\bibliography{refs}\\endgroup\n";
+        fs::write(work.path().join("chapter.tex"), chapter).unwrap();
         fs::write(work.path().join("refs.bib"), "@misc{a, title={One}, author={Two, T.}, year={2026}}\n").unwrap();
         let app = App::with_search(work.path(), ToolchainSearch::from_environment(), Limits::default());
         let build = |bibliography: &str| {
