@@ -290,6 +290,28 @@ describe("Autosave", () => {
     expect(writes).toEqual([]);
   });
 
+  it("is done once it has dropped an entry, however often it hears the file is saved", async () => {
+    const { documents, edit, kept, autosave } = setup();
+    edit("a.tex", "two");
+    await pass(400);
+    expect(kept()).toEqual({ "a.tex": "two" });
+    const find = documents.find.bind(documents);
+    let looks = 0;
+    documents.find = (id) => {
+      if (++looks > 100) throw new Error("it looks for ever"); // which nothing else would interrupt
+      return find(id);
+    };
+    documents.reload("a.tex", "two", versionOf("two"));
+    documents.replace("a.tex", documents.state("a.tex"));
+    documents.replace("a.tex", documents.state("a.tex"));
+    await pass(400);
+    expect(kept()).toEqual({});
+    expect(autosave.settling()).toBeNull();
+    edit("a.tex", "three");
+    await pass(400);
+    expect(kept()).toEqual({ "a.tex": "three" });
+  });
+
   it("starts nothing more once it is stopped, also when it was keeping text just then", async () => {
     const { edit, work, autosave, stop } = setup();
     let finish = () => {};

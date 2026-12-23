@@ -220,7 +220,8 @@ export class Autosave {
         return this.#work.drop(id).catch(() => {});
       })
       .then(() => {
-        if (file.busy === dropped) file.busy = null;
+        if (file.busy !== dropped) return; // dropped again meanwhile, which looks once it is done
+        file.busy = null;
         this.#look(id);
       });
     file.busy = dropped;
