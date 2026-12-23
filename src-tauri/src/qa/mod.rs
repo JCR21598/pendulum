@@ -123,7 +123,10 @@ impl QaSettings {
         #[cfg(not(target_os = "macos"))]
         {
             // WebView2 and WebKitGTK keep some data even for private sessions; keep it in the run folder.
-            window = window.data_directory(self.app_data_dir().join("webview"));
+            // Apps sharing app data must name that folder by the same path, as installed ones do:
+            // WebView2 refuses a second app that reaches it through a link.
+            let app_data = self.app_data_dir();
+            window = window.data_directory(std::fs::read_link(&app_data).unwrap_or(app_data).join("webview"));
         }
         window = match self.window {
             // Borderless, because macOS keeps a titled window's title bar on screen. One point of
