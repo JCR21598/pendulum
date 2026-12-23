@@ -80,7 +80,8 @@ export function EditorPane({
 
   useEffect(() => {
     readOnlyRef.current = readOnly;
-  }, [readOnly]);
+    viewRef.current?.contentDOM.setAttribute("aria-readonly", String(readOnly));
+  }, [readOnly, documents]);
 
   // One view for the pane's lifetime; switching files swaps its state.
   useEffect(() => {
@@ -107,7 +108,11 @@ export function EditorPane({
     pathRef.current = path;
     const view = viewRef.current;
     const state = documents.state(path);
-    if (view && view.state !== state) view.setState(state);
+    if (!view || view.state === state) return;
+    // A change to the text on screen leaves the rest where it is; another state starts at its top.
+    const step = documents.step(path);
+    if (step?.startState === view.state && step.state === state) view.update([step]);
+    else view.setState(state);
   });
 
   useImperativeHandle(

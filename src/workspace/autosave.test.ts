@@ -159,6 +159,16 @@ describe("Autosave", () => {
     expect(kept()).toEqual({});
   });
 
+  it("saves again once the disk is back to what the edits were made to", async () => {
+    const { documents, edit, writes } = setup();
+    edit("a.tex", "mine");
+    documents.reload("a.tex", "theirs", versionOf("theirs"));
+    await pass(1000);
+    documents.reload("a.tex", "one", versionOf("one"));
+    await pass(1000);
+    expect(writes).toEqual([["a.tex", "mine"]]);
+  });
+
   it("keeps the text when a save fails", async () => {
     const { edit, kept, work, documents } = setup();
     vi.mocked(work.save).mockImplementation((path) =>
