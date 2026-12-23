@@ -433,9 +433,9 @@ describe("Compile settings and the settings file in the editor", () => {
     await openSettingsFile();
     const writeText = p.platform.writeText;
     let finish = () => {};
-    p.platform.writeText = async (path, text) => {
+    p.platform.writeText = async (path, text, version) => {
       await new Promise<void>((resolve) => (finish = resolve));
-      await writeText(path, text);
+      return writeText(path, text, version);
     };
     await replaceText('{"engine":"xelatex"}');
     await saveTab();

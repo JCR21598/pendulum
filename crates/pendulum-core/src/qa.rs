@@ -5,7 +5,7 @@
 //! (`npm run qa`). Without it nothing sends [`QaUiCommand`]s, and the core rejects `qa.reply` as
 //! forbidden because no reply sink is installed (see [`crate::dispatch::Core::with_qa`]).
 
-use crate::contract::WorkspaceInfo;
+use crate::contract::{Recovery, WorkspaceInfo};
 use crate::error::CoreError;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
@@ -22,6 +22,8 @@ pub enum QaUiCommand {
     Edit(QaEditArgs),
     /// Save a file, or every file with unsaved changes.
     Save(QaSaveArgs),
+    /// Settle one thing an interrupted session left behind, as the recovery dialog does.
+    Recover(QaRecoverArgs),
     /// Load the workspace again from the core, dropping unsaved changes, and answer once it is
     /// ready. The host sends this after switching the core to another project.
     Reload,
@@ -50,6 +52,25 @@ pub struct QaEditArgs {
 pub struct QaSaveArgs {
     /// The file to save; `null` saves every open file with unsaved changes.
     pub path: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct QaRecoverArgs {
+    /// An id from the state's `recovery`.
+    pub id: String,
+    pub action: QaRecoverAction,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub enum QaRecoverAction {
+    /// Open unsaved text in the editor, or put back an entry that was on its way to the Trash.
+    Restore,
+    /// Write unsaved text to a new file and leave the one on disk alone.
+    KeepBoth,
+    /// Delete unsaved text.
+    Discard,
 }
 
 /// The UI's answer to one [`QaUiCommand`]: the state after running it, or why it failed.
@@ -86,6 +107,8 @@ pub struct QaState {
     pub open_files: Vec<QaOpenFile>,
     /// Some open file has changes that are not saved.
     pub unsaved_changes: bool,
+    /// What the recovery dialog offers.
+    pub recovery: Recovery,
     pub compile: QaCompile,
     /// Compiler errors and warnings. Empty until the app can compile.
     pub diagnostics: Vec<QaDiagnostic>,
@@ -101,6 +124,8 @@ pub struct QaOpenFile {
     pub lines: u32,
     /// The editor's copy differs from the file on disk as last read or saved.
     pub dirty: bool,
+    /// Something else wrote or removed the file on disk, so saving waits for the user to choose.
+    pub conflict: bool,
     /// The editor's text, when the state was asked for with `text`.
     pub text: Option<String>,
 }

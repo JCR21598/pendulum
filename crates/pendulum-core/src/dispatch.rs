@@ -1,20 +1,21 @@
 //! The single entry point for every transport: validate a request, run it, return a typed reply.
 
 use crate::contract::{
-    CloseStep, DiagnosticsReport, FolderEntry, FolderListing, Reply, Request, Response, TextFile, WorkspaceInfo,
-    parse_request,
+    CloseStep, DiagnosticsReport, FolderEntry, FolderListing, Recovery, Reply, Request, Response, TextFile,
+    WorkspaceInfo, WrittenFile, parse_request,
 };
 use crate::error::{CoreError, ErrorCode};
-use crate::files::{MAX_PDF_BYTES, MAX_TEXT_BYTES, read_pdf, read_text, write_text};
+use crate::files::{MAX_PDF_BYTES, MAX_TEXT_BYTES, read_pdf, read_text, version_of, write_text};
 use crate::process::ToolchainSearch;
 use crate::qa::QaReply;
 use crate::recent::RecentStore;
+use crate::recovery::RecoveryStore;
 use crate::scope::Scope;
 use crate::settings::{self, SETTINGS_FILE, SettingsUpdate};
 use crate::toolchain;
 use std::io;
 use std::path::{Path, PathBuf};
-use std::sync::{Mutex, RwLock, RwLockReadGuard};
+use std::sync::{Mutex, MutexGuard, RwLock, RwLockReadGuard};
 
 /// What the host tells the core about the project to open.
 #[derive(Debug, Clone)]
@@ -28,13 +29,16 @@ pub struct CoreConfig {
     /// Takes the place of `pendulum.json`'s `mainFile` (QA's `--main`). `None`: the settings decide.
     pub main_file: Option<String>,
     pub toolchain: ToolchainSearch,
+    /// Whether edits are saved by themselves.
+    pub autosave: bool,
 }
 
 impl CoreConfig {
     /// A project folder the user picked: sources and build output both live in it.
     pub fn for_folder(dir: &Path, toolchain: ToolchainSearch) -> Self {
         let name = dir.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_else(|| "Project".into());
-        Self { name, project_root: dir.to_path_buf(), output_root: dir.to_path_buf(), main_file: None, toolchain }
+        let (project_root, output_root) = (dir.to_path_buf(), dir.to_path_buf());
+        Self { name, project_root, output_root, main_file: None, toolchain, autosave: true }
     }
 }
 
@@ -71,6 +75,7 @@ impl Project {
             main_file: settings.main_file.clone(),
             pdf_file,
             settings,
+            autosave: self.config.autosave,
         }
     }
 }
@@ -91,8 +96,11 @@ pub struct Core {
     recent: Option<RecentStore>,
     /// Serializes changes to the recent list, which is read, changed and written whole.
     recent_lock: Mutex<()>,
-    /// Serializes changes to `pendulum.json`, which is read, changed and written whole.
-    settings_lock: Mutex<()>,
+    recovery: Option<RecoveryStore>,
+    /// Serializes changes to the project's files. `pendulum.json` is read, changed and written
+    /// whole, and a save must not land halfway through a move or trash of the same file: its last
+    /// step would bring the file back under its old name.
+    changes: Mutex<()>,
     trash: TrashFn,
 }
 
@@ -106,7 +114,8 @@ impl Core {
             picker: None,
             recent: None,
             recent_lock: Mutex::new(()),
-            settings_lock: Mutex::new(()),
+            recovery: None,
+            changes: Mutex::new(()),
             trash: Box::new(os_trash),
         })
     }
@@ -138,6 +147,12 @@ impl Core {
     /// Remember opened projects in an app data folder, and enable reopening them.
     pub fn with_recent(mut self, store: RecentStore) -> Self {
         self.recent = Some(store);
+        self
+    }
+
+    /// Keep unsaved text in an app data folder, and enable recovering it.
+    pub fn with_recovery(mut self, store: RecoveryStore) -> Self {
+        self.recovery = Some(store);
         self
     }
 
@@ -196,11 +211,20 @@ impl Core {
                 // even if a link is pointed elsewhere meanwhile.
                 let path = project.sources.canonical_path(&args.path)?;
                 let text = read_text(&project.sources, &path, MAX_TEXT_BYTES)?;
-                json(Response::Text(TextFile { path, text }))
+                let version = version_of(text.as_bytes());
+                json(Response::Text(TextFile { path, text, version }))
             }
             Request::FileWriteText(file) => {
-                write_text(&self.project().sources, &file.path, &file.text, MAX_TEXT_BYTES)?;
-                json(Response::Ack)
+                let project = self.project();
+                let _changing = self.changing();
+                let version = write_text(&project.sources, &file.path, &file.text, &file.version, MAX_TEXT_BYTES)?;
+                json(Response::Written(WrittenFile { path: file.path, version: Some(version) }))
+            }
+            Request::FileWriteCopy(copy) => {
+                let project = self.project();
+                let _changing = self.changing();
+                let path = project.sources.create_copy(&copy.path, copy.text.as_bytes())?;
+                json(Response::Written(WrittenFile { path, version: Some(version_of(copy.text.as_bytes())) }))
             }
             Request::FileReadPdf(args) => {
                 Ok(Reply::Bytes(read_pdf(&self.project().output, &args.path, MAX_PDF_BYTES)?))
@@ -228,7 +252,7 @@ impl Core {
             }
             Request::EntryMove(args) => {
                 let project = self.project();
-                let _settings = self.settings_lock.lock().unwrap_or_else(|e| e.into_inner());
+                let _changing = self.changing();
                 let main = named_main_file(&project.sources);
                 project.sources.move_entry(&args.from, &args.to)?;
                 follow_main_file(&project.sources, main.as_deref(), &args.from, &args.to);
@@ -236,8 +260,32 @@ impl Core {
             }
             Request::EntryTrash(args) => {
                 let project = self.project();
+                let _changing = self.changing();
                 project.sources.trash_entry(&args.path, |path| (self.trash)(path))?;
                 json(Response::Workspace(project.info()))
+            }
+            Request::EntryPutBack(args) => {
+                let project = self.project();
+                let _changing = self.changing();
+                let path = project.sources.put_back(&args.id)?;
+                json(Response::Written(WrittenFile { path, version: None }))
+            }
+            Request::RecoveryList => {
+                let project = self.project();
+                let _changing = self.changing();
+                let edits = self.recovery.as_ref().map(|store| store.list(&project.sources)).unwrap_or_default();
+                json(Response::Recovery(Recovery { edits, stranded: project.sources.stranded_entries() }))
+            }
+            Request::RecoveryRead(args) => {
+                json(Response::Text(self.recovery_store()?.read(&self.project().sources, &args.id)?))
+            }
+            Request::RecoveryWrite(write) => {
+                self.recovery_store()?.write(&self.project().sources, &write)?;
+                json(Response::Ack)
+            }
+            Request::RecoveryDiscard(args) => {
+                self.recovery_store()?.discard(&args.id)?;
+                json(Response::Ack)
             }
             Request::ProjectChoose => {
                 let picker = self
@@ -270,7 +318,7 @@ impl Core {
             }
             Request::ProjectUpdateSettings(update) => {
                 let project = self.project();
-                let _settings = self.settings_lock.lock().unwrap_or_else(|e| e.into_inner());
+                let _changing = self.changing();
                 settings::update(&project.sources, &update)?;
                 json(Response::Workspace(project.info()))
             }
@@ -304,6 +352,14 @@ impl Core {
                 json(Response::Ack)
             }
         }
+    }
+
+    fn changing(&self) -> MutexGuard<'_, ()> {
+        self.changes.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    fn recovery_store(&self) -> Result<&RecoveryStore, CoreError> {
+        self.recovery.as_ref().ok_or_else(|| CoreError::new(ErrorCode::Forbidden, "recovery is not available"))
     }
 
     fn recent_store(&self) -> Result<&RecentStore, CoreError> {

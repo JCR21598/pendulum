@@ -4,13 +4,17 @@ import { EditorView } from "@codemirror/view";
 import { act, render, screen } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { PlatformProvider } from "../platform/context";
+import type { AutosaveTimings } from "../workspace/autosave";
 import { Workspace } from "../workspace/Workspace";
 import type { FakeProject } from "./fakeProject";
 
-export async function openWorkspace(p: FakeProject): Promise<FakeProject> {
+/** Timers that never fire during a test, for tests that aren't about autosave. */
+const NO_AUTOSAVE: AutosaveTimings = { saveMs: 2 ** 30, keepMs: 2 ** 30 };
+
+export async function openWorkspace(p: FakeProject, timings = NO_AUTOSAVE): Promise<FakeProject> {
   render(
     <PlatformProvider platform={p.platform}>
-      <Workspace />
+      <Workspace timings={timings} />
     </PlatformProvider>,
   );
   await screen.findByRole("treeitem", { name: /main\.tex/ });

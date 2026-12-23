@@ -96,12 +96,50 @@ describe("Tauri platform adapter", () => {
     expect(spy).not.toHaveBeenCalled();
   });
 
-  it("saves text with the path and the full contents", async () => {
-    const { invoke, calls } = fakeInvoke(() => ({ kind: "ack" }));
-    await expect(createTauriPlatform(invoke, "off").writeText("main.tex", "\\section{A}")).resolves.toBeUndefined();
+  it("saves text with the path, the full contents and the version it replaces", async () => {
+    const { invoke, calls } = fakeInvoke(() => ({ kind: "written", data: { path: "main.tex", version: "v2" } }));
+    await expect(createTauriPlatform(invoke, "off").writeText("main.tex", "\\section{A}", "v1")).resolves.toBe("v2");
     expect(calls[0]).toEqual([
       "core_call",
-      { request: { command: "file.writeText", args: { path: "main.tex", text: "\\section{A}" } } },
+      { request: { command: "file.writeText", args: { path: "main.tex", text: "\\section{A}", version: "v1" } } },
+    ]);
+  });
+
+  it("keeps, lists and recovers unsaved text", async () => {
+    const id = "0".repeat(32);
+    const found = {
+      edits: [{ id, path: "a.tex", savedAt: 1, disk: "missing" as const, diskVersion: null, diskSavedAt: null }],
+      stranded: [{ id: "stage/b.tex", name: "b.tex", path: "b.tex", kind: "file" as const }],
+    };
+    const { invoke, calls } = fakeInvoke((request): Response => {
+      switch (request.command) {
+        case "recovery.list":
+          return { kind: "recovery", data: found };
+        case "recovery.read":
+          return { kind: "text", data: { path: "a.tex", text: "A", version: "v1" } };
+        case "file.writeCopy":
+          return { kind: "written", data: { path: "a-recovered.tex", version: "v2" } };
+        case "entry.putBack":
+          return { kind: "written", data: { path: "b.tex", version: null } };
+        default:
+          return { kind: "ack" };
+      }
+    });
+    const platform = createTauriPlatform(invoke, "off");
+    const entry = { id, path: "a.tex", text: "A", version: "v1" };
+    await expect(platform.listRecovery()).resolves.toEqual(found);
+    await expect(platform.readRecovery(id)).resolves.toMatchObject({ path: "a.tex", text: "A" });
+    await expect(platform.writeCopy("a.tex", "A")).resolves.toEqual({ path: "a-recovered.tex", version: "v2" });
+    await expect(platform.putBack("stage/b.tex")).resolves.toBe("b.tex");
+    await platform.writeRecovery(entry);
+    await platform.discardRecovery(id);
+    expect(calls.map(([, args]) => (args as { request: Request }).request)).toEqual([
+      { command: "recovery.list" },
+      { command: "recovery.read", args: { id } },
+      { command: "file.writeCopy", args: { path: "a.tex", text: "A" } },
+      { command: "entry.putBack", args: { id: "stage/b.tex" } },
+      { command: "recovery.write", args: entry },
+      { command: "recovery.discard", args: { id } },
     ]);
   });
 
@@ -157,7 +195,7 @@ describe("Tauri platform adapter", () => {
   });
 
   it("passes the new error codes through", async () => {
-    for (const code of ["alreadyExists", "permissionDenied", "invalidName"] as const) {
+    for (const code of ["alreadyExists", "permissionDenied", "invalidName", "changedOnDisk"] as const) {
       const invoke: Invoke = async () => {
         throw { code, message: "x" };
       };

@@ -5,14 +5,17 @@
 //! ([`process`]) policies. Nothing here depends on Tauri, so other transports can reuse it.
 
 pub mod artifacts;
+mod atomic;
 pub mod contract;
 pub mod dispatch;
 pub mod error;
 pub mod files;
+mod locks;
 pub mod names;
 pub mod process;
 pub mod qa;
 pub mod recent;
+pub mod recovery;
 pub mod scope;
 pub mod settings;
 pub mod toolchain;

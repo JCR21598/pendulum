@@ -11,7 +11,8 @@ use crate::error::CoreError;
 use crate::files::MAX_TEXT_BYTES;
 use crate::qa::QaReply;
 use crate::recent::RecentProject;
-use crate::scope::EntryKind;
+use crate::recovery::{RecoveryEdit, RecoveryWrite, check_id};
+use crate::scope::{EntryKind, StrandedEntry};
 use crate::settings::{ProjectSettings, SettingsUpdate};
 pub use crate::toolchain::ToolchainStatus;
 use schemars::JsonSchema;
@@ -21,7 +22,7 @@ use ts_rs::TS;
 
 /// Largest accepted request, measured as serialized JSON.
 pub const MAX_REQUEST_BYTES: usize = 64 * 1024;
-/// Largest accepted request for the commands that carry file contents (`file.writeText`, `qa.reply`):
+/// Largest accepted request for the commands that carry file contents (see [`parse_request`]):
 /// a source file at the editor's limit, plus room for JSON escaping and the other fields.
 pub const MAX_CONTENT_REQUEST_BYTES: usize = 2 * MAX_TEXT_BYTES as usize + MAX_REQUEST_BYTES;
 /// Longest accepted project-relative path, in bytes.
@@ -49,9 +50,14 @@ pub enum Request {
     /// Read a compiled PDF from the build output folder. The reply is raw bytes.
     #[serde(rename = "file.readPdf")]
     FileReadPdf(FileArgs),
-    /// Replace the contents of an existing UTF-8 source file in the project folder.
+    /// Replace the contents of an existing UTF-8 source file in the project folder. Fails with
+    /// `changedOnDisk` unless the file still is the `version` the text was edited from.
     #[serde(rename = "file.writeText")]
     FileWriteText(TextFile),
+    /// Write text to a new file at the path or, if that is taken or its folder is gone, near it.
+    /// Never replaces an existing entry. The reply says where it went.
+    #[serde(rename = "file.writeCopy")]
+    FileWriteCopy(CopyArgs),
     /// List one folder of the project (`""` for the project folder itself).
     #[serde(rename = "folder.list")]
     FolderList(FileArgs),
@@ -67,6 +73,23 @@ pub enum Request {
     /// Move a file or folder to the operating system's Trash, from where it can be restored.
     #[serde(rename = "entry.trash")]
     EntryTrash(FileArgs),
+    /// Put back an entry whose move to the Trash was interrupted, as `recovery.list` names it.
+    /// Never replaces an existing entry. The reply says where it went.
+    #[serde(rename = "entry.putBack")]
+    EntryPutBack(IdArgs),
+    /// List what an interrupted session left behind in this project: unsaved text, and entries on
+    /// their way to the Trash. Entries the UI itself is keeping (`recovery.write`) are listed too.
+    #[serde(rename = "recovery.list")]
+    RecoveryList,
+    /// Read the unsaved text of one entry; `version` is the one on disk it was edited from.
+    #[serde(rename = "recovery.read")]
+    RecoveryRead(IdArgs),
+    /// Keep a file's unsaved text in the app's data folder until it is saved or discarded.
+    #[serde(rename = "recovery.write")]
+    RecoveryWrite(RecoveryWrite),
+    /// Delete one entry of unsaved text.
+    #[serde(rename = "recovery.discard")]
+    RecoveryDiscard(IdArgs),
     /// Ask the user for a project folder with the native folder picker, then open it.
     #[serde(rename = "project.choose")]
     ProjectChoose,
@@ -103,6 +126,21 @@ pub enum Request {
 pub struct FileArgs {
     /// A `/`-separated path relative to the scope's root, e.g. `sections/01/index.tex`.
     pub path: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct CopyArgs {
+    /// Where the file should go, project-relative.
+    pub path: String,
+    pub text: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct IdArgs {
+    /// An id from `recovery.list`.
+    pub id: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS, JsonSchema)]
@@ -155,6 +193,9 @@ pub struct DiagnosticsReport {
 pub enum Response {
     Workspace(WorkspaceInfo),
     Text(TextFile),
+    /// A file was written.
+    Written(WrittenFile),
+    Recovery(Recovery),
     Toolchain(ToolchainStatus),
     Folder(FolderListing),
     RecentProjects(Vec<RecentProject>),
@@ -175,6 +216,8 @@ pub struct WorkspaceInfo {
     /// The compiled PDF for the main file, relative to the build output folder.
     pub pdf_file: Option<String>,
     pub settings: ProjectSettings,
+    /// Whether edits are saved by themselves. Not in the bundled sample, which is part of the app.
+    pub autosave: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS, JsonSchema)]
@@ -202,6 +245,24 @@ pub struct TextFile {
     /// Project-relative. In a reply, the file's canonical path, which may differ from the one asked for.
     pub path: String,
     pub text: String,
+    /// Names the contents on disk ([`crate::files::version_of`]): those read, or, in a write, those
+    /// the text was edited from.
+    pub version: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS, JsonSchema)]
+pub struct WrittenFile {
+    /// Project-relative.
+    pub path: String,
+    /// The version now on disk; `null` for an entry that was put back.
+    pub version: Option<String>,
+}
+
+/// What an interrupted session left behind in a project.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS, JsonSchema)]
+pub struct Recovery {
+    pub edits: Vec<RecoveryEdit>,
+    pub stranded: Vec<StrandedEntry>,
 }
 
 /// What a transport sends back: JSON, or raw bytes for binary payloads such as PDFs.
@@ -228,7 +289,7 @@ pub fn parse_request_str(text: &str) -> Result<Request, CoreError> {
 pub fn parse_request(value: serde_json::Value) -> Result<Request, CoreError> {
     let size = serde_json::to_vec(&value).map(|v| v.len()).unwrap_or(usize::MAX);
     let limit = match value.get("command").and_then(|c| c.as_str()) {
-        Some("file.writeText" | "qa.reply") => MAX_CONTENT_REQUEST_BYTES,
+        Some("file.writeText" | "file.writeCopy" | "recovery.write" | "qa.reply") => MAX_CONTENT_REQUEST_BYTES,
         _ => MAX_REQUEST_BYTES,
     };
     if size > limit {
@@ -261,6 +322,26 @@ fn check_path(path: &str) -> Result<(), CoreError> {
     Ok(())
 }
 
+fn check_text(path: &str, text: &str) -> Result<(), CoreError> {
+    check_path(path)?;
+    if text.len() as u64 > MAX_TEXT_BYTES {
+        return Err(CoreError::new(
+            crate::error::ErrorCode::FileTooLarge,
+            format!("{path} is over the {MAX_TEXT_BYTES}-byte limit"),
+        ));
+    }
+    Ok(())
+}
+
+/// Versions are SHA-256 in hex.
+fn check_version(version: &str) -> Result<(), CoreError> {
+    if version.len() == 64 && version.bytes().all(|b| b.is_ascii_hexdigit()) {
+        Ok(())
+    } else {
+        Err(CoreError::invalid("version is not one the core gave out"))
+    }
+}
+
 impl Request {
     fn validate(&self) -> Result<(), CoreError> {
         match self {
@@ -280,15 +361,14 @@ impl Request {
             }
             Request::ProjectUpdateSettings(update) => update.main_file.as_deref().map_or(Ok(()), check_path),
             Request::FileWriteText(file) => {
-                check_path(&file.path)?;
-                if file.text.len() as u64 > MAX_TEXT_BYTES {
-                    return Err(CoreError::new(
-                        crate::error::ErrorCode::FileTooLarge,
-                        format!("{} is over the {MAX_TEXT_BYTES}-byte limit", file.path),
-                    ));
-                }
-                Ok(())
+                check_text(&file.path, &file.text).and_then(|()| check_version(&file.version))
             }
+            Request::FileWriteCopy(copy) => check_text(&copy.path, &copy.text),
+            Request::RecoveryWrite(write) => check_id(&write.id)
+                .and_then(|()| check_text(&write.path, &write.text))
+                .and_then(|()| check_version(&write.version)),
+            Request::RecoveryRead(args) | Request::RecoveryDiscard(args) => check_id(&args.id),
+            Request::EntryPutBack(args) => check_path(&args.id),
             Request::QaReply(reply) => reply.validate(),
             Request::DiagnosticsReport(report) => {
                 if !is_metric_name(&report.event) {
@@ -306,6 +386,7 @@ impl Request {
             | Request::ToolchainDetect
             | Request::ProjectChoose
             | Request::ProjectRecent
+            | Request::RecoveryList
             | Request::AppClose(_) => Ok(()),
         }
     }

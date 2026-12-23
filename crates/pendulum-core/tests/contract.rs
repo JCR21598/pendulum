@@ -29,9 +29,13 @@ fn accepts_every_documented_command() {
     }))
     .unwrap();
     assert!(matches!(report, Request::DiagnosticsReport(_)));
+    let version = "0".repeat(64);
     assert_eq!(
-        parse_request(json!({ "command": "file.writeText", "args": { "path": "main.tex", "text": "x" } })).unwrap(),
-        Request::FileWriteText(TextFile { path: "main.tex".into(), text: "x".into() })
+        parse_request(
+            json!({ "command": "file.writeText", "args": { "path": "main.tex", "text": "x", "version": version } })
+        )
+        .unwrap(),
+        Request::FileWriteText(TextFile { path: "main.tex".into(), text: "x".into(), version: version.clone() })
     );
     let reply = parse_request(json!({ "command": "qa.reply", "args": { "id": 1, "state": null, "error": {
         "code": "notFound", "message": "x.tex does not exist" } } }))
@@ -41,26 +45,42 @@ fn accepts_every_documented_command() {
 
 #[test]
 fn rejects_malformed_writes() {
+    let version = "0".repeat(64);
+    for bad in [json!({ "path": "main.tex", "text": "x" }), json!({ "path": "main.tex", "text": "x", "version": "1" })]
+    {
+        assert_eq!(code_of(json!({ "command": "file.writeText", "args": bad })), ErrorCode::InvalidRequest);
+    }
+    for id in ["", "../../x", "0123", &"G".repeat(32)] {
+        let entry = json!({ "id": id, "path": "main.tex", "text": "x", "version": version });
+        assert_eq!(code_of(json!({ "command": "recovery.write", "args": entry })), ErrorCode::InvalidRequest);
+        assert_eq!(code_of(json!({ "command": "recovery.discard", "args": { "id": id } })), ErrorCode::InvalidRequest);
+    }
     assert_eq!(
         code_of(json!({ "command": "file.writeText", "args": { "path": "main.tex" } })),
         ErrorCode::InvalidRequest
     );
     assert_eq!(
-        code_of(json!({ "command": "file.writeText", "args": { "path": "", "text": "x" } })),
+        code_of(json!({ "command": "file.writeText", "args": { "path": "", "text": "x", "version": version } })),
         ErrorCode::InvalidRequest
     );
     assert_eq!(
-        code_of(json!({ "command": "file.writeText", "args": { "path": "main.tex", "text": "x", "mode": 0o777 } })),
+        code_of(
+            json!({ "command": "file.writeText", "args": { "path": "main.tex", "text": "x", "version": version, "mode": 0o777 } })
+        ),
         ErrorCode::InvalidRequest
     );
     let huge = "a".repeat(MAX_CONTENT_REQUEST_BYTES);
     assert_eq!(
-        code_of(json!({ "command": "file.writeText", "args": { "path": "main.tex", "text": huge } })),
+        code_of(
+            json!({ "command": "file.writeText", "args": { "path": "main.tex", "text": huge, "version": version } })
+        ),
         ErrorCode::PayloadTooLarge
     );
     let over_file_limit = "a".repeat(MAX_TEXT_BYTES as usize + 1);
     assert_eq!(
-        code_of(json!({ "command": "file.writeText", "args": { "path": "main.tex", "text": over_file_limit } })),
+        code_of(
+            json!({ "command": "file.writeText", "args": { "path": "main.tex", "text": over_file_limit, "version": version } })
+        ),
         ErrorCode::FileTooLarge
     );
 }

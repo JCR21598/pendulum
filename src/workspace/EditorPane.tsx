@@ -9,6 +9,8 @@ import { modLabel } from "./keys";
 
 export interface EditorHandle {
   focus(): void;
+  /** Focus the editor with the cursor in the middle of what is shown. */
+  focusCursor(): void;
   hasFocus(): boolean;
   view(): EditorView | null;
 }
@@ -112,6 +114,11 @@ export function EditorPane({
     ref,
     () => ({
       focus: () => viewRef.current?.focus(),
+      focusCursor: () => {
+        const view = viewRef.current;
+        view?.dispatch({ effects: EditorView.scrollIntoView(view.state.selection.main.head, { y: "center" }) });
+        view?.focus();
+      },
       hasFocus: () => viewRef.current?.hasFocus ?? false,
       view: () => viewRef.current,
     }),

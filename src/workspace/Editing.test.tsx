@@ -2,6 +2,7 @@
 import { act, cleanup, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { versionOf } from "../test/fakePlatform";
 import { type FakeProject, fakeProject } from "../test/fakeProject";
 import { editor, editorView, expandPath, item, mod, modUp, openWorkspace, typeInEditor } from "../test/workspace";
 
@@ -53,13 +54,13 @@ async function openFiles(...paths: string[]) {
 function deferredWrites(p: () => FakeProject) {
   const pending: Array<{ path: string; text: string; finish(): void; fail(error: Error): void }> = [];
   const writeText = (path: string, text: string) =>
-    new Promise<void>((resolve, reject) =>
+    new Promise<string>((resolve, reject) =>
       pending.push({
         path,
         text,
         finish: () => {
           p().entries.set(path, text);
-          resolve();
+          resolve(versionOf(text));
         },
         fail: reject,
       }),

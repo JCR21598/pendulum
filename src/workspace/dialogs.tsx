@@ -1,4 +1,4 @@
-import { type FormEvent, type KeyboardEvent, type ReactNode, useEffect, useId, useRef, useState } from "react";
+import { type FormEvent, type KeyboardEvent, type MouseEvent, type ReactNode, useEffect, useId, useRef, useState } from "react";
 import { nameOf } from "./tree/paths";
 import type { Closing } from "./useClosing";
 
@@ -12,16 +12,26 @@ const FOCUSABLE =
 export function Modal({
   title,
   wide,
+  className,
+  icon,
+  detail,
   onCancel,
   children,
 }: {
   title: string;
   /** Room for a table, e.g. compile settings. */
   wide?: boolean;
+  /** Instead of the usual box: the dialog lays out its own parts. */
+  className?: string;
+  /** Shown before the title. */
+  icon?: ReactNode;
+  /** A line under the title. */
+  detail?: ReactNode;
   onCancel(): void;
   children: ReactNode;
 }) {
   const titleId = useId();
+  const detailId = useId();
   const ref = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
@@ -31,7 +41,9 @@ export function Modal({
       box?.querySelector<HTMLElement>("[data-autofocus]:not([disabled])") ?? box?.querySelector<HTMLElement>(FOCUSABLE);
     first?.focus();
     return () => {
-      if (before?.isConnected) before.focus();
+      // Another dialog in front of this one keeps the focus.
+      const front = document.activeElement?.closest("[role=dialog]");
+      if (before?.isConnected && (!front || front === box)) before.focus();
     };
   }, []);
 
@@ -41,10 +53,15 @@ export function Modal({
       event.stopPropagation();
       onCancel();
     } else if (event.key === "Tab") {
-      const controls = [...(ref.current?.querySelectorAll<HTMLElement>(FOCUSABLE) ?? [])];
+      // Tab stops at a radio group once, at the one that is chosen, so the others don't count.
+      const all = [...(ref.current?.querySelectorAll<HTMLElement>(FOCUSABLE) ?? [])];
+      const chosen = (name: string) => all.some((c) => c instanceof HTMLInputElement && c.type === "radio" && c.name === name && c.checked);
+      const controls = all.filter(
+        (c) => !(c instanceof HTMLInputElement && c.type === "radio" && !c.checked && chosen(c.name)),
+      );
       const [first, last] = [controls[0], controls.at(-1)];
       if (!first || !last) return;
-      if (event.shiftKey && document.activeElement === first) {
+      if (event.shiftKey && (document.activeElement === first || document.activeElement === ref.current)) {
         event.preventDefault();
         last.focus();
       } else if (!event.shiftKey && document.activeElement === last) {
@@ -54,19 +71,40 @@ export function Modal({
     }
   };
 
+  /** A click beside the dialog leaves its controls, but not the dialog, where Escape and Tab are handled. */
+  const onMouseDown = (event: MouseEvent<HTMLDivElement>) => {
+    if (event.target !== event.currentTarget) return;
+    event.preventDefault();
+    ref.current?.focus();
+  };
+
   return (
-    <div className="overlay">
+    <div className="overlay" onMouseDown={onMouseDown}>
       <div
         ref={ref}
         role="dialog"
+        tabIndex={-1}
         aria-modal="true"
         aria-labelledby={titleId}
-        className={wide ? "dialog dialog-wide" : "dialog"}
+        aria-describedby={detail === undefined ? undefined : detailId}
+        className={`dialog ${className ?? (wide ? "dialog-wide" : "")}`.trim()}
         onKeyDown={onKeyDown}
       >
-        <h2 id={titleId} className="dialog-title">
-          {title}
-        </h2>
+        {detail === undefined ? (
+          <h2 id={titleId} className="dialog-title">
+            {title}
+          </h2>
+        ) : (
+          <header className="dialog-header">
+            {icon}
+            <div>
+              <h2 id={titleId} className="dialog-title">
+                {title}
+              </h2>
+              <p id={detailId}>{detail}</p>
+            </div>
+          </header>
+        )}
         {children}
       </div>
     </div>

@@ -3,10 +3,13 @@ import type {
   FolderListing,
   QaReply,
   RecentProject,
+  Recovery,
+  RecoveryWrite,
   SettingsUpdate,
   TextFile,
   ToolchainStatus,
   WorkspaceInfo,
+  WrittenFile,
 } from "./bindings";
 
 /** How the desktop app was started; measurement runs report timings through the core. */
@@ -22,8 +25,13 @@ export interface Platform {
   readonly qa: boolean;
   openWorkspace(): Promise<WorkspaceInfo>;
   readText(path: string): Promise<TextFile>;
-  /** Replace the contents of an existing source file in the project. */
-  writeText(path: string, text: string): Promise<void>;
+  /**
+   * Replace the contents of an existing source file in the project, edited from `version`. Fails
+   * with `changedOnDisk` if the file is another version by now. Resolves the new version.
+   */
+  writeText(path: string, text: string, version: string): Promise<string>;
+  /** Write a new file at `path`, or near it if that is taken. Never replaces anything. */
+  writeCopy(path: string, text: string): Promise<WrittenFile & { version: string }>;
   readPdf(path: string): Promise<Uint8Array>;
   /** List one project folder; `""` is the project folder itself. */
   listFolder(path: string): Promise<FolderListing>;
@@ -35,6 +43,15 @@ export interface Platform {
   moveEntry(from: string, to: string): Promise<WorkspaceInfo>;
   /** Move a file or folder to the operating system's Trash. */
   trashEntry(path: string): Promise<WorkspaceInfo>;
+  /** Put back an entry whose move to the Trash was interrupted. Resolves where it went. */
+  putBack(id: string): Promise<string>;
+  /** What an interrupted session left behind in the project, and what `writeRecovery` keeps now. */
+  listRecovery(): Promise<Recovery>;
+  /** One entry's unsaved text, with the version on disk it was edited from. */
+  readRecovery(id: string): Promise<TextFile>;
+  /** Keep unsaved text outside the project, in place of what is kept under the same id. */
+  writeRecovery(entry: RecoveryWrite): Promise<void>;
+  discardRecovery(id: string): Promise<void>;
   /** Show the native folder picker and open the chosen project; `null` if the user cancels. */
   chooseProject(): Promise<WorkspaceInfo | null>;
   /** Recently opened projects, most recent first. */

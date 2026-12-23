@@ -14,7 +14,7 @@ mod macos;
 use pendulum_core::dispatch::{Core, CoreConfig, QaSink};
 use pendulum_core::error::CoreError;
 use pendulum_core::process::ToolchainSearch;
-use pendulum_core::qa::{QaEditArgs, QaReply, QaSaveArgs, QaState, QaStateArgs, QaUiCommand};
+use pendulum_core::qa::{QaEditArgs, QaRecoverArgs, QaReply, QaSaveArgs, QaState, QaStateArgs, QaUiCommand};
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use std::io::{BufRead, BufReader, Read, Write};
@@ -162,6 +162,7 @@ pub fn project_config(dir: &Path, main_file: Option<&str>) -> Result<CoreConfig,
         output_root,
         main_file: main_file.map(str::to_string),
         toolchain: ToolchainSearch::from_environment(),
+        autosave: true,
     })
 }
 
@@ -310,6 +311,8 @@ enum QaCommand {
     State(QaStateArgs),
     Edit(QaEditArgs),
     Save(QaSaveArgs),
+    /// Settle something the recovery dialog offers.
+    Recover(QaRecoverArgs),
     /// Switch to another project folder and wait until it is on screen.
     Open(OpenArgs),
     /// Save a PNG of the web view.
@@ -462,6 +465,7 @@ impl Server {
             QaCommand::State(args) => json(self.ask(&QaUiCommand::State(args), UI_TIMEOUT)?),
             QaCommand::Edit(args) => json(self.ask(&QaUiCommand::Edit(args), UI_TIMEOUT)?),
             QaCommand::Save(args) => json(self.ask(&QaUiCommand::Save(args), UI_TIMEOUT)?),
+            QaCommand::Recover(args) => json(self.ask(&QaUiCommand::Recover(args), UI_TIMEOUT)?),
             QaCommand::Open(args) => {
                 let config = project_config(Path::new(&args.dir), args.main.as_deref())?;
                 ensure_settled(&self.bridge)?;
@@ -542,6 +546,7 @@ fn constant_time_eq(a: &[u8], b: &[u8]) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use pendulum_core::contract::Recovery;
     use pendulum_core::qa::{QaCompile, QaCompileStatus, QaPdf, QaPdfStatus, QaWindow};
 
     fn state() -> QaState {
@@ -552,6 +557,7 @@ mod tests {
             active_file: None,
             open_files: vec![],
             unsaved_changes: false,
+            recovery: Recovery { edits: vec![], stranded: vec![] },
             compile: QaCompile { status: QaCompileStatus::NotCompiled },
             diagnostics: vec![],
             pdf: QaPdf { status: QaPdfStatus::Loading, file: None, pages: 0, current_page: 0, message: None },

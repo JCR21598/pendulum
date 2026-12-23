@@ -1,9 +1,10 @@
 //! The dispatcher end to end: raw JSON in, typed reply or typed error out. This is the single
 //! entry point every transport (Tauri IPC today) calls.
 
-use pendulum_core::contract::{CloseStep, DiagnosticsReport, Reply, Response};
+use pendulum_core::contract::{CloseStep, DiagnosticsReport, Reply, Response, WrittenFile};
 use pendulum_core::dispatch::{Core, CoreConfig};
 use pendulum_core::error::ErrorCode;
+use pendulum_core::files::version_of;
 use pendulum_core::process::ToolchainSearch;
 use pendulum_core::toolchain::ToolState;
 use serde_json::json;
@@ -29,6 +30,7 @@ fn fixture() -> Fixture {
         output_root: output.path().to_path_buf(),
         main_file: None,
         toolchain: ToolchainSearch::new(vec![]),
+        autosave: true,
     };
     Fixture { _project: project, _output: output, config }
 }
@@ -147,9 +149,13 @@ fn writes_source_text_into_the_project_scope_only() {
     let f = fixture();
     let core = Core::new(f.config.clone()).unwrap();
     let write = |path: &str| {
-        core.handle_value(json!({ "command": "file.writeText", "args": { "path": path, "text": "\\section{New}" } }))
+        let version = version_of(b"\\documentclass{article}");
+        let args = json!({ "path": path, "text": "\\section{New}", "version": version });
+        core.handle_value(json!({ "command": "file.writeText", "args": args }))
     };
-    assert_eq!(json_reply(write("main.tex").unwrap()), Response::Ack);
+    let version = Some(version_of(b"\\section{New}"));
+    let written = Response::Written(WrittenFile { path: "main.tex".into(), version });
+    assert_eq!(json_reply(write("main.tex").unwrap()), written);
     assert_eq!(fs::read_to_string(f.config.project_root.join("main.tex")).unwrap(), "\\section{New}");
     // The output scope's files are not writable through the project scope.
     assert_eq!(write("main.pdf").unwrap_err().code, ErrorCode::NotFound);
@@ -163,8 +169,9 @@ fn accepts_large_writes_but_not_other_large_requests() {
     let f = fixture();
     let core = Core::new(f.config.clone()).unwrap();
     let text = "% a long line\n".repeat(20_000); // ~280 KB, over the default request limit
-    let reply = core.handle_value(json!({ "command": "file.writeText", "args": { "path": "main.tex", "text": text } }));
-    assert_eq!(json_reply(reply.unwrap()), Response::Ack);
+    let args = json!({ "path": "main.tex", "text": text, "version": version_of(b"\\documentclass{article}") });
+    let reply = core.handle_value(json!({ "command": "file.writeText", "args": args }));
+    assert!(matches!(json_reply(reply.unwrap()), Response::Written(_)));
     let path = "a/".repeat(40_000);
     let reply = core.handle_value(json!({ "command": "file.readText", "args": { "path": path } }));
     assert_eq!(reply.unwrap_err().code, ErrorCode::PayloadTooLarge);

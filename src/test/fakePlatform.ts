@@ -3,6 +3,9 @@ import { type Platform, PlatformError } from "../platform/platform";
 
 export const SAMPLE_SOURCE = "\\documentclass[11pt]{article}\n\\begin{document}\nHello\n\\end{document}\n";
 
+/** Names a text the way the core names contents: equal texts, equal versions. */
+export const versionOf = (text: string) => `version of ${JSON.stringify(text)}`;
+
 /** The sample workspace as the core describes it, with any fields replaced. */
 export function sampleWorkspace(overrides: Partial<WorkspaceInfo> = {}): WorkspaceInfo {
   return {
@@ -20,6 +23,7 @@ export function sampleWorkspace(overrides: Partial<WorkspaceInfo> = {}): Workspa
       writable: true,
       issues: [],
     },
+    autosave: true,
     ...overrides,
   };
 }
@@ -61,9 +65,10 @@ export function fakePlatform(overrides: Partial<Platform> = {}): Platform {
     openWorkspace: async () => sampleWorkspace(),
     readText: async (path) => {
       if (path !== "main.tex") throw new PlatformError("notFound", `${path} does not exist`);
-      return { path, text: SAMPLE_SOURCE };
+      return { path, text: SAMPLE_SOURCE, version: versionOf(SAMPLE_SOURCE) };
     },
-    writeText: async () => {},
+    writeText: async (_path, text) => versionOf(text),
+    writeCopy: unsupported,
     readPdf: async () => new TextEncoder().encode("%PDF-1.7\n%%EOF"),
     listFolder: async (path) => ({
       path,
@@ -74,6 +79,11 @@ export function fakePlatform(overrides: Partial<Platform> = {}): Platform {
     createFolder: unsupported,
     moveEntry: unsupported,
     trashEntry: unsupported,
+    putBack: unsupported,
+    listRecovery: async () => ({ edits: [], stranded: [] }),
+    readRecovery: unsupported,
+    writeRecovery: async () => {},
+    discardRecovery: async () => {},
     chooseProject: async () => null,
     recentProjects: async () => [],
     openRecentProject: unsupported,
