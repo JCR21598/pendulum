@@ -1,12 +1,12 @@
 //! What macOS and Linux share: starting the process group, waiting without reaping, and limits.
 
-use super::{Job, Limits};
+use super::{IsolationCapability, Job, Limits, Unavailable};
 use std::io;
 use std::os::unix::process::CommandExt;
 use std::process::{Child, Command, Stdio};
 
-/// A command for `job` that leads its own process group, with nothing inherited but its pipes.
-pub fn command(program: &std::path::Path, job: &Job) -> Command {
+/// A command for `job` in the process group of `watchdog`, with nothing inherited but its pipes.
+pub fn command(program: &std::path::Path, job: &Job, watchdog: &Watchdog) -> Command {
     let mut cmd = Command::new(program);
     cmd.env_clear()
         .envs(job.env.iter().map(|(k, v)| (k, v)))
@@ -14,7 +14,7 @@ pub fn command(program: &std::path::Path, job: &Job) -> Command {
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
-        .process_group(0);
+        .process_group(watchdog.group() as i32);
     cmd
 }
 
@@ -42,7 +42,7 @@ pub fn lower(resource: libc::c_int, value: u64) -> io::Result<()> {
     Ok(())
 }
 
-/// Whether the child has exited, leaving it unreaped so its process group id can't be reused.
+/// Whether the child has exited, leaving it unreaped so its process id can't be reused.
 pub fn has_exited(child: &Child) -> io::Result<bool> {
     // SAFETY: siginfo_t is plain data, and all zeros is a valid value for it.
     let mut info: libc::siginfo_t = unsafe { std::mem::zeroed() };
@@ -57,33 +57,43 @@ pub fn has_exited(child: &Child) -> io::Result<bool> {
     Ok(unsafe { info.si_pid() } != 0)
 }
 
-/// Kills a process group when the app is gone, if it crashes in the middle of a build, say. The group's
-/// own processes don't notice that.
+/// Leads the process group that a build runs in, and kills all of it when the app is gone, if it crashes
+/// in the middle of a build, say. It is there before the build, so nothing ever runs without it.
 pub struct Watchdog(Child);
 
 impl Watchdog {
-    pub fn over(pgid: u32) -> io::Result<Self> {
-        // `read` returns once nobody can write to the pipe any more, which only the app can.
-        Command::new("/bin/sh")
-            .args(["-c", "read -r _; kill -s KILL -- \"-$1\"", "sh", &pgid.to_string()])
+    pub fn start() -> Result<Self, Unavailable> {
+        // `read` returns once nobody can write to the pipe any more, which only the app can. A build that is
+        // just being started still has the app's end, until it is in the group and its program runs.
+        let started = Command::new("/bin/sh")
+            .args(["-c", "read -r _; kill -s KILL -- \"-$$\""])
             .env_clear()
             .current_dir("/")
             .stdin(Stdio::piped())
             .stdout(Stdio::null())
             .stderr(Stdio::null())
             .process_group(0)
-            .spawn()
-            .map(Self)
+            .spawn();
+        started.map(Self).map_err(|e| {
+            let why = format!("The program that ends a build when Pendulum crashes could not be started ({e}).");
+            Unavailable::new(IsolationCapability::Processes, why)
+        })
     }
 
-    /// Call it off. Do that before the group's leader is reaped: the number can be another group's then.
-    pub fn stop(&mut self) {
+    /// The group's number. No other group gets it while this is here.
+    pub fn group(&self) -> u32 {
+        self.0.id()
+    }
+}
+
+impl Drop for Watchdog {
+    fn drop(&mut self) {
         let _ = self.0.kill();
         let _ = self.0.wait();
     }
 }
 
 pub fn kill_group(pgid: i32) {
-    // SAFETY: killpg only sends a signal. The group's leader hasn't been reaped, so the id is ours.
+    // SAFETY: killpg only sends a signal. The group's leader, the watchdog, hasn't been reaped, so the id is ours.
     unsafe { libc::killpg(pgid, libc::SIGKILL) };
 }

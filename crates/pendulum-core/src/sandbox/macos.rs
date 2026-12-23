@@ -134,7 +134,8 @@ impl Tree {
         check_support()?;
         let marker = Marker::new();
         let (profile, params) = profile(access, &marker);
-        let mut cmd = unix::command(Path::new(SANDBOX_EXEC), job);
+        let watchdog = unix::Watchdog::start()?;
+        let mut cmd = unix::command(Path::new(SANDBOX_EXEC), job, &watchdog);
         for (key, value) in params {
             let mut param = OsString::from(format!("{key}="));
             param.push(value);
@@ -150,18 +151,9 @@ impl Tree {
                 Ok(())
             });
         }
-        let mut child = cmd
+        let child = cmd
             .spawn()
             .map_err(|_| CoreError::new(ErrorCode::ProcessFailed, "the sandboxed build could not be started"))?;
-        let pid = child.id();
-        let watchdog = unix::Watchdog::over(pid).map_err(|e| {
-            unix::kill_group(pid as i32);
-            let _ = child.wait();
-            Unavailable::new(
-                IsolationCapability::Processes,
-                format!("The program that ends a build when Pendulum crashes could not be started ({e})."),
-            )
-        })?;
         Ok(Self { child, watchdog, marker })
     }
 
@@ -184,7 +176,7 @@ impl Tree {
 
     /// Kill every process of the build, reap the first one and return its exit code.
     pub fn kill(&mut self) -> Option<i32> {
-        unix::kill_group(self.child.id() as i32);
+        unix::kill_group(self.watchdog.group() as i32);
         // Processes that left the group, repeated in case one was forking meanwhile.
         let deadline = Instant::now() + Duration::from_secs(5);
         loop {
@@ -198,7 +190,6 @@ impl Tree {
             }
             std::thread::sleep(Duration::from_millis(2));
         }
-        self.watchdog.stop();
         self.child.wait().ok().and_then(|status| status.code())
     }
 }

@@ -351,7 +351,8 @@ impl Tree {
         })?;
         let mut program = filter(ARCH.expect("check_support requires a known architecture"));
         let limits = *limits;
-        let mut cmd = unix::command(&job.program, job);
+        let watchdog = unix::Watchdog::start()?;
+        let mut cmd = unix::command(&job.program, job, &watchdog);
         cmd.args(&job.args);
         // SAFETY: the closure runs between fork and exec, and only makes system calls on memory
         // prepared before the fork.
@@ -363,17 +364,8 @@ impl Tree {
                 confine(&rules, &mut program)
             });
         }
-        let mut child = cmd.spawn().map_err(|e| {
+        let child = cmd.spawn().map_err(|e| {
             CoreError::new(ErrorCode::ProcessFailed, format!("the sandboxed build could not be started ({e})"))
-        })?;
-        let pid = child.id();
-        let watchdog = unix::Watchdog::over(pid).map_err(|e| {
-            unix::kill_group(pid as i32);
-            let _ = child.wait();
-            Unavailable::new(
-                IsolationCapability::Processes,
-                format!("The program that ends a build when Pendulum crashes could not be started ({e})."),
-            )
         })?;
         Ok(Self { child, watchdog })
     }
@@ -393,21 +385,20 @@ impl Tree {
     pub fn usage(&self) -> Usage {
         // SAFETY: sysconf has no preconditions.
         let page = u64::try_from(unsafe { libc::sysconf(libc::_SC_PAGESIZE) }).unwrap_or(4096);
-        let pages = group_members(self.child.id());
+        let pages = group_members(self.watchdog.group(), Some(self.watchdog.group()));
         Usage { memory: pages.iter().sum::<u64>() * page, processes: pages.len() }
     }
 
     /// Kill every process of the build, reap the first one and return its exit code. The filter
     /// keeps them all in one process group, so a signal to it reaches every one.
     pub fn kill(&mut self) -> Option<i32> {
-        let pgid = self.child.id();
+        let pgid = self.watchdog.group();
         unix::kill_group(pgid as i32);
         let deadline = Instant::now() + Duration::from_secs(5);
-        while !group_members(pgid).is_empty() && Instant::now() < deadline {
+        while !group_members(pgid, None).is_empty() && Instant::now() < deadline {
             unix::kill_group(pgid as i32);
             std::thread::sleep(Duration::from_millis(2));
         }
-        self.watchdog.stop();
         self.child.wait().ok().and_then(|status| status.code())
     }
 }
@@ -429,12 +420,13 @@ fn confine(rules: &OwnedFd, program: &mut [libc::sock_filter]) -> io::Result<()>
     }
 }
 
-/// The resident memory, in pages, of each live process in a group.
-fn group_members(pgid: u32) -> Vec<u64> {
+/// The resident memory, in pages, of each live process in a group, but for `except`.
+fn group_members(pgid: u32, except: Option<u32>) -> Vec<u64> {
     let Ok(entries) = std::fs::read_dir("/proc") else { return vec![] };
     entries
         .flatten()
         .filter(|entry| entry.file_name().as_bytes().iter().all(u8::is_ascii_digit))
+        .filter(|entry| except.is_none_or(|pid| *entry.file_name() != *pid.to_string()))
         .filter_map(|entry| std::fs::read_to_string(entry.path().join("stat")).ok())
         .filter_map(|stat| {
             // `pid (name) state ppid pgrp ...`, where the name may hold spaces and parentheses.
