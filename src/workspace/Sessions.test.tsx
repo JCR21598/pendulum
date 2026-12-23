@@ -3,12 +3,13 @@
 import { act, cleanup, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import type { ProjectEvent } from "../platform/bindings";
+import type { ProjectEvent, QaUiCommand } from "../platform/bindings";
 import { PlatformProvider } from "../platform/context";
 import { createTauriPlatform } from "../platform/tauri";
 import { FakeCore } from "../test/fakeCore";
 import { sampleToolchain } from "../test/fakePlatform";
-import { editor, item } from "../test/workspace";
+import { contextMenu, editor, item, typeInEditor } from "../test/workspace";
+import { Autosave } from "./autosave";
 import { Workspace } from "./Workspace";
 
 vi.mock("./pdf/viewer", () => ({}));
@@ -28,15 +29,16 @@ const title = () => screen.getByRole("heading", { level: 1 }).textContent;
 
 async function start() {
   const a: Record<string, string> = { "main.tex": "In A", "notes.tex": "Notes of A" };
-  const core = new FakeCore({ A: a, B: { "main.tex": "In B" } }, "A");
+  const b: Record<string, string> = { "main.tex": "In B" };
+  const core = new FakeCore({ A: a, B: b }, "A");
   const view = render(
-    <PlatformProvider platform={createTauriPlatform(core.invoke, "off")}>
+    <PlatformProvider platform={createTauriPlatform(core.invoke, "off", true)}>
       <Workspace />
     </PlatformProvider>,
   );
   await editor("main.tex");
   await waitFor(() => expect(core.checks).toHaveLength(1));
-  return { core, view, a };
+  return { core, view, a, b };
 }
 
 /** Open `name` with the folder picker, and wait until it is loaded and its toolchain is being checked. */
@@ -111,6 +113,113 @@ describe.each(routes)("late arrivals, $route", ({ stops }) => {
       expect(screen.queryByRole("textbox", { name: "Source: new.tex" })).toBeNull();
       expect(await editor("main.tex")).toBeTruthy();
     }
+  });
+});
+
+/** Send the page a QA command, as the host does. */
+const command = (id: number, command: QaUiCommand) =>
+  act(async () => {
+    (window.__PENDULUM_QA_QUEUE__ ??= []).push([id, command]);
+    window.__PENDULUM_QA_DRAIN__!();
+  });
+
+/** Switch to B as QA mode does: the core first, without waiting for what is under way in A. */
+async function switchNow(core: FakeCore) {
+  core.open("B");
+  await command(99, { command: "reload" });
+  await waitFor(() => expect(title()).toBe("B"));
+  expect((await editor("main.tex")).textContent).toBe("In B");
+}
+
+describe("work under way for a project that is left", () => {
+  const steps = {
+    async rename() {
+      await contextMenu("main.tex", /rename/i);
+      const input = within(await screen.findByRole("dialog")).getByRole("textbox");
+      await userEvent.clear(input);
+      await userEvent.type(input, "other.tex{Enter}");
+    },
+    async trash(name = "main.tex") {
+      await contextMenu(name, /trash/i);
+      await userEvent.click(within(await screen.findByRole("dialog")).getByRole("button", { name: /trash/i }));
+    },
+  };
+
+  it.each(["rename", "trash"] as const)("doesn't %s the next project's file of the same name", async (step) => {
+    const { core, b } = await start();
+    await typeInEditor("main.tex", "New ");
+    core.hold = (request) => request.command === "file.writeText";
+    await userEvent.click(screen.getByRole("button", { name: "Save" }));
+    await waitFor(() => expect(core.held).toHaveLength(1));
+    await steps[step](); // waits for that save
+    await switchNow(core);
+    core.hold = () => false;
+    await act(async () => core.held.shift()!.release());
+    await act(async () => {}); // whatever comes after it
+    expect(b).toEqual({ "main.tex": "In B" });
+    expect(core.kept).toEqual([]);
+    expect(screen.queryByText(/Moved|Renamed/)).toBeNull();
+    expect(screen.queryByRole("dialog")).toBeNull();
+  });
+
+  it("leaves the next project's recovery alone when a file with newer changes was on its way to the Trash", async () => {
+    const { core } = await start();
+    const keepNow = vi.spyOn(Autosave.prototype, "keepNow");
+    await userEvent.click(await item("notes.tex"));
+    await typeInEditor("notes.tex", "New ");
+    core.hold = (request) => request.command === "file.writeText";
+    await userEvent.click(screen.getByRole("button", { name: "Save" }));
+    await waitFor(() => expect(core.held).toHaveLength(1));
+    await typeInEditor("notes.tex", "Newer ");
+    await steps.trash("notes.tex");
+    await switchNow(core);
+    await act(async () => core.held.shift()!.release());
+    await act(async () => {});
+    expect(keepNow).not.toHaveBeenCalled();
+    expect(core.kept).toEqual([]);
+  });
+
+  it("closes its dialog, with what was chosen there", async () => {
+    const { core } = await start();
+    const choose = async () => {
+      await userEvent.click(screen.getByRole("button", { name: "Checking for LaTeX…" }));
+      return within(screen.getByRole("dialog", { name: "Compile Settings" })).getByRole("combobox", { name: /engine/i });
+    };
+    const engine = await choose();
+    const before = engine.textContent;
+    await userEvent.click(engine);
+    await userEvent.click(await screen.findByRole("option", { name: /lualatex/i }));
+    expect(engine.textContent).not.toBe(before);
+    await openProject(core, "B");
+    expect(screen.queryByRole("dialog")).toBeNull();
+    expect((await choose()).textContent).toBe(before);
+  });
+
+  it("opens no dialog about it while another project is being chosen", async () => {
+    const { core } = await start();
+    core.pick = "B";
+    core.hold = (request) => request.command === "project.choose";
+    await userEvent.click(screen.getByRole("button", { name: "Open Folder…" }));
+    await waitFor(() => expect(core.held).toHaveLength(1));
+    await userEvent.click(screen.getByRole("button", { name: "Checking for LaTeX…" }));
+    expect(screen.queryByRole("dialog")).toBeNull();
+    await act(async () => core.held.shift()!.release());
+    await waitFor(() => expect(title()).toBe("B"));
+  });
+
+  it.each<QaUiCommand>([
+    { command: "edit", args: { path: "notes.tex", line: 1, text: "Late" } },
+    { command: "save", args: { path: "notes.tex" } },
+  ])("stops a QA $command", async (late) => {
+    const { core, b } = await start();
+    core.hold = (request) => request.command === "file.readText" && request.args.path === "notes.tex";
+    await command(1, late);
+    expect(core.held).toHaveLength(1);
+    await switchNow(core);
+    await act(async () => core.held.shift()!.release());
+    await waitFor(() => expect(core.answers.find((a) => a.id === 1)?.error?.code).toBe("sessionEnded"));
+    expect((await editor("main.tex")).textContent).toBe("In B");
+    expect(b).toEqual({ "main.tex": "In B" });
   });
 });
 

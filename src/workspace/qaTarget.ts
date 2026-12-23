@@ -7,6 +7,7 @@ import type { QaTarget } from "../qa/bridge";
 import { createEditorState, type EditorHandle } from "./EditorPane";
 import type { ToolchainState } from "./CompileSettings";
 import type { PdfHandle } from "./PdfPane";
+import type { ProjectSession } from "./session";
 import type { Loaded, PdfProgress } from "./Workspace";
 
 type LoadState = { status: "loading" } | { status: "error"; message: string } | { status: "ready"; loaded: Loaded };
@@ -56,6 +57,11 @@ export function workspaceQaTarget(parts: WorkspaceParts): QaTarget {
     );
   };
 
+  /** After every wait: a command is about the project that was open when it came. */
+  const check = (session: ProjectSession) => {
+    if (session.ended) throw new PlatformError("sessionEnded", "The project was closed, or opened again, meanwhile.");
+  };
+
   return {
     async state(withText) {
       const { load, pdf: progress, activePath } = parts.live.current;
@@ -96,6 +102,7 @@ export function workspaceQaTarget(parts: WorkspaceParts): QaTarget {
       let path = given;
       if (!documents.has(path)) {
         const file = await session.core.readText(path);
+        check(session);
         path = file.path; // canonical, so an alias edits the one buffer the file has
         documents.open(path, createEditorState(path, file.text), file.version);
       }
@@ -123,12 +130,15 @@ export function workspaceQaTarget(parts: WorkspaceParts): QaTarget {
       const { documents, session } = loaded();
       const canonical = (alias: string) => session.core.readText(alias).then((file) => file.path, () => alias);
       const path = given === null || documents.has(given) ? given : await canonical(given);
+      check(session);
       if (path !== null && !documents.has(path)) {
         throw new PlatformError("invalidRequest", `${path} is not open, so it has nothing to save.`);
       }
       const paths = path === null ? documents.paths().filter((p) => documents.isDirty(p)) : [path];
       for (const p of paths) {
-        if (!(await parts.save(p))) throw new PlatformError("io", `${p} was closed before it was saved.`);
+        const saved = await parts.save(p);
+        check(session);
+        if (!saved) throw new PlatformError("io", `${p} was closed before it was saved.`);
       }
     },
 

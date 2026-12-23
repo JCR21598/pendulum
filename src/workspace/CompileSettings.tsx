@@ -70,7 +70,7 @@ function missing(toolchain: ToolchainState, program: Program | undefined): boole
 }
 
 /** The header badge: what was found, or that something needs attention. Opens compile settings. */
-export function ToolchainBadge({ status, onOpen }: { status: ToolchainState; onOpen(): void }) {
+export function ToolchainBadge({ status, disabled, onOpen }: { status: ToolchainState; disabled: boolean; onOpen(): void }) {
   let text: string;
   let tone = "";
   if (status === null) text = "Checking for LaTeX…";
@@ -82,7 +82,7 @@ export function ToolchainBadge({ status, onOpen }: { status: ToolchainState; onO
     else [text, tone] = ["LaTeX ready", "badge-ok"];
   }
   return (
-    <button type="button" className={`badge ${tone}`} title="Compile settings" onClick={onOpen}>
+    <button type="button" className={`badge ${tone}`} title="Compile settings" disabled={disabled} onClick={onOpen}>
       {text}
     </button>
   );

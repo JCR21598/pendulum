@@ -591,7 +591,15 @@ export function RecoveryDialog({
 }
 
 /** Open files that can't be saved until the user chooses a version. */
-export function Conflicts({ conflicts, onResolve }: { conflicts: ReadonlyMap<string, Conflict>; onResolve(path: string): void }) {
+export function Conflicts({
+  conflicts,
+  disabled,
+  onResolve,
+}: {
+  conflicts: ReadonlyMap<string, Conflict>;
+  disabled: boolean;
+  onResolve(path: string): void;
+}) {
   if (conflicts.size === 0) return null;
   return (
     <section className="settings-issues" role="alert" aria-label="Files changed outside Pendulum">
@@ -600,7 +608,7 @@ export function Conflicts({ conflicts, onResolve }: { conflicts: ReadonlyMap<str
           <li key={path}>
             {conflict === "missing" ? `${path} was deleted or moved` : `${path} was changed`} outside Pendulum. Your edits
             are in the editor, but not saved.{" "}
-            <button type="button" className="link-button" onClick={() => onResolve(path)}>
+            <button type="button" className="link-button" disabled={disabled} onClick={() => onResolve(path)}>
               Resolve {nameOf(path)}…
             </button>
           </li>

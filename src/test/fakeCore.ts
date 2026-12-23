@@ -1,4 +1,4 @@
-import type { CoreError, ErrorCode, FolderEntry, ProjectEvent, Request, Response, SessionEvent } from "../platform/bindings";
+import type { CoreError, ErrorCode, FolderEntry, ProjectEvent, QaReply, Request, Response, SessionEvent } from "../platform/bindings";
 import type { Invoke } from "../platform/tauri";
 import { sampleWorkspace, versionOf } from "./fakePlatform";
 
@@ -8,6 +8,7 @@ const APP_COMMANDS: ReadonlySet<Request["command"]> = new Set<Request["command"]
   "project.choose",
   "project.recent",
   "app.close",
+  "qa.reply",
 ]);
 
 interface Held {
@@ -29,6 +30,10 @@ export class FakeCore {
   readonly held: Held[] = [];
   /** The `toolchain.detect` commands taken so far. */
   readonly checks: { session: number; task: number }[] = [];
+  /** The files unsaved text was kept of, for recovery. */
+  readonly kept: string[] = [];
+  /** What the page answered QA commands with. */
+  readonly answers: QaReply[] = [];
   readonly #projects: Record<string, Record<string, string>>;
   #open: string;
 
@@ -58,6 +63,12 @@ export class FakeCore {
     window.dispatchEvent(new CustomEvent("pendulum:session-event", { detail }));
   }
 
+  /** Open `name` in a new session, as the picker's reply does and the host does for QA. */
+  open(name: string) {
+    this.#open = name;
+    this.session++;
+  }
+
   #info() {
     return sampleWorkspace({ session: this.session, name: this.#open, location: `/projects/${this.#open}`, pdfFile: null });
   }
@@ -71,8 +82,7 @@ export class FakeCore {
       case "workspace.open":
         return { kind: "workspace", data: this.#info() };
       case "project.choose":
-        this.#open = this.pick;
-        this.session++;
+        this.open(this.pick);
         return { kind: "workspace", data: this.#info() };
       case "folder.list": {
         const entries = Object.keys(files).map((path): FolderEntry => ({ name: path, path, kind: "file" }));
@@ -88,10 +98,28 @@ export class FakeCore {
         if (request.args.path in files) return fail("alreadyExists", `${request.args.path} already exists`);
         files[request.args.path] = "";
         return { kind: "workspace", data: this.#info() };
+      case "file.writeText": {
+        const { path, text } = request.args;
+        files[path] = text;
+        return { kind: "written", data: { path, version: versionOf(text) } };
+      }
+      case "entry.move":
+        files[request.args.to] = files[request.args.from]!;
+        delete files[request.args.from];
+        return { kind: "workspace", data: this.#info() };
+      case "entry.trash":
+        delete files[request.args.path];
+        return { kind: "workspace", data: this.#info() };
+      case "qa.reply":
+        this.answers.push(request.args);
+        return { kind: "ack" };
       case "recovery.list":
         return { kind: "recovery", data: { edits: [], stranded: [] } };
       case "toolchain.detect":
         this.checks.push({ session: this.session, task: request.args.task });
+        return { kind: "ack" };
+      case "recovery.write":
+        this.kept.push(request.args.path);
         return { kind: "ack" };
       case "recovery.discard":
       case "app.close":
