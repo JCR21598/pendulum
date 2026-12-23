@@ -395,6 +395,11 @@ kbd {
   flex-wrap: wrap;
   align-items: center;
   gap: 8px;
+  margin-top: 8px;
+}
+
+.auto-compile .check-field {
+  margin-top: 0;
 }
 
 .build-log {

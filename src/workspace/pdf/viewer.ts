@@ -215,7 +215,7 @@ export class PdfViewer {
 
   scrollToPage(pageNumber: number) {
     const slot = this.#slots[pageNumber - 1];
-    if (slot) this.#container.scrollTop = slot.element.offsetTop - PAGE_GAP_PX;
+    if (slot) this.#container.scrollTop = this.#topOf(slot) - PAGE_GAP_PX;
   }
 
   /** Render one page at the current scale now (cache hits return 0). Used by measurement runs. */
@@ -242,10 +242,15 @@ export class PdfViewer {
     this.#pagesEl.remove();
   }
 
+  /** How far down in the preview a page starts, wherever the preview itself is in the window. */
+  #topOf({ element }: PageSlot): number {
+    return element.getBoundingClientRect().top - this.#container.getBoundingClientRect().top + this.#container.scrollTop;
+  }
+
   /** Scroll to `place`, or to the end if the document has become shorter than that. */
   #goTo({ page, offset, left }: PdfPlace) {
     const slot = this.#slots[page - 1];
-    this.#container.scrollTop = slot ? slot.element.offsetTop + offset * slot.element.offsetHeight : this.#container.scrollHeight;
+    this.#container.scrollTop = slot ? this.#topOf(slot) + offset * slot.element.getBoundingClientRect().height : this.#container.scrollHeight;
     this.#container.scrollLeft = left;
   }
 

@@ -117,19 +117,18 @@ describe("PdfViewer in place of an earlier version", () => {
   const done = () => ({ promise: Promise.resolve(), cancel() {}, isWorkerRendering: false }) as never;
   const pending = () => ({ promise: new Promise(() => {}), cancel() {}, isWorkerRendering: false }) as never;
 
-  /** Three pages, each 100 high, with the preview scrolled halfway down the second one, at another zoom. */
+  /** Three pages, each 100 high, with the preview scrolled halfway down the second one, at another zoom. It is below a header. */
   async function reading() {
     const { viewer, elements } = await open(vi.fn(done), 3);
     const container = elements[0]!.parentElement!.parentElement!;
     viewer.setScale(1.5);
     await settle();
-    container.getBoundingClientRect = () => ({ top: 0, bottom: 100 }) as DOMRect;
-    elements.forEach((el, i) => (el.getBoundingClientRect = () => ({ top: i * 100 - 150, bottom: i * 100 - 50, height: 100 }) as DOMRect));
     // jsdom lays nothing out.
-    vi.spyOn(HTMLElement.prototype, "offsetHeight", "get").mockReturnValue(100);
-    vi.spyOn(HTMLElement.prototype, "offsetTop", "get").mockImplementation(function (this: HTMLElement) {
-      return this.dataset.page ? (Number(this.dataset.page) - 1) * 100 : 0;
+    vi.spyOn(HTMLElement.prototype, "getBoundingClientRect").mockImplementation(function (this: HTMLElement) {
+      const top = 80 + (this.dataset.page ? (Number(this.dataset.page) - 1) * 100 - container.scrollTop : 0);
+      return { top, bottom: top + 100, height: 100 } as DOMRect;
     });
+    container.scrollTop = 150;
     return { viewer, container };
   }
 
