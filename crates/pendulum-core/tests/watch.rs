@@ -141,6 +141,7 @@ fn reading_the_project_and_files_the_ui_never_shows_are_no_changes() {
     app.call("file.readText", json!({ "path": "parts/one/a.tex" }));
     app.call("folder.list", json!({ "path": "parts/one" }));
     app.core.handle_value(None, json!({ "command": "workspace.open" })).unwrap();
+    app.assert_silent("reading");
     fs::write(app.path(".git/index"), "git").unwrap();
     fs::write(app.path("parts/.a.tex.pendulum-1-1.tmp"), "temporary").unwrap();
     fs::create_dir_all(app.dir.path().join("data/builds")).unwrap();

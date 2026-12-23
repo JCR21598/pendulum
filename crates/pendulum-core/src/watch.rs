@@ -225,6 +225,9 @@ fn watch_with<W>(
                     let moved = matches!(event.kind, EventKind::Modify(ModifyKind::Name(_)));
                     for path in &event.paths {
                         let Some(place) = folders.place(path) else { continue };
+                        if is_folder_upkeep(&event.kind, path) {
+                            continue;
+                        }
                         if let Place::Project(rel) = &place {
                             if rel.is_empty() && (moved || event.kind.is_remove()) {
                                 start_at = Some(start_at.map_or(now, |at| at.min(now + timing.quiet)));
@@ -247,6 +250,13 @@ fn watch_with<W>(
             notice = notices.try_recv().ok();
         }
     }
+}
+
+/// Windows also tells when a folder's own entry is brought up to date, which may be as late as when
+/// someone reads the folder. What changed in the folder is told apart from that, so looking again
+/// would find nothing, and looking must not lead to more of it.
+fn is_folder_upkeep(kind: &EventKind, path: &Path) -> bool {
+    cfg!(windows) && matches!(kind, EventKind::Modify(ModifyKind::Any)) && is_folder(path)
 }
 
 fn is_folder(path: &Path) -> bool {
@@ -424,13 +434,14 @@ mod tests {
 
     #[test]
     fn a_new_folder_is_looked_at_again_once_it_has_settled() {
-        let fake = fake(FAST, true);
+        let timing = Timing { settle: Duration::from_millis(400), ..FAST };
+        let fake = fake(timing.clone(), true);
         fake.next();
         fs::create_dir(fake.project.join("new")).unwrap();
         fake.event(EventKind::Create(CreateKind::Folder), "new");
         assert_eq!(fake.next(), at(&["new"]));
         assert_eq!(fake.next(), at(&["new"]));
-        assert!(fake.changes.recv_timeout(FAST.settle * 3).is_err());
+        assert!(fake.changes.recv_timeout(timing.settle * 2).is_err());
     }
 
     #[test]
