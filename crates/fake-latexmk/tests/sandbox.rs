@@ -480,6 +480,27 @@ fn a_chatty_build_neither_blocks_nor_fills_memory() {
 }
 
 #[test]
+fn everything_a_build_prints_is_kept_in_its_log() {
+    let bench = Bench::new();
+    let path = bench.tools.parent().unwrap().join("log.txt");
+    let run = |kilobytes: u64, output: u64| {
+        let limits = Limits { time: Duration::from_secs(30), output, ..Limits::default() };
+        let job = bench.job(&[format!("print={kilobytes}"), "sleep=300".into(), "print=1".into()]);
+        let log = Some(fs::File::create(&path).unwrap());
+        let done = sandbox::run_logged(&job, &bench.access(), &limits, &AtomicBool::new(false), log).unwrap();
+        (done, fs::metadata(&path).unwrap().len())
+    };
+    // Far more than a pipe holds, or than is kept in memory.
+    let (done, logged) = run(20 * 1024, u64::MAX);
+    assert_eq!(done.end, End::Exited(Some(0)));
+    assert_eq!(done.stdout.len(), sandbox::MAX_OUTPUT_BYTES);
+    assert!(logged >= (20 * 1024 + 1) * 1024, "{logged}");
+    // One that never stops printing doesn't fill the disk.
+    let (done, _) = run(2 * 1024, 1024 * 1024);
+    assert_eq!(done.end, End::TooMuchOutput);
+}
+
+#[test]
 fn a_missing_protection_is_named() {
     let missing =
         sandbox::Unavailable { capability: sandbox::IsolationCapability::Network, why: "This is why.".into() };

@@ -9,7 +9,7 @@
 //!   the project, the TeX installation, system libraries and fonts. It writes only its output, cache
 //!   and temporary folders, and has no network. The project folder is read-only.
 //!
-//! This is the compile core only. Queuing, saving and publishing results are the caller's job.
+//! This is the compile core only. [`crate::builds`] queues builds and publishes what they make.
 
 use crate::biber::{self, Biber};
 use crate::error::{CoreError, ErrorCode};
@@ -20,6 +20,7 @@ use crate::sandbox::{
 use crate::settings::{Bibliography, Engine};
 use crate::toolchain::Toolchain;
 use std::ffi::OsString;
+use std::fs::File;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::AtomicBool;
 
@@ -209,6 +210,10 @@ impl Build {
             set(biber::FOLDER_VARIABLE, dir.into());
             set(biber::CODE_VARIABLE, biber::LATEXMK_CODE.into());
         }
+        // Long lines in the logs stay whole, so that file names and messages can be read back from them.
+        for (key, value) in [("max_print_line", "10000"), ("error_line", "254"), ("half_error_line", "238")] {
+            set(key, value.into());
+        }
         set("shell_escape", if self.trust_settings { "t" } else { "f" }.into());
         // TeX's own check, as a second layer under the sandbox. Not `openin_any`, its twin for reading:
         // with it, TeX Live 2025's LuaLaTeX can't open its own packages, and later releases ignore it.
@@ -244,6 +249,17 @@ fn make_home(temp: &Path) -> std::io::Result<Vec<PathBuf>> {
 /// Build the project and wait for it. Fails without starting anything when the sandbox can't be set
 /// up. A failed compile is not an error here: see [`Finished::end`] for its exit code.
 pub fn run(build: &Build, tex: &TexInstallation, limits: &Limits, cancel: &AtomicBool) -> Result<Finished, CoreError> {
+    run_logged(build, tex, limits, cancel, None)
+}
+
+/// [`run`], writing everything the build prints to `log` (see [`sandbox::run_logged`]).
+pub fn run_logged(
+    build: &Build,
+    tex: &TexInstallation,
+    limits: &Limits,
+    cancel: &AtomicBool,
+    log: Option<File>,
+) -> Result<Finished, CoreError> {
     check_main_file(&build.main_file)?;
     let project = real_folder(&build.project)
         .ok_or_else(|| CoreError::new(ErrorCode::NotFound, "the project folder no longer exists"))?;
@@ -295,7 +311,7 @@ pub fn run(build: &Build, tex: &TexInstallation, limits: &Limits, cancel: &Atomi
         cwd: build.project.clone(),
         env: build.env(tex, temp.path()),
     };
-    sandbox::run(&job, &access, limits, cancel)
+    sandbox::run_logged(&job, &access, limits, cancel, log)
 }
 
 #[cfg(test)]
