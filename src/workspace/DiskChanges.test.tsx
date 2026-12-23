@@ -463,4 +463,35 @@ describe("a project another window has open", () => {
     await typeInEditor("main.tex", "mine, and ");
     await waitFor(() => expect(p.entries.get("main.tex")).toBe("mine, and its last save\n"));
   });
+
+  it("can't be edited here before what the other window wrote last is shown", async () => {
+    const { p, free } = await readOnly();
+    free();
+    p.entries.set("main.tex", "its last save\n");
+    const { readText } = p.platform;
+    let answer = () => {};
+    const late = new Promise<void>((resolve) => (answer = resolve));
+    p.platform.readText = (path) => late.then(() => readText(path));
+    await userEvent.click(button("Edit Here"));
+    await settle();
+    await typeInEditor("main.tex", "too early ");
+    expect(await text("main.tex")).toBe(FILES["main.tex"]);
+    answer();
+    await shows("main.tex", "its last save\n");
+    await waitFor(() => expect(notice()).toBeNull());
+    await typeInEditor("main.tex", "mine, and ");
+    await waitFor(() => expect(p.entries.get("main.tex")).toBe("mine, and its last save\n"));
+    expect(alert()).toBeNull();
+  });
+
+  it("says so when what the other window left behind can't be listed", async () => {
+    const { p, free } = await readOnly();
+    free();
+    p.platform.listRecovery = async () => {
+      throw new PlatformError("io", "the disk is broken");
+    };
+    await userEvent.click(button("Edit Here"));
+    await screen.findByText(/can edit this project here now, but .* can't be listed: the disk is broken/);
+    expect(notice()).toBeNull();
+  });
 });

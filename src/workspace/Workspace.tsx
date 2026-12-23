@@ -745,18 +745,23 @@ export function Workspace({ timings = AUTOSAVE_TIMINGS }: { timings?: AutosaveTi
     };
   }, [platform, openedDocuments, loadedSession, saveDocument, projectWriter, timings]);
 
-  /** Look again at what there is to recover, after some of it was settled. */
+  /** Look again at what there is to recover, after some of it was settled. Resolves to how much. */
   const refreshRecovery = useCallback(async () => {
     const documents = openDocuments();
     const at = session.current;
-    if (!documents || !at) return;
+    if (!documents || !at) return 0;
     const recovery = await readRecovery(platform, at.core, documents);
-    if (openDocuments() !== documents) return;
+    if (openDocuments() !== documents) return 0;
     patchLoaded((l) => ({ ...l, recovery }));
-    if (countRecovery(recovery) === 0) setRecovering(false);
+    const count = countRecovery(recovery);
+    if (count === 0) setRecovering(false);
+    return count;
   }, [platform, openDocuments, patchLoaded]);
 
-  /** Change the project here from now on, if no other window has it open any more. */
+  /**
+   * Change the project here from now on, if no other window has it open any more. Until what that window
+   * wrote last is on screen, nothing can be changed: edits to older text would be in conflict with it.
+   */
   const claim = async () => {
     const at = session.current;
     if (!at) return;
@@ -765,10 +770,17 @@ export function Workspace({ timings = AUTOSAVE_TIMINGS }: { timings?: AutosaveTi
       const info = await at.core.claimProject();
       if (session.current !== at) return;
       applyInfo(info);
+      await reconcile(EVERYTHING);
+      if (session.current !== at) return;
       setNotice({ tone: "info", text: "You can edit this project here now." });
-      look(EVERYTHING); // the other window may have changed anything
-      setRecovering(true); // if that window crashed, there may be something to recover
-      await refreshRecovery().catch((error: unknown) => console.error("What the other window left behind can't be listed:", error));
+      try {
+        // If that window crashed, there may be something to recover.
+        if ((await refreshRecovery()) > 0) setRecovering(true);
+      } catch (error) {
+        if (session.current !== at) return;
+        const text = `You can edit this project here now, but unsaved work the other window may have left can't be listed: ${message(error)}`;
+        setNotice({ tone: "error", text });
+      }
     } catch (error) {
       if (session.current !== at) return;
       const open = error instanceof PlatformError && error.code === "readOnly";
@@ -846,7 +858,7 @@ export function Workspace({ timings = AUTOSAVE_TIMINGS }: { timings?: AutosaveTi
   useQaBridge(platform, qaTarget);
 
   const documents = loaded?.documents ?? null;
-  const readOnly = loaded?.info.readOnly ?? false;
+  const readOnly = (loaded?.info.readOnly ?? false) || claiming;
   const { paths: openPaths, dirty, conflicts } = useOpenFiles(documents);
   /** Open files with unsaved changes, optionally only those at or under `within`. */
   const unsaved = (within?: string) =>
