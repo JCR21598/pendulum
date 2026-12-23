@@ -357,8 +357,9 @@ impl ProjectBuilds {
     }
 }
 
-/// Whether a PDF has its end: where its table of contents, as it were, begins, and that being there. The
-/// end is written last, so a file without it was cut off, or is something else.
+/// Whether a PDF has its end: where the table of its objects begins, and that table being there. The end is
+/// written last, so a file without it was cut off, or is something else. The end can also be that of a PDF
+/// attached to this one, but then there is no table where it says.
 fn ends_like_a_pdf(pdf: &[u8]) -> bool {
     const START: &[u8] = b"startxref";
     let end = &pdf[pdf.len().saturating_sub(2048)..];
@@ -370,8 +371,14 @@ fn ends_like_a_pdf(pdf: &[u8]) -> bool {
     let header = pdf.windows(5).position(|w| w == b"%PDF-").unwrap_or(0);
     let is_table = |at: usize| {
         let table = pdf.get(at..).unwrap_or_default().trim_ascii_start();
-        // `xref`, or the object that holds it: `12 0 obj`.
-        table.starts_with(b"xref") || table.first().is_some_and(u8::is_ascii_digit)
+        let table = &table[..table.len().min(4096)];
+        let has = |text: &[u8]| table.windows(text.len()).position(|w| w == text);
+        // Either plain text, or an object of that type: `12 0 obj <</Type /XRef ... >> stream`.
+        table.starts_with(b"xref")
+            || table.first().is_some_and(u8::is_ascii_digit)
+                && has(b"/XRef").is_some_and(|kind| {
+                    has(b" obj").is_some_and(|start| start < kind) && has(b"stream").is_some_and(|data| kind < data)
+                })
     };
     number[digits..].trim_ascii_start().starts_with(b"%%EOF")
         && table.is_some_and(|table| is_table(table) || is_table(table.saturating_add(header)))
@@ -849,6 +856,9 @@ mod tests {
         assert!(first.is_some());
         assert_eq!(publish(dir.path(), &pdf("two"), true).unwrap(), None);
         let whole = pdf("two");
+        // Cut off right after another PDF that is attached to it.
+        let attached = format!("%PDF-1.4\n%{}\n{}", "0 ".repeat(200), pdf("attached"));
+        assert_eq!(publish(dir.path(), &attached, false).unwrap_err().code, ErrorCode::NotPdf);
         for broken in ["", "%PDF-1.4 two", &whole[..whole.len() - 9], &whole.replace("xref\n0", "x")] {
             assert_eq!(publish(dir.path(), broken, false).unwrap_err().code, ErrorCode::NotPdf, "{broken}");
         }
