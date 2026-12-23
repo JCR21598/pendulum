@@ -40,20 +40,20 @@ describe("Tauri platform adapter", () => {
     const { invoke, calls } = fakeInvoke(() => ({ kind: "text", data: { path: "main.tex", text: "\\documentclass{article}" } }));
     const platform = createTauriPlatform(invoke, "off");
 
-    await expect(platform.readText("main.tex")).resolves.toEqual({ path: "main.tex", text: "\\documentclass{article}" });
-    expect(calls[0]).toEqual(["core_call", { request: { command: "file.readText", args: { path: "main.tex" } } }]);
+    await expect(platform.project(7).readText("main.tex")).resolves.toEqual({ path: "main.tex", text: "\\documentclass{article}" });
+    expect(calls[0]).toEqual(["core_call", { session: 7, request: { command: "file.readText", args: { path: "main.tex" } } }]);
   });
 
   it("returns PDF bytes from a raw binary reply", async () => {
     const { invoke } = fakeInvoke(() => pdfBytes.buffer.slice(0));
-    const bytes = await createTauriPlatform(invoke, "off").readPdf("main.pdf");
+    const bytes = await createTauriPlatform(invoke, "off").project(7).readPdf("main.pdf");
     expect(bytes).toBeInstanceOf(Uint8Array);
     expect(new TextDecoder().decode(bytes.subarray(0, 5))).toBe("%PDF-");
   });
 
   it("rejects a PDF reply that is not a PDF", async () => {
     const { invoke } = fakeInvoke(() => new TextEncoder().encode("<html>").buffer);
-    expect((await rejection(createTauriPlatform(invoke, "off").readPdf("main.pdf"))).code).toBe("unexpectedReply");
+    expect((await rejection(createTauriPlatform(invoke, "off").project(7).readPdf("main.pdf"))).code).toBe("unexpectedReply");
   });
 
   it("rejects replies of the wrong kind or shape", async () => {
@@ -61,7 +61,7 @@ describe("Tauri platform adapter", () => {
     expect((await rejection(createTauriPlatform(wrongKind.invoke, "off").openWorkspace())).code).toBe("unexpectedReply");
 
     const jsonForPdf = fakeInvoke(() => ({ kind: "ack" }));
-    expect((await rejection(createTauriPlatform(jsonForPdf.invoke, "off").readPdf("main.pdf"))).code).toBe("unexpectedReply");
+    expect((await rejection(createTauriPlatform(jsonForPdf.invoke, "off").project(7).readPdf("main.pdf"))).code).toBe("unexpectedReply");
 
     const notAnObject = fakeInvoke(() => "workspace");
     expect((await rejection(createTauriPlatform(notAnObject.invoke, "off").openWorkspace())).code).toBe("unexpectedReply");
@@ -69,7 +69,7 @@ describe("Tauri platform adapter", () => {
 
   it("turns core errors into typed platform errors", async () => {
     const invoke: Invoke = () => Promise.reject({ code: "pathRejected", message: "../x resolves outside the allowed folder" });
-    const error = await rejection(createTauriPlatform(invoke, "off").readText("../x"));
+    const error = await rejection(createTauriPlatform(invoke, "off").project(7).readText("../x"));
     expect(error.code).toBe("pathRejected");
     expect(error.message).toContain("outside the allowed folder");
   });
@@ -98,10 +98,10 @@ describe("Tauri platform adapter", () => {
 
   it("saves text with the path, the full contents and the version it replaces", async () => {
     const { invoke, calls } = fakeInvoke(() => ({ kind: "written", data: { path: "main.tex", version: "v2" } }));
-    await expect(createTauriPlatform(invoke, "off").writeText("main.tex", "\\section{A}", "v1")).resolves.toBe("v2");
+    await expect(createTauriPlatform(invoke, "off").project(7).writeText("main.tex", "\\section{A}", "v1")).resolves.toBe("v2");
     expect(calls[0]).toEqual([
       "core_call",
-      { request: { command: "file.writeText", args: { path: "main.tex", text: "\\section{A}", version: "v1" } } },
+      { session: 7, request: { command: "file.writeText", args: { path: "main.tex", text: "\\section{A}", version: "v1" } } },
     ]);
   });
 
@@ -126,13 +126,16 @@ describe("Tauri platform adapter", () => {
       }
     });
     const platform = createTauriPlatform(invoke, "off");
+    const project = platform.project(7);
     const entry = { id, path: "a.tex", text: "A", version: "v1" };
-    await expect(platform.listRecovery()).resolves.toEqual(found);
-    await expect(platform.readRecovery(id)).resolves.toMatchObject({ path: "a.tex", text: "A" });
-    await expect(platform.writeCopy("a.tex", "A")).resolves.toEqual({ path: "a-recovered.tex", version: "v2" });
-    await expect(platform.putBack("stage/b.tex")).resolves.toBe("b.tex");
-    await platform.writeRecovery(entry);
+    await expect(project.listRecovery()).resolves.toEqual(found);
+    await expect(project.readRecovery(id)).resolves.toMatchObject({ path: "a.tex", text: "A" });
+    await expect(project.writeCopy("a.tex", "A")).resolves.toEqual({ path: "a-recovered.tex", version: "v2" });
+    await expect(project.putBack("stage/b.tex")).resolves.toBe("b.tex");
+    await project.writeRecovery(entry);
     await platform.discardRecovery(id);
+    // Discarding names the entry by its id alone: it may be about a project that was just left.
+    expect(calls.map(([, args]) => (args as { session?: number }).session)).toEqual([7, 7, 7, 7, 7, undefined]);
     expect(calls.map(([, args]) => (args as { request: Request }).request)).toEqual([
       { command: "recovery.list" },
       { command: "recovery.read", args: { id } },
@@ -159,13 +162,17 @@ describe("Tauri platform adapter", () => {
     const workspace = { kind: "workspace", data: sampleWorkspace() } satisfies Response;
     const { invoke, calls } = fakeInvoke(() => workspace);
     const platform = createTauriPlatform(invoke, "off");
-    await platform.createFile("chapters/new.tex");
-    await platform.createFolder("chapters/figures");
-    await platform.moveEntry("a.tex", "chapters/a.tex");
-    await platform.trashEntry("old");
+    const project = platform.project(7);
+    await project.readInfo();
+    await project.createFile("chapters/new.tex");
+    await project.createFolder("chapters/figures");
+    await project.moveEntry("a.tex", "chapters/a.tex");
+    await project.trashEntry("old");
     await platform.openRecentProject("/projects/paper");
-    await platform.updateSettings({ mainFile: "thesis.tex", engine: null, bibliography: null });
+    await project.updateSettings({ mainFile: "thesis.tex", engine: null, bibliography: null });
+    expect(calls.map(([, args]) => (args as { session?: number }).session)).toEqual([7, 7, 7, 7, 7, undefined, 7]);
     expect(calls.map(([, args]) => (args as { request: Request }).request)).toEqual([
+      { command: "workspace.open" },
       { command: "file.create", args: { path: "chapters/new.tex" } },
       { command: "folder.create", args: { path: "chapters/figures" } },
       { command: "entry.move", args: { from: "a.tex", to: "chapters/a.tex" } },
@@ -182,7 +189,7 @@ describe("Tauri platform adapter", () => {
       request.command === "folder.list" ? { kind: "folder", data: listing } : { kind: "recentProjects", data: recent },
     );
     const platform = createTauriPlatform(invoke, "off");
-    await expect(platform.listFolder("")).resolves.toEqual(listing);
+    await expect(platform.project(7).listFolder("")).resolves.toEqual(listing);
     await expect(platform.recentProjects()).resolves.toEqual(recent);
     await expect(platform.forgetRecentProject("/p")).resolves.toEqual(recent);
   });
@@ -199,7 +206,7 @@ describe("Tauri platform adapter", () => {
       const invoke: Invoke = async () => {
         throw { code, message: "x" };
       };
-      expect((await rejection(createTauriPlatform(invoke, "off").createFile("x"))).code).toBe(code);
+      expect((await rejection(createTauriPlatform(invoke, "off").project(7).createFile("x"))).code).toBe(code);
     }
   });
 

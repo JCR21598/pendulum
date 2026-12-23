@@ -52,6 +52,12 @@ fn invoke(h: &Harness, cmd: &str, body: Value) -> Result<InvokeResponseBody, Val
     )
 }
 
+/// Send a request about the open project, from its session.
+fn invoke_in_session(h: &Harness, request: Value) -> Result<InvokeResponseBody, Value> {
+    let session = h._app.state::<Arc<Core>>().session();
+    invoke(h, "core_call", json!({ "session": session, "request": request }))
+}
+
 fn error_code(result: Result<InvokeResponseBody, Value>) -> String {
     let err = result.expect_err("call should fail");
     err["code"].as_str().unwrap_or_else(|| panic!("not a CoreError: {err}")).to_string()
@@ -73,8 +79,7 @@ fn json_commands_reply_with_typed_json() {
 #[test]
 fn pdf_reads_reply_with_raw_bytes() {
     let h = harness();
-    let reply =
-        invoke(&h, "core_call", json!({ "request": { "command": "file.readPdf", "args": { "path": "main.pdf" } } }));
+    let reply = invoke_in_session(&h, json!({ "command": "file.readPdf", "args": { "path": "main.pdf" } }));
     let InvokeResponseBody::Raw(bytes) = reply.unwrap() else { panic!("expected raw bytes") };
     assert!(bytes.starts_with(b"%PDF-"));
 }
@@ -96,8 +101,7 @@ fn invalid_payloads_are_rejected_with_a_core_error() {
 fn unauthorized_file_requests_are_rejected() {
     let h = harness();
     for path in ["../main.tex", "/etc/passwd", ".git/config"] {
-        let reply =
-            invoke(&h, "core_call", json!({ "request": { "command": "file.readText", "args": { "path": path } } }));
+        let reply = invoke_in_session(&h, json!({ "command": "file.readText", "args": { "path": path } }));
         assert_eq!(error_code(reply), "pathRejected", "{path}");
     }
 }
@@ -138,8 +142,20 @@ fn saves_reach_the_project_through_the_core() {
     let h = harness();
     let version = pendulum_core::files::version_of(b"\\documentclass{article}");
     let args = json!({ "path": "main.tex", "text": "\\section{Saved}", "version": version });
-    let reply = invoke(&h, "core_call", json!({ "request": { "command": "file.writeText", "args": args } }));
+    let reply = invoke_in_session(&h, json!({ "command": "file.writeText", "args": args }));
     let InvokeResponseBody::Json(text) = reply.unwrap() else { panic!("expected JSON") };
     assert_eq!(serde_json::from_str::<Value>(&text).unwrap()["kind"], "written");
     assert_eq!(std::fs::read_to_string(h._project.path().join("main.tex")).unwrap(), "\\section{Saved}");
+}
+
+#[test]
+fn requests_from_an_ended_session_are_refused() {
+    let h = harness();
+    let core = Arc::clone(&h._app.state::<Arc<Core>>());
+    let old = core.session();
+    core.open_project(CoreConfig::for_folder(h._project.path(), ToolchainSearch::new(vec![]))).unwrap();
+    let read = json!({ "command": "file.readText", "args": { "path": "main.tex" } });
+    assert_eq!(error_code(invoke(&h, "core_call", json!({ "session": old, "request": read }))), "sessionEnded");
+    assert_eq!(error_code(invoke(&h, "core_call", json!({ "request": read }))), "invalidRequest");
+    assert!(invoke_in_session(&h, read).is_ok());
 }

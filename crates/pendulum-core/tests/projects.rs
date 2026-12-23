@@ -46,7 +46,7 @@ fn fixture() -> Fixture {
 }
 
 fn call(core: &Core, value: Value) -> Result<Response, ErrorCode> {
-    match core.handle_value(value) {
+    match core.handle_value(Some(core.session()), value) {
         Ok(Reply::Json(response)) => Ok(response),
         Ok(Reply::Bytes(_)) => panic!("expected JSON"),
         Err(e) => Err(e.code),

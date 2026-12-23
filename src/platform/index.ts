@@ -28,7 +28,7 @@ export type {
 } from "./bindings";
 export { PlatformProvider, usePlatform } from "./context";
 export { fileProblem, isErrorCode } from "./errors";
-export { type DiagnosticsMode, type Platform, PlatformError } from "./platform";
+export { type DiagnosticsMode, type Platform, PlatformError, type ProjectPlatform } from "./platform";
 
 declare global {
   interface Window {
@@ -52,27 +52,15 @@ function unavailablePlatform(): Platform {
     diagnostics: "off",
     qa: false,
     openWorkspace: fail,
-    readText: fail,
-    writeText: fail,
-    writeCopy: fail,
-    readPdf: fail,
-    listFolder: fail,
-    createFile: fail,
-    createFolder: fail,
-    moveEntry: fail,
-    trashEntry: fail,
-    putBack: fail,
-    listRecovery: fail,
-    readRecovery: fail,
-    writeRecovery: fail,
+    // No project ever opens here, so nothing gets as far as asking about one.
+    project: () => {
+      throw new PlatformError("transport", "No project is open.");
+    },
     discardRecovery: fail,
     chooseProject: fail,
     recentProjects: fail,
     openRecentProject: fail,
     forgetRecentProject: fail,
-    updateSettings: fail,
-    setBuildTrust: fail,
-    detectToolchain: fail,
     onCloseRequested: () => () => {},
     confirmClose: fail,
     reportDiagnostics: fail,

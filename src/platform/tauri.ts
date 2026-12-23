@@ -1,6 +1,6 @@
 import type { CloseStep, Request, Response } from "./bindings";
 import { isErrorCode } from "./errors";
-import { type DiagnosticsMode, type Platform, PlatformError } from "./platform";
+import { type DiagnosticsMode, type Platform, PlatformError, type ProjectPlatform } from "./platform";
 
 /** The shape of `invoke` from `@tauri-apps/api/core`, injected so tests can fake it. */
 export type Invoke = (cmd: string, args?: Record<string, unknown>) => Promise<unknown>;
@@ -45,18 +45,79 @@ function expectPdf(reply: unknown): Uint8Array {
 /** The event the desktop host sends the page when the user quits or closes the window. */
 const CLOSE_REQUESTED = "pendulum:close-requested";
 
-/** The platform over Tauri IPC: every call is one `core_call` carrying a typed {@link Request}. */
+/**
+ * The platform over Tauri IPC: every call is one `core_call` carrying a typed {@link Request}, and
+ * the session it is from when it is about the open project.
+ */
 export function createTauriPlatform(invoke: Invoke, diagnostics: DiagnosticsMode, qa = false): Platform {
-  const call = async (request: Request): Promise<unknown> => {
+  const send = async (args: { request: Request; session?: number }): Promise<unknown> => {
     try {
-      return await invoke("core_call", { request });
+      return await invoke("core_call", args);
     } catch (error) {
       throw toPlatformError(error);
     }
   };
+  const call = (request: Request) => send({ request });
 
   const answerClose = async (step: CloseStep) => {
     expectKind(await call({ command: "app.close", args: { step } }), "ack");
+  };
+
+  const project = (session: number): ProjectPlatform => {
+    const call = (request: Request) => send({ session, request });
+    return {
+      async readInfo() {
+        return expectKind(await call({ command: "workspace.open" }), "workspace").data;
+      },
+      async readText(path) {
+        return expectKind(await call({ command: "file.readText", args: { path } }), "text").data;
+      },
+      async writeText(path, text, version) {
+        return expectWritten(await call({ command: "file.writeText", args: { path, text, version } })).version;
+      },
+      async writeCopy(path, text) {
+        return expectWritten(await call({ command: "file.writeCopy", args: { path, text } }));
+      },
+      async readPdf(path) {
+        return expectPdf(await call({ command: "file.readPdf", args: { path } }));
+      },
+      async listFolder(path) {
+        return expectKind(await call({ command: "folder.list", args: { path } }), "folder").data;
+      },
+      async createFile(path) {
+        return expectKind(await call({ command: "file.create", args: { path } }), "workspace").data;
+      },
+      async createFolder(path) {
+        return expectKind(await call({ command: "folder.create", args: { path } }), "workspace").data;
+      },
+      async moveEntry(from, to) {
+        return expectKind(await call({ command: "entry.move", args: { from, to } }), "workspace").data;
+      },
+      async trashEntry(path) {
+        return expectKind(await call({ command: "entry.trash", args: { path } }), "workspace").data;
+      },
+      async putBack(id) {
+        return expectKind(await call({ command: "entry.putBack", args: { id } }), "written").data.path;
+      },
+      async listRecovery() {
+        return expectKind(await call({ command: "recovery.list" }), "recovery").data;
+      },
+      async readRecovery(id) {
+        return expectKind(await call({ command: "recovery.read", args: { id } }), "text").data;
+      },
+      async writeRecovery(entry) {
+        expectKind(await call({ command: "recovery.write", args: entry }), "ack");
+      },
+      async updateSettings(update) {
+        return expectKind(await call({ command: "project.updateSettings", args: update }), "workspace").data;
+      },
+      async setBuildTrust(trusted) {
+        return expectKind(await call({ command: "project.setBuildTrust", args: { trusted } }), "workspace").data;
+      },
+      async detectToolchain() {
+        return expectKind(await call({ command: "toolchain.detect" }), "toolchain").data;
+      },
+    };
   };
 
   return {
@@ -65,45 +126,7 @@ export function createTauriPlatform(invoke: Invoke, diagnostics: DiagnosticsMode
     async openWorkspace() {
       return expectKind(await call({ command: "workspace.open" }), "workspace").data;
     },
-    async readText(path) {
-      return expectKind(await call({ command: "file.readText", args: { path } }), "text").data;
-    },
-    async writeText(path, text, version) {
-      return expectWritten(await call({ command: "file.writeText", args: { path, text, version } })).version;
-    },
-    async writeCopy(path, text) {
-      return expectWritten(await call({ command: "file.writeCopy", args: { path, text } }));
-    },
-    async readPdf(path) {
-      return expectPdf(await call({ command: "file.readPdf", args: { path } }));
-    },
-    async listFolder(path) {
-      return expectKind(await call({ command: "folder.list", args: { path } }), "folder").data;
-    },
-    async createFile(path) {
-      return expectKind(await call({ command: "file.create", args: { path } }), "workspace").data;
-    },
-    async createFolder(path) {
-      return expectKind(await call({ command: "folder.create", args: { path } }), "workspace").data;
-    },
-    async moveEntry(from, to) {
-      return expectKind(await call({ command: "entry.move", args: { from, to } }), "workspace").data;
-    },
-    async trashEntry(path) {
-      return expectKind(await call({ command: "entry.trash", args: { path } }), "workspace").data;
-    },
-    async putBack(id) {
-      return expectKind(await call({ command: "entry.putBack", args: { id } }), "written").data.path;
-    },
-    async listRecovery() {
-      return expectKind(await call({ command: "recovery.list" }), "recovery").data;
-    },
-    async readRecovery(id) {
-      return expectKind(await call({ command: "recovery.read", args: { id } }), "text").data;
-    },
-    async writeRecovery(entry) {
-      expectKind(await call({ command: "recovery.write", args: entry }), "ack");
-    },
+    project,
     async discardRecovery(id) {
       expectKind(await call({ command: "recovery.discard", args: { id } }), "ack");
     },
@@ -120,15 +143,6 @@ export function createTauriPlatform(invoke: Invoke, diagnostics: DiagnosticsMode
     },
     async forgetRecentProject(path) {
       return expectKind(await call({ command: "project.forgetRecent", args: { path } }), "recentProjects").data;
-    },
-    async updateSettings(update) {
-      return expectKind(await call({ command: "project.updateSettings", args: update }), "workspace").data;
-    },
-    async setBuildTrust(trusted) {
-      return expectKind(await call({ command: "project.setBuildTrust", args: { trusted } }), "workspace").data;
-    },
-    async detectToolchain() {
-      return expectKind(await call({ command: "toolchain.detect" }), "toolchain").data;
     },
     onCloseRequested(handler) {
       const report = (error: unknown) => console.error("The app can't ask about unsaved changes:", error);

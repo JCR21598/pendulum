@@ -4,8 +4,8 @@ import { act, cleanup, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { PlatformProvider } from "../platform/context";
 import type { QaReply, QaUiCommand } from "../platform/bindings";
-import { type Platform, PlatformError } from "../platform/platform";
-import { fakePlatform, SAMPLE_SOURCE, sampleWorkspace, versionOf } from "../test/fakePlatform";
+import { PlatformError } from "../platform/platform";
+import { type FakePlatform, fakePlatform, SAMPLE_SOURCE, sampleWorkspace, versionOf } from "../test/fakePlatform";
 import { Workspace } from "../workspace/Workspace";
 
 const viewer = vi.hoisted(() => ({
@@ -37,7 +37,7 @@ afterEach(() => {
 
 const SECTION = "\\section{Intro}\nFirst line.\n";
 
-function qaPlatform(overrides: Partial<Platform> = {}) {
+function qaPlatform(overrides: Partial<FakePlatform> = {}) {
   const replies: QaReply[] = [];
   const disk = new Map([
     ["main.tex", SAMPLE_SOURCE],

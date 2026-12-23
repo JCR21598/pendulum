@@ -2,7 +2,7 @@
 //! which hands the raw payload to [`pendulum_core::dispatch::Core`]. All validation and policy
 //! live in the core; this crate only adapts the transport (JSON replies as JSON, PDF bytes raw).
 
-use pendulum_core::contract::{DiagnosticsReport, Reply};
+use pendulum_core::contract::{DiagnosticsReport, Reply, SessionId};
 use pendulum_core::dispatch::{Core, CoreConfig, FolderPicker};
 use pendulum_core::error::{CoreError, ErrorCode};
 use pendulum_core::process::ToolchainSearch;
@@ -48,14 +48,15 @@ impl DiagnosticsMode {
 }
 
 /// The single IPC entry point. The payload is untyped on purpose: the core is the one place that
-/// decides what a valid request is.
+/// decides what a valid request is. Requests about the open project come with its `session`.
 #[tauri::command]
 async fn core_call(
     core: tauri::State<'_, Arc<Core>>,
+    session: Option<SessionId>,
     request: serde_json::Value,
 ) -> Result<tauri::ipc::Response, CoreError> {
     let core = Arc::clone(&core);
-    let reply = tauri::async_runtime::spawn_blocking(move || core.handle_value(request))
+    let reply = tauri::async_runtime::spawn_blocking(move || core.handle_value(session, request))
         .await
         .map_err(|_| CoreError::new(ErrorCode::Io, "command task failed"))??;
     Ok(match reply {

@@ -1,8 +1,8 @@
 // What QA commands can do to the workspace. Edits and saves take the same paths as the user's:
-// edits are editor transactions, saves go through the platform's `writeText`.
+// edits are editor transactions, saves go through the project's `writeText`.
 import type { RefObject } from "react";
 import { flushSync } from "react-dom";
-import { type Platform, PlatformError, type QaRecoverAction, type QaState } from "../platform";
+import { PlatformError, type QaRecoverAction, type QaState } from "../platform";
 import type { QaTarget } from "../qa/bridge";
 import { createEditorState, type EditorHandle } from "./EditorPane";
 import type { PdfHandle } from "./PdfPane";
@@ -11,7 +11,6 @@ import type { Loaded, PdfProgress } from "./Workspace";
 type LoadState = { status: "loading" } | { status: "error"; message: string } | { status: "ready"; loaded: Loaded };
 
 export interface WorkspaceParts {
-  platform: Platform;
   live: RefObject<{ load: LoadState; pdf: PdfProgress; activePath: string | null }>;
   editor: RefObject<EditorHandle | null>;
   pdf: RefObject<PdfHandle | null>;
@@ -88,10 +87,10 @@ export function workspaceQaTarget(parts: WorkspaceParts): QaTarget {
     },
 
     async edit(given, line, text) {
-      const { documents } = loaded();
+      const { documents, session } = loaded();
       let path = given;
       if (!documents.has(path)) {
-        const file = await parts.platform.readText(path);
+        const file = await session.core.readText(path);
         path = file.path; // canonical, so an alias edits the one buffer the file has
         documents.open(path, createEditorState(path, file.text), file.version);
       }
@@ -116,8 +115,8 @@ export function workspaceQaTarget(parts: WorkspaceParts): QaTarget {
     },
 
     async save(given) {
-      const { documents } = loaded();
-      const canonical = (alias: string) => parts.platform.readText(alias).then((file) => file.path, () => alias);
+      const { documents, session } = loaded();
+      const canonical = (alias: string) => session.core.readText(alias).then((file) => file.path, () => alias);
       const path = given === null || documents.has(given) ? given : await canonical(given);
       if (path !== null && !documents.has(path)) {
         throw new PlatformError("invalidRequest", `${path} is not open, so it has nothing to save.`);

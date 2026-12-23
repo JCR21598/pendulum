@@ -272,6 +272,11 @@
           "type": "string"
         },
         {
+          "const": "sessionEnded",
+          "description": "The request is from a project session that has ended: a project was opened since, be it\nanother one or the same one again. Nothing was done.",
+          "type": "string"
+        },
+        {
           "const": "forbidden",
           "description": "The command exists but is disabled in this session.",
           "type": "string"
@@ -1017,7 +1022,7 @@
       "oneOf": [
         {
           "additionalProperties": false,
-          "description": "Describe the open workspace: its name, main source file and compiled PDF.",
+          "description": "Describe the open workspace: its session, name, main source file and compiled PDF. Asked\nwithout a session, it describes whichever project is open.",
           "properties": {
             "command": {
               "const": "workspace.open",
@@ -1261,7 +1266,7 @@
         },
         {
           "additionalProperties": false,
-          "description": "Delete one entry of unsaved text.",
+          "description": "Delete one entry of unsaved text. Needs no session: its id is all that names it, and the user\nmay choose to lose the changes to a project by opening another one.",
           "properties": {
             "args": {
               "$ref": "#/$defs/IdArgs"
@@ -1888,11 +1893,18 @@
             "null"
           ]
         },
+        "session": {
+          "description": "This opening of the project, to send along with every request about it.",
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
         "settings": {
           "$ref": "#/$defs/ProjectSettings"
         }
       },
       "required": [
+        "session",
         "name",
         "location",
         "settings",

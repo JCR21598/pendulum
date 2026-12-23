@@ -70,7 +70,11 @@ metrics: { [key in string]: number }, };
 
 export type Response = { "kind": "workspace", "data": WorkspaceInfo } | { "kind": "text", "data": TextFile } | { "kind": "written", "data": WrittenFile } | { "kind": "recovery", "data": Recovery } | { "kind": "toolchain", "data": ToolchainStatus } | { "kind": "folder", "data": FolderListing } | { "kind": "recentProjects", "data": Array<RecentProject> } | { "kind": "cancelled" } | { "kind": "ack" };
 
-export type WorkspaceInfo = { name: string, 
+export type WorkspaceInfo = { 
+/**
+ * This opening of the project, to send along with every request about it.
+ */
+session: number, name: string, 
 /**
  * The project folder's absolute path as it was opened (as the recent list records it), to show
  * the user where the project lives.
@@ -290,7 +294,7 @@ export type CoreError = { code: ErrorCode,
  */
 message: string, };
 
-export type ErrorCode = "invalidRequest" | "payloadTooLarge" | "pathRejected" | "notFound" | "fileTooLarge" | "changedOnDisk" | "alreadyExists" | "permissionDenied" | "invalidName" | "notText" | "notPdf" | "processRejected" | "processFailed" | "isolationUnavailable" | "forbidden" | "io";
+export type ErrorCode = "invalidRequest" | "payloadTooLarge" | "pathRejected" | "notFound" | "fileTooLarge" | "changedOnDisk" | "alreadyExists" | "permissionDenied" | "invalidName" | "notText" | "notPdf" | "processRejected" | "processFailed" | "isolationUnavailable" | "sessionEnded" | "forbidden" | "io";
 
 export type QaUiCommand = { "command": "state", "args": QaStateArgs } | { "command": "edit", "args": QaEditArgs } | { "command": "save", "args": QaSaveArgs } | { "command": "recover", "args": QaRecoverArgs } | { "command": "reload" };
 

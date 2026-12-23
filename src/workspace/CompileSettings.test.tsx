@@ -4,7 +4,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import type { SettingsUpdate, ToolchainIssue, ToolchainStatus, WorkspaceInfo } from "../platform/bindings";
 import { PlatformProvider } from "../platform/context";
 import { type Platform, PlatformError } from "../platform/platform";
-import { fakePlatform, sampleToolchain, sampleWorkspace } from "../test/fakePlatform";
+import { type FakePlatform, fakePlatform, sampleToolchain, sampleWorkspace } from "../test/fakePlatform";
 import { fakeProject } from "../test/fakeProject";
 import { contextMenu, editor, editorView, item, openWorkspace, typeInEditor } from "../test/workspace";
 import { Workspace } from "./Workspace";
@@ -57,7 +57,7 @@ async function choose(dialog: HTMLElement, name: string, option: string) {
 }
 
 /** A platform whose settings updates are applied to the workspace it reports, like the core. */
-function savingPlatform(start: WorkspaceInfo, overrides: Partial<Platform> = {}) {
+function savingPlatform(start: WorkspaceInfo, overrides: Partial<FakePlatform> = {}) {
   let info = start;
   const updateSettings = vi.fn(async (update: SettingsUpdate) => {
     const main = update.mainFile ?? info.settings.mainFile;

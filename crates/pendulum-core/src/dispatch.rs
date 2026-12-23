@@ -1,7 +1,7 @@
 //! The single entry point for every transport: validate a request, run it, return a typed reply.
 
 use crate::contract::{
-    CloseStep, DiagnosticsReport, FolderEntry, FolderListing, Recovery, Reply, Request, Response, TextFile,
+    CloseStep, DiagnosticsReport, FolderEntry, FolderListing, Recovery, Reply, Request, Response, SessionId, TextFile,
     WorkspaceInfo, WrittenFile, parse_request,
 };
 use crate::error::{CoreError, ErrorCode};
@@ -16,6 +16,7 @@ use crate::toolchain;
 use crate::trust::TrustStore;
 use std::io;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::{Mutex, MutexGuard, RwLock, RwLockReadGuard};
 
 /// What the host tells the core about the project to open.
@@ -53,16 +54,17 @@ pub type FolderPicker = Box<dyn Fn() -> Option<PathBuf> + Send + Sync>;
 pub type TrashFn = Box<dyn Fn(&Path) -> io::Result<()> + Send + Sync>;
 
 struct Project {
+    session: SessionId,
     config: CoreConfig,
     sources: Scope,
     output: Scope,
 }
 
 impl Project {
-    fn open(config: CoreConfig) -> Result<Self, CoreError> {
+    fn open(session: SessionId, config: CoreConfig) -> Result<Self, CoreError> {
         let sources = Scope::new(&config.project_root)?;
         let output = Scope::new(&config.output_root)?;
-        Ok(Self { config, sources, output })
+        Ok(Self { session, config, sources, output })
     }
 
     /// The workspace as it is on disk now. Settings are read each time, so a rename or an edit to
@@ -71,6 +73,7 @@ impl Project {
         let settings = settings::load(&self.sources, self.config.main_file.as_deref());
         let pdf_file = settings.main_file.as_deref().map(pdf_for);
         WorkspaceInfo {
+            session: self.session,
             name: self.config.name.clone(),
             location: self.config.project_root.to_string_lossy().into_owned(),
             main_file: settings.main_file.clone(),
@@ -91,6 +94,8 @@ fn pdf_for(main_file: &str) -> String {
 
 pub struct Core {
     project: RwLock<Project>,
+    /// The session the next project opened gets.
+    next_session: AtomicU32,
     diagnostics: Option<DiagnosticsSink>,
     qa: Option<QaSink>,
     close: Option<CloseSink>,
@@ -112,7 +117,8 @@ pub struct Core {
 impl Core {
     pub fn new(config: CoreConfig) -> Result<Self, CoreError> {
         Ok(Self {
-            project: RwLock::new(Project::open(config)?),
+            project: RwLock::new(Project::open(1, config)?),
+            next_session: AtomicU32::new(2),
             diagnostics: None,
             qa: None,
             close: None,
@@ -175,10 +181,11 @@ impl Core {
         self
     }
 
-    /// Switch to another project. Requests already running finish against the old one; the UI
+    /// Switch to another project, or open the same one again, in a new session. Requests already
+    /// running finish against the old one first, and later ones from its session are refused; the UI
     /// must reload to pick the new one up.
     pub fn open_project(&self, config: CoreConfig) -> Result<(), CoreError> {
-        let project = Project::open(config)?;
+        let project = Project::open(self.next_session.fetch_add(1, Ordering::Relaxed), config)?;
         *self.project.write().unwrap_or_else(|e| e.into_inner()) = project;
         Ok(())
     }
@@ -213,17 +220,36 @@ impl Core {
         self.project.read().unwrap_or_else(|e| e.into_inner())
     }
 
-    /// Validate a JSON request and run it.
-    pub fn handle_value(&self, value: serde_json::Value) -> Result<Reply, CoreError> {
-        self.handle(parse_request(value)?)
+    /// The open project, for a request from `session`. It can't be switched until this is dropped.
+    fn project_in(&self, session: Option<SessionId>) -> Result<RwLockReadGuard<'_, Project>, CoreError> {
+        let session = session.ok_or_else(|| CoreError::invalid("the request doesn't say which session it is from"))?;
+        let project = self.project();
+        if project.session != session {
+            return Err(CoreError::new(ErrorCode::SessionEnded, "the project was closed, or opened again, since"));
+        }
+        Ok(project)
     }
 
-    pub fn handle(&self, request: Request) -> Result<Reply, CoreError> {
+    /// The open project's session.
+    pub fn session(&self) -> SessionId {
+        self.project().session
+    }
+
+    /// Validate a JSON request and run it. Requests about the open project need the `session` they
+    /// are from; others may leave it out.
+    pub fn handle_value(&self, session: Option<SessionId>, value: serde_json::Value) -> Result<Reply, CoreError> {
+        self.handle(session, parse_request(value)?)
+    }
+
+    pub fn handle(&self, session: Option<SessionId>, request: Request) -> Result<Reply, CoreError> {
         let json = |response| Ok(Reply::Json(response));
         match request {
-            Request::WorkspaceOpen => json(Response::Workspace(self.info(&self.project()))),
+            Request::WorkspaceOpen => {
+                let project = if session.is_some() { self.project_in(session)? } else { self.project() };
+                json(Response::Workspace(self.info(&project)))
+            }
             Request::FileReadText(args) => {
-                let project = self.project();
+                let project = self.project_in(session)?;
                 // Read through the canonical path, so the text belongs to the file the reply names
                 // even if a link is pointed elsewhere meanwhile.
                 let path = project.sources.canonical_path(&args.path)?;
@@ -232,22 +258,22 @@ impl Core {
                 json(Response::Text(TextFile { path, text, version }))
             }
             Request::FileWriteText(file) => {
-                let project = self.project();
+                let project = self.project_in(session)?;
                 let _changing = self.changing();
                 let version = write_text(&project.sources, &file.path, &file.text, &file.version, MAX_TEXT_BYTES)?;
                 json(Response::Written(WrittenFile { path: file.path, version: Some(version) }))
             }
             Request::FileWriteCopy(copy) => {
-                let project = self.project();
+                let project = self.project_in(session)?;
                 let _changing = self.changing();
                 let path = project.sources.create_copy(&copy.path, copy.text.as_bytes())?;
                 json(Response::Written(WrittenFile { path, version: Some(version_of(copy.text.as_bytes())) }))
             }
             Request::FileReadPdf(args) => {
-                Ok(Reply::Bytes(read_pdf(&self.project().output, &args.path, MAX_PDF_BYTES)?))
+                Ok(Reply::Bytes(read_pdf(&self.project_in(session)?.output, &args.path, MAX_PDF_BYTES)?))
             }
             Request::FolderList(args) => {
-                let listing = self.project().sources.list(&args.path)?;
+                let listing = self.project_in(session)?.sources.list(&args.path)?;
                 let child =
                     |name: &str| if args.path.is_empty() { name.to_string() } else { format!("{}/{name}", args.path) };
                 let entries = listing
@@ -258,17 +284,17 @@ impl Core {
                 json(Response::Folder(FolderListing { path: args.path, entries, truncated: listing.truncated }))
             }
             Request::FileCreate(args) => {
-                let project = self.project();
+                let project = self.project_in(session)?;
                 project.sources.create_file(&args.path)?;
                 json(Response::Workspace(self.info(&project)))
             }
             Request::FolderCreate(args) => {
-                let project = self.project();
+                let project = self.project_in(session)?;
                 project.sources.create_folder(&args.path)?;
                 json(Response::Workspace(self.info(&project)))
             }
             Request::EntryMove(args) => {
-                let project = self.project();
+                let project = self.project_in(session)?;
                 let _changing = self.changing();
                 let main = named_main_file(&project.sources);
                 project.sources.move_entry(&args.from, &args.to)?;
@@ -276,28 +302,28 @@ impl Core {
                 json(Response::Workspace(self.info(&project)))
             }
             Request::EntryTrash(args) => {
-                let project = self.project();
+                let project = self.project_in(session)?;
                 let _changing = self.changing();
                 project.sources.trash_entry(&args.path, |path| (self.trash)(path))?;
                 json(Response::Workspace(self.info(&project)))
             }
             Request::EntryPutBack(args) => {
-                let project = self.project();
+                let project = self.project_in(session)?;
                 let _changing = self.changing();
                 let path = project.sources.put_back(&args.id)?;
                 json(Response::Written(WrittenFile { path, version: None }))
             }
             Request::RecoveryList => {
-                let project = self.project();
+                let project = self.project_in(session)?;
                 let _changing = self.changing();
                 let edits = self.recovery.as_ref().map(|store| store.list(&project.sources)).unwrap_or_default();
                 json(Response::Recovery(Recovery { edits, stranded: project.sources.stranded_entries() }))
             }
             Request::RecoveryRead(args) => {
-                json(Response::Text(self.recovery_store()?.read(&self.project().sources, &args.id)?))
+                json(Response::Text(self.recovery_store()?.read(&self.project_in(session)?.sources, &args.id)?))
             }
             Request::RecoveryWrite(write) => {
-                self.recovery_store()?.write(&self.project().sources, &write)?;
+                self.recovery_store()?.write(&self.project_in(session)?.sources, &write)?;
                 json(Response::Ack)
             }
             Request::RecoveryDiscard(args) => {
@@ -334,7 +360,7 @@ impl Core {
                 json(Response::RecentProjects(store.list()))
             }
             Request::ProjectUpdateSettings(update) => {
-                let project = self.project();
+                let project = self.project_in(session)?;
                 let _changing = self.changing();
                 settings::update(&project.sources, &update)?;
                 json(Response::Workspace(self.info(&project)))
@@ -344,14 +370,14 @@ impl Core {
                     .trust
                     .as_ref()
                     .ok_or_else(|| CoreError::new(ErrorCode::Forbidden, "build trust can't be changed here"))?;
-                let project = self.project();
+                let project = self.project_in(session)?;
                 let _guard = self.trust_lock.lock().unwrap_or_else(|e| e.into_inner());
                 store.set(&project.config.project_root, args.trusted)?;
                 json(Response::Workspace(self.info(&project)))
             }
             Request::ToolchainDetect => {
                 let (search, settings) = {
-                    let project = self.project();
+                    let project = self.project_in(session)?;
                     let settings = settings::load(&project.sources, project.config.main_file.as_deref());
                     (project.config.toolchain.clone(), settings)
                 };
