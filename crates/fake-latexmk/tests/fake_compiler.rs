@@ -4,11 +4,12 @@
 //! paths in milliseconds.
 
 use fake_latexmk::FakeLatexmk;
-use fake_latexmk::diagnostics::{Severity, parse_diagnostics};
 use fake_latexmk::projects::{Category, Engine, Outcome, load_all_projects, stage_project};
 use fake_latexmk::runner::{RunOutcome, is_pid_alive, run_compiler};
 use fake_latexmk::scenario::{FakeScenario, RecordedInvocation};
+use pendulum_core::diagnostics;
 use pendulum_core::process::{Program, ToolchainSearch};
+use pendulum_core::toolchain::Severity;
 use pendulum_core::toolchain::{ToolState, detect};
 use std::fs;
 use std::path::Path;
@@ -174,7 +175,7 @@ fn fake_compiler_replays_saved_error_and_warning_scenarios() {
 
         let log = fs::read_to_string(outdir.join("main.log")).unwrap_or_default();
         let blg = fs::read_to_string(outdir.join("main.blg")).unwrap_or_default();
-        let diags = parse_diagnostics(&log, &blg, &stdout, "main.tex", Some(work.path()));
+        let diags = diagnostics::parse(&log, &blg, &stdout, work.path());
 
         if project.expected.outcome == Outcome::Success {
             assert!(diags.iter().all(|d| d.severity != Severity::Error), "{name}: unexpected errors: {diags:#?}");
@@ -192,7 +193,7 @@ fn fake_compiler_replays_saved_error_and_warning_scenarios() {
         for exp in &project.expected.expect_diagnostics {
             assert!(
                 diags.iter().any(|d| d.severity == exp.severity
-                    && d.file == exp.file
+                    && d.file.as_ref() == Some(&exp.file)
                     && d.line == exp.line
                     && d.message.contains(&exp.message_contains)),
                 "{name}: expected {exp:?} in {diags:#?}"
@@ -283,7 +284,7 @@ fn fake_compiler_cancel_kills_process_tree_without_strays() {
 
 #[test]
 fn bad_reference_has_two_warnings_not_errors() {
-    let diags = parse_diagnostics(fake_latexmk::scenario::LOG_BAD_REFERENCE, "", "", "main.tex", None);
+    let diags = diagnostics::parse(fake_latexmk::scenario::LOG_BAD_REFERENCE, "", "", Path::new("/project"));
     assert_eq!(diags.len(), 2);
     assert!(diags.iter().all(|d| d.severity == Severity::Warning));
 }

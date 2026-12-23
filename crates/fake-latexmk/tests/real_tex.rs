@@ -7,11 +7,12 @@
 //! `PENDULUM_REQUIRE_TEX=1` is set in the environment. Each document prints `VERIFIED
 //! <project>/<main>` once checked, so `scripts/tex/verify.mjs` (the CI job) can tell that none was skipped.
 
-use fake_latexmk::diagnostics::{Severity, parse_diagnostics};
 use fake_latexmk::projects::{Category, Outcome, TestProject, load_all_projects, stage_project};
 use fake_latexmk::tools::{find_tools, tex_required};
+use pendulum_core::diagnostics;
 use pendulum_core::process::ToolchainSearch;
 use pendulum_core::sandbox::{End, Limits};
+use pendulum_core::toolchain::Severity;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -263,7 +264,7 @@ fn verify_project(project: &TestProject, tools: &TexTools) {
                 }
                 let log = fs::read_to_string(build_dir.join(format!("{stem}.log"))).unwrap_or_default();
                 let blg = fs::read_to_string(build_dir.join(format!("{stem}.blg"))).unwrap_or_default();
-                let diags = parse_diagnostics(&log, &blg, &stdout, main, Some(work.path()));
+                let diags = diagnostics::parse(&log, &blg, &stdout, work.path());
                 assert!(
                     diags.iter().any(|d| d.severity == Severity::Error),
                     "{}/{main}: expected at least one error diagnostic, got {diags:#?}",
@@ -272,7 +273,7 @@ fn verify_project(project: &TestProject, tools: &TexTools) {
                 for want in &exp.expect_diagnostics {
                     assert!(
                         diags.iter().any(|d| d.severity == want.severity
-                            && d.file == want.file
+                            && d.file.as_ref() == Some(&want.file)
                             && d.line == want.line
                             && d.message.contains(&want.message_contains)),
                         "{}/{main}: missing expected diagnostic {want:?} in {diags:#?}",
@@ -296,7 +297,7 @@ fn verify_project(project: &TestProject, tools: &TexTools) {
 
                 let log = fs::read_to_string(build_dir.join(format!("{stem}.log"))).unwrap_or_default();
                 let blg = fs::read_to_string(build_dir.join(format!("{stem}.blg"))).unwrap_or_default();
-                let diags = parse_diagnostics(&log, &blg, &stdout, main, Some(work.path()));
+                let diags = diagnostics::parse(&log, &blg, &stdout, work.path());
                 assert!(
                     diags.iter().all(|d| d.severity != Severity::Error),
                     "{}/{main}: unexpected error diagnostics: {diags:#?}",
@@ -314,7 +315,7 @@ fn verify_project(project: &TestProject, tools: &TexTools) {
                 for want in &exp.expect_diagnostics {
                     assert!(
                         diags.iter().any(|d| d.severity == want.severity
-                            && d.file == want.file
+                            && d.file.as_ref() == Some(&want.file)
                             && d.line == want.line
                             && d.message.contains(&want.message_contains)),
                         "{}/{main}: missing expected diagnostic {want:?} in {diags:#?}",

@@ -11,6 +11,7 @@ mod atomic;
 pub mod biber;
 pub mod build;
 pub mod contract;
+pub mod diagnostics;
 pub mod dispatch;
 pub mod error;
 pub mod files;

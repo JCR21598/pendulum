@@ -3,7 +3,6 @@
 //! This crate is never a runtime dependency of `pendulum-core` or `pendulum-desktop`, so it is
 //! excluded from release builds.
 
-pub mod diagnostics;
 pub mod projects;
 pub mod runner;
 pub mod scenario;

@@ -1,6 +1,6 @@
 //! Loader and staging helpers for `fixtures/test-projects/*/expected.json`.
 
-use crate::diagnostics::Severity;
+use pendulum_core::toolchain::Severity;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 use std::fs;
