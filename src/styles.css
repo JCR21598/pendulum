@@ -614,6 +614,10 @@ button.danger:focus-visible,
   gap: 12px;
 }
 
+.settings-issues p {
+  margin: 0;
+}
+
 .settings-issues ul {
   margin: 0;
   padding-left: 16px;

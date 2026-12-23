@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { EntryKind, FolderListing } from "../../platform";
 import type { ProjectSession } from "../session";
-import { ancestorsOf, isWithin, rebase } from "./paths";
+import { ancestorsOf, isWithin, parentOf, rebase } from "./paths";
 
 /** A folder's contents as last read from disk. A folder not listed yet is still loading. */
 export type FolderState =
@@ -21,6 +21,17 @@ function sorted(listing: FolderListing) {
   return [...listing.entries].sort((a, b) => rank(a.kind) - rank(b.kind) || collator.compare(a.name, b.name));
 }
 
+/** Whether two listings show the same. Entries are in the same order then, as the core sorts them. */
+function same(a: FolderState | undefined, b: FolderState) {
+  if (a?.status !== "loaded" || b.status !== "loaded") return false;
+  const [one, two] = [a.listing, b.listing];
+  return (
+    one.truncated === two.truncated &&
+    one.entries.length === two.entries.length &&
+    one.entries.every((entry, i) => entry.path === two.entries[i]!.path && entry.kind === two.entries[i]!.kind)
+  );
+}
+
 function message(error: unknown) {
   return error instanceof Error ? error.message : String(error);
 }
@@ -28,8 +39,8 @@ function message(error: unknown) {
 /**
  * The project tree's state: which folders are open and what each one held when last listed.
  * Folders are listed one at a time as they are opened, so a project of any depth loads quickly.
- * `refresh` lists every open folder again, which the workspace does after each change so the tree
- * always shows what is on disk, whether the change worked or not. Until a project is open (`null`)
+ * `refresh` lists open folders again, which the workspace does after each change, its own or not, so the
+ * tree always shows what is on disk, whether the change worked or not. Until a project is open (`null`)
  * the tree is empty.
  */
 export function useProjectTree(session: ProjectSession | null) {
@@ -61,7 +72,7 @@ export function useProjectTree(session: ProjectSession | null) {
         state = { status: "error", message: message(error) };
       }
       if (session.ended || requests.current.get(path) !== id) return state;
-      setFolders((prev) => new Map(prev).set(path, state));
+      setFolders((prev) => (same(prev.get(path), state) ? prev : new Map(prev).set(path, state)));
       return state;
     },
     [session],
@@ -106,9 +117,13 @@ export function useProjectTree(session: ProjectSession | null) {
     [expand],
   );
 
-  /** List the top folder and every open folder again; folders that are gone are closed. */
-  const refresh = useCallback(async () => {
-    const open = ["", ...expandedRef.current];
+  /**
+   * List the top folder and every open folder again, or only those that show one of `changed` or are in
+   * it. Folders that are gone are closed.
+   */
+  const refresh = useCallback(async (changed?: readonly string[]) => {
+    const shows = (folder: string) => !changed || changed.some((path) => parentOf(path) === folder || isWithin(folder, path));
+    const open = ["", ...expandedRef.current].filter(shows);
     const results = await Promise.all(open.map(async (path) => [path, await load(path)] as const));
     if (!session || session.ended) return;
     const gone = results.filter(([path, state]) => path !== "" && state?.status === "error").map(([path]) => path);

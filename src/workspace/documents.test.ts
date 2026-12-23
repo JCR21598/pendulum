@@ -58,6 +58,96 @@ describe("Documents", () => {
     expect(documents.state("a.tex").doc.toString()).toBe("one two");
   });
 
+  it("leaves the rest of the text alone when part of it changes on disk", () => {
+    const documents = docs({ "a.tex": "one\ntwo\nthree\nfour" });
+    const before = documents.state("a.tex").update({ selection: { anchor: 9, head: 12 } }).state; // "hre"
+    documents.update("a.tex", before);
+    documents.reload("a.tex", "zero\none\ntwo\nthree\n4", "v2");
+    const { from, to } = documents.state("a.tex").selection.main;
+    expect(documents.state("a.tex").sliceDoc(from, to)).toBe("hre");
+    const step = documents.step("a.tex")!;
+    expect(step.startState).toBe(before);
+    expect(step.state).toBe(documents.state("a.tex"));
+    let changes = 0;
+    step.changes.iterChanges(() => changes++);
+    expect(changes).toBe(2);
+    edit(documents, "a.tex", "typed");
+    expect(documents.step("a.tex")).toBeNull();
+  });
+
+  describe("check", () => {
+    const onDisk = (text: string) => async () => ({ text, version: versionOf(text) });
+
+    it("takes a new text into a file without unsaved changes, and says whether it was news", async () => {
+      const documents = docs({ "a.tex": "one" });
+      expect(await documents.check("a.tex", onDisk("one"))).toBe(false);
+      expect(await documents.check("a.tex", onDisk("two"))).toBe(true);
+      expect(documents.state("a.tex").doc.toString()).toBe("two");
+      expect(documents.isDirty("a.tex")).toBe(false);
+      expect(await documents.check("a.tex", onDisk("two"))).toBe(false);
+    });
+
+    it("keeps unsaved changes, and forgets the conflict once the file is as it was or as the edits are", async () => {
+      const documents = docs({ "a.tex": "one" });
+      edit(documents, "a.tex", "mine");
+      await documents.check("a.tex", onDisk("theirs"));
+      expect(documents.state("a.tex").doc.toString()).toBe("mine");
+      expect(documents.files().conflicts).toEqual(new Map([["a.tex", "changed"]]));
+      await documents.check("a.tex", onDisk("one"));
+      expect(documents.files().conflicts.size).toBe(0);
+      expect(documents.isDirty("a.tex")).toBe(true);
+      await documents.check("a.tex", onDisk("theirs"));
+      await documents.check("a.tex", onDisk("mine"));
+      expect(documents.files()).toEqual({ paths: ["a.tex"], dirty: new Set(), conflicts: new Map() });
+    });
+
+    it("keeps the text of a file that is gone, until it is back", async () => {
+      const documents = docs({ "a.tex": "one" });
+      expect(await documents.check("a.tex", async () => "missing")).toBe(true);
+      expect(await documents.check("a.tex", async () => "missing")).toBe(false);
+      expect(documents.state("a.tex").doc.toString()).toBe("one");
+      expect(documents.files().conflicts).toEqual(new Map([["a.tex", "missing"]]));
+      await documents.check("a.tex", onDisk("back"));
+      expect(documents.files().conflicts.size).toBe(0);
+      expect(documents.state("a.tex").doc.toString()).toBe("back");
+    });
+
+    it("waits for saves, so the file it finds is never one from before them", async () => {
+      const documents = docs({ "a.tex": "one" });
+      edit(documents, "a.tex", "two");
+      const { calls, write } = deferredWrites();
+      const saved = documents.save("a.tex", write);
+      let disk = "one";
+      const checked = documents.check("a.tex", () => onDisk(disk)());
+      await tick();
+      disk = "two";
+      calls[0]!.finish();
+      await saved;
+      expect(await checked).toBe(false);
+      expect(documents.files().conflicts.size).toBe(0);
+      expect(documents.isDirty("a.tex")).toBe(false);
+    });
+
+    it("looks where the file is by then, drops what it finds once it is closed, and passes failures on", async () => {
+      const documents = docs({ "a.tex": "one", "b.tex": "one" });
+      const asked: string[] = [];
+      const check = documents.check("a.tex", async (path) => {
+        asked.push(path);
+        return onDisk("two")();
+      });
+      documents.rename("a.tex", "c.tex", (state) => state);
+      expect(await check).toBe(true);
+      expect(asked).toEqual(["c.tex"]);
+      expect(documents.state("c.tex").doc.toString()).toBe("two");
+      const late = documents.check("b.tex", onDisk("two"));
+      documents.close("b.tex");
+      expect(await late).toBe(false);
+      await expect(documents.check("c.tex", () => Promise.reject(new Error("offline")))).rejects.toThrow("offline");
+      expect(documents.files().conflicts.size).toBe(0);
+      expect(await documents.check("c.tex", onDisk("three"))).toBe(true);
+    });
+  });
+
   it("keeps the buffer and its unsaved state when a write fails", async () => {
     const documents = docs({ "a.tex": "one" });
     edit(documents, "a.tex", "two");

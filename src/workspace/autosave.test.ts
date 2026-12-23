@@ -159,6 +159,16 @@ describe("Autosave", () => {
     expect(kept()).toEqual({});
   });
 
+  it("saves again once the disk is back to what the edits were made to", async () => {
+    const { documents, edit, writes } = setup();
+    edit("a.tex", "mine");
+    documents.reload("a.tex", "theirs", versionOf("theirs"));
+    await pass(1000);
+    documents.reload("a.tex", "one", versionOf("one"));
+    await pass(1000);
+    expect(writes).toEqual([["a.tex", "mine"]]);
+  });
+
   it("keeps the text when a save fails", async () => {
     const { edit, kept, work, documents } = setup();
     vi.mocked(work.save).mockImplementation((path) =>
@@ -278,6 +288,28 @@ describe("Autosave", () => {
     await pass(10_000);
     expect(kept()).toEqual({ "a.tex": "a", "b.tex": "b" });
     expect(writes).toEqual([]);
+  });
+
+  it("is done once it has dropped an entry, however often it hears the file is saved", async () => {
+    const { documents, edit, kept, autosave } = setup();
+    edit("a.tex", "two");
+    await pass(400);
+    expect(kept()).toEqual({ "a.tex": "two" });
+    const find = documents.find.bind(documents);
+    let looks = 0;
+    documents.find = (id) => {
+      if (++looks > 100) throw new Error("it looks for ever"); // which nothing else would interrupt
+      return find(id);
+    };
+    documents.reload("a.tex", "two", versionOf("two"));
+    documents.replace("a.tex", documents.state("a.tex"));
+    documents.replace("a.tex", documents.state("a.tex"));
+    await pass(400);
+    expect(kept()).toEqual({});
+    expect(autosave.settling()).toBeNull();
+    edit("a.tex", "three");
+    await pass(400);
+    expect(kept()).toEqual({ "a.tex": "three" });
   });
 
   it("starts nothing more once it is stopped, also when it was keeping text just then", async () => {

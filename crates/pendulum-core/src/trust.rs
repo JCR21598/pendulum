@@ -23,13 +23,17 @@ struct Stored {
     projects: Vec<String>,
 }
 
-/// The trusted-projects file in an app data folder.
+/// The trusted-projects file in an app data folder, which every running app reads and changes.
 #[derive(Debug, Clone)]
 pub struct TrustStore {
     dir: PathBuf,
 }
 
 impl TrustStore {
+    pub(crate) fn dir(&self) -> &Path {
+        &self.dir
+    }
+
     pub fn new(app_data_dir: impl Into<PathBuf>) -> Self {
         Self { dir: app_data_dir.into() }
     }
@@ -42,21 +46,23 @@ impl TrustStore {
     pub fn set(&self, project: &Path, trusted: bool) -> Result<(), CoreError> {
         let path = real_path(project)
             .ok_or_else(|| CoreError::path("the project folder is missing or its path isn't valid text"))?;
-        let mut projects = self.read();
-        projects.retain(|p| *p != path);
-        if trusted {
-            projects.push(path);
-        }
-        let stored = Stored { version: TRUST_VERSION, projects };
-        appdata::write(&self.dir, TRUST_FILE, &stored, "the build trust choice")
+        appdata::update(&self.dir, TRUST_FILE, "the build trust choice", |stored| {
+            let mut projects = projects(stored);
+            projects.retain(|p| *p != path);
+            if trusted {
+                projects.push(path);
+            }
+            Stored { version: TRUST_VERSION, projects }
+        })
     }
 
     fn read(&self) -> Vec<String> {
-        appdata::read::<Stored>(&self.dir, TRUST_FILE)
-            .filter(|stored| stored.version == TRUST_VERSION)
-            .map(|stored| stored.projects)
-            .unwrap_or_default()
+        projects(appdata::read(&self.dir, TRUST_FILE))
     }
+}
+
+fn projects(stored: Option<Stored>) -> Vec<String> {
+    stored.filter(|stored| stored.version == TRUST_VERSION).map(|stored| stored.projects).unwrap_or_default()
 }
 
 /// Trust follows the folder, not a link to it: pointing a trusted link elsewhere trusts nothing new.

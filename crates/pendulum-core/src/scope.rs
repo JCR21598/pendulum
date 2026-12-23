@@ -3,7 +3,7 @@
 
 use crate::error::{CoreError, ErrorCode};
 use crate::files::{version_of, version_read};
-use cap_fs_ext::{DirExt, FollowSymlinks, OpenOptionsFollowExt};
+use cap_fs_ext::{DirExt, FollowSymlinks, MetadataExt, OpenOptionsFollowExt};
 use cap_std::ambient_authority;
 use cap_std::fs::{Dir, OpenOptions};
 use std::ffi::{OsStr, OsString};
@@ -13,6 +13,7 @@ use std::path::{Component, Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 
 mod entries;
+pub(crate) use entries::is_hidden;
 pub use entries::{EntryKind, Listing, MAX_LIST_ENTRIES, StrandedEntry};
 
 #[derive(Debug)]
@@ -39,6 +40,14 @@ impl Scope {
 
     pub fn root(&self) -> &Path {
         &self.root
+    }
+
+    /// What tells the root folder from every other one on this computer, whatever path leads to it.
+    /// `None` where the disk doesn't number its files.
+    pub fn identity(&self) -> Option<(u64, u64)> {
+        let folder = self.dir.dir_metadata().ok()?;
+        let (device, file) = (MetadataExt::dev(&folder), MetadataExt::ino(&folder));
+        (file != 0).then_some((device, file))
     }
 
     /// Resolve a project-relative path to an existing file inside the scope.

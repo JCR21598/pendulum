@@ -277,6 +277,11 @@
           "type": "string"
         },
         {
+          "const": "readOnly",
+          "description": "Another running app owns the project (see [`crate::ownership`]), so this one can't change it.",
+          "type": "string"
+        },
+        {
           "const": "forbidden",
           "description": "The command exists but is disabled in this session.",
           "type": "string"
@@ -403,8 +408,34 @@
       ],
       "type": "object"
     },
+    "ProjectChanges": {
+      "description": "Where to look for changes.",
+      "properties": {
+        "all": {
+          "description": "Anything in the project may have changed; `paths` is empty.",
+          "type": "boolean"
+        },
+        "paths": {
+          "description": "Project-relative paths of files and folders that were created, changed, moved or removed. For a\nfolder, all that is in it may have changed.",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "shared": {
+          "description": "The recent projects or the trusted ones may have changed.",
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "paths",
+        "all",
+        "shared"
+      ],
+      "type": "object"
+    },
     "ProjectEvent": {
-      "description": "Serialized as `{ \"kind\": \"<name>\", \"data\": { ... } }`. Every task ends with exactly one event\nthat says how it went, unless it is cancelled.",
+      "description": "Serialized as `{ \"kind\": \"<name>\", \"data\": { ... } }`. Every task ends with exactly one event\nthat says how it went, unless it is cancelled. Watching only ends by itself when it fails.",
       "oneOf": [
         {
           "description": "`toolchain.detect` is under way.",
@@ -448,6 +479,40 @@
             },
             "kind": {
               "const": "toolchain.failed",
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind",
+            "data"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "Files may have changed. This says where to look, not what is there, and there may be nothing\nnew: it comes for the app's own changes too, and may come late or more than once.",
+          "properties": {
+            "data": {
+              "$ref": "#/$defs/ProjectChanges"
+            },
+            "kind": {
+              "const": "files.changed",
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind",
+            "data"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "`project.watch` ended, which it shouldn't. A folder that can't be watched is not a failure: it\nis looked at now and then instead.",
+          "properties": {
+            "data": {
+              "$ref": "#/$defs/CoreError"
+            },
+            "kind": {
+              "const": "files.watchFailed",
               "type": "string"
             }
           },
@@ -1419,6 +1484,20 @@
         },
         {
           "additionalProperties": false,
+          "description": "Own the project, so that it can be changed here, if no other running app does any more. Fails\nwith `readOnly` if one still does. Files may have changed meanwhile: the UI reads them again.",
+          "properties": {
+            "command": {
+              "const": "project.claim",
+              "type": "string"
+            }
+          },
+          "required": [
+            "command"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
           "description": "Remove a project from the recent list. Its folder is left alone.",
           "properties": {
             "args": {
@@ -1462,6 +1541,24 @@
             },
             "command": {
               "const": "project.setBuildTrust",
+              "type": "string"
+            }
+          },
+          "required": [
+            "command",
+            "args"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "Say when files of the project change, as `files.changed` events ([`ProjectEvent`]), until the\nproject is closed or this is asked again. The first one comes once it is watched.",
+          "properties": {
+            "args": {
+              "$ref": "#/$defs/TaskArgs"
+            },
+            "command": {
+              "const": "project.watch",
               "type": "string"
             }
           },
@@ -2030,6 +2127,10 @@
             "null"
           ]
         },
+        "readOnly": {
+          "description": "Another running app owns the project, so nothing in it can be changed here: commands that would\nfail with `readOnly`. See `project.claim`.",
+          "type": "boolean"
+        },
         "session": {
           "description": "This opening of the project, to send along with every request about it.",
           "format": "uint32",
@@ -2046,6 +2147,7 @@
         "location",
         "settings",
         "buildTrusted",
+        "readOnly",
         "autosave"
       ],
       "type": "object"

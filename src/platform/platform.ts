@@ -83,10 +83,20 @@ export interface ProjectPlatform {
   readRecovery(id: string): Promise<TextFile>;
   /** Keep unsaved text outside the project, in place of what is kept under the same id. */
   writeRecovery(entry: RecoveryWrite): Promise<void>;
+  /**
+   * Own the project, so that it can be changed here. Fails with `readOnly` while another running app
+   * owns it. Files may have changed since they were read.
+   */
+  claimProject(): Promise<WorkspaceInfo>;
   /** Change the project's shared settings (`pendulum.json`). */
   updateSettings(update: SettingsUpdate): Promise<WorkspaceInfo>;
   /** Trust the open project's own build settings, or stop. Kept on this computer only. */
   setBuildTrust(trusted: boolean): Promise<WorkspaceInfo>;
+  /**
+   * Say when files of the project change, as `files.changed` events with this `task` number, a new one
+   * each time. The first comes once the project is watched.
+   */
+  watchFiles(task: number): Promise<void>;
   /**
    * Start checking the TeX installation, in place of a check still under way. Resolves once it has
    * started; how it goes comes as `toolchain.*` events with this `task` number, a new one each time.

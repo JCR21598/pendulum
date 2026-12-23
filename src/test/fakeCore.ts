@@ -30,6 +30,8 @@ export class FakeCore {
   readonly held: Held[] = [];
   /** The `toolchain.detect` commands taken so far. */
   readonly checks: { session: number; task: number }[] = [];
+  /** The `project.watch` commands taken so far. */
+  readonly watches: { session: number; task: number }[] = [];
   /** The files unsaved text was kept of, for recovery. */
   readonly kept: string[] = [];
   /** What the page answered QA commands with. */
@@ -117,6 +119,9 @@ export class FakeCore {
         return { kind: "recovery", data: { edits: [], stranded: [] } };
       case "toolchain.detect":
         this.checks.push({ session: this.session, task: request.args.task });
+        return { kind: "ack" };
+      case "project.watch":
+        this.watches.push({ session: this.session, task: request.args.task });
         return { kind: "ack" };
       case "recovery.write":
         this.kept.push(request.args.path);

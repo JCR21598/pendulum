@@ -27,6 +27,7 @@ const CORE_ERRORS: Record<ErrorCode, FileProblem> = {
   processFailed: "other",
   isolationUnavailable: "other",
   sessionEnded: "other",
+  readOnly: "other",
   forbidden: "other",
   io: "other",
 };

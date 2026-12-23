@@ -67,6 +67,6 @@ fn a_damaged_file_reads_as_empty_and_is_replaced() {
     assert!(store.list().is_empty());
     store.record(data.path(), "p").unwrap();
     assert_eq!(store.list().len(), 1);
-    let names: Vec<_> = fs::read_dir(data.path()).unwrap().map(|e| e.unwrap().file_name()).collect();
-    assert_eq!(names, [RECENT_FILE], "no temporary file is left behind");
+    let names = fs::read_dir(data.path()).unwrap().map(|e| e.unwrap().file_name().into_string().unwrap());
+    assert!(!names.into_iter().any(|name| name.ends_with(".tmp")), "no temporary file is left behind");
 }

@@ -39,6 +39,8 @@ pub enum ErrorCode {
     /// The request is from a project session that has ended: a project was opened since, be it
     /// another one or the same one again. Nothing was done.
     SessionEnded,
+    /// Another running app owns the project (see [`crate::ownership`]), so this one can't change it.
+    ReadOnly,
     /// The command exists but is disabled in this session.
     Forbidden,
     /// An unexpected I/O failure.

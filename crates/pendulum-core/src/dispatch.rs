@@ -1,11 +1,12 @@
 //! The single entry point for every transport: validate a request, run it, return a typed reply.
 
 use crate::contract::{
-    CloseStep, DiagnosticsReport, FolderEntry, FolderListing, ProjectEvent, Recovery, Reply, Request, Response,
-    SessionId, TextFile, ToolchainProgress, WorkspaceInfo, WrittenFile, parse_request,
+    CloseStep, DiagnosticsReport, FolderEntry, FolderListing, ProjectChanges, ProjectEvent, Recovery, Reply, Request,
+    Response, SessionId, TextFile, ToolchainProgress, WorkspaceInfo, WrittenFile, parse_request,
 };
 use crate::error::{CoreError, ErrorCode};
 use crate::files::{MAX_PDF_BYTES, MAX_TEXT_BYTES, read_pdf, read_text, version_of, write_text};
+use crate::ownership::{Owners, Ownership};
 use crate::process::ToolchainSearch;
 use crate::qa::QaReply;
 use crate::recent::RecentStore;
@@ -15,10 +16,11 @@ use crate::session::{Background, EventSink, Session, Task, TaskKind};
 use crate::settings::{self, ProjectSettings, SETTINGS_FILE, SettingsUpdate};
 use crate::toolchain;
 use crate::trust::TrustStore;
+use crate::watch::{Folders, watch};
 use std::io;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU32, Ordering};
-use std::sync::{Arc, Mutex, MutexGuard, RwLock, RwLockReadGuard};
+use std::sync::{Arc, Mutex, MutexGuard, OnceLock, RwLock, RwLockReadGuard};
 use std::time::Duration;
 
 /// What the host tells the core about the project to open.
@@ -60,18 +62,33 @@ struct Project {
     config: CoreConfig,
     sources: Scope,
     output: Scope,
+    /// Empty while another app owns the project. Never filled where nobody keeps track.
+    ownership: OnceLock<Ownership>,
 }
 
 impl Project {
-    fn open(session: Session, config: CoreConfig) -> Result<Self, CoreError> {
+    fn open(session: Session, config: CoreConfig, owners: Option<&Owners>) -> Result<Self, CoreError> {
         let sources = Scope::new(&config.project_root)?;
         let output = Scope::new(&config.output_root)?;
-        Ok(Self { session, config, sources, output })
+        let project = Self { session, config, sources, output, ownership: OnceLock::new() };
+        project.claim(owners);
+        Ok(project)
+    }
+
+    /// Own the project, unless another app does. Returns whether this app may change it.
+    fn claim(&self, owners: Option<&Owners>) -> bool {
+        let Some(owners) = owners else { return true };
+        if self.ownership.get().is_none()
+            && let Some(ownership) = owners.claim(&self.sources)
+        {
+            let _ = self.ownership.set(ownership); // fails if it was claimed meanwhile, which is as good
+        }
+        self.ownership.get().is_some()
     }
 
     /// The workspace as it is on disk now. Settings are read each time, so a rename or an edit to
     /// `pendulum.json` shows up in the next reply.
-    fn info(&self, trust: Option<&TrustStore>) -> WorkspaceInfo {
+    fn info(&self, trust: Option<&TrustStore>, read_only: bool) -> WorkspaceInfo {
         let settings = settings::load(&self.sources, self.config.main_file.as_deref());
         let pdf_file = settings.main_file.as_deref().map(pdf_for);
         WorkspaceInfo {
@@ -82,6 +99,7 @@ impl Project {
             pdf_file,
             settings,
             build_trusted: trust.is_some_and(|store| store.is_trusted(&self.config.project_root)),
+            read_only,
             autosave: self.config.autosave,
         }
     }
@@ -104,12 +122,9 @@ pub struct Core {
     close: Option<CloseSink>,
     picker: Option<FolderPicker>,
     recent: Option<RecentStore>,
-    /// Serializes changes to the recent list, which is read, changed and written whole.
-    recent_lock: Mutex<()>,
     trust: Option<TrustStore>,
-    /// Serializes changes to the trusted projects, which are read, changed and written whole.
-    trust_lock: Mutex<()>,
     recovery: Option<RecoveryStore>,
+    owners: Option<Owners>,
     /// Serializes changes to the project's files. `pendulum.json` is read, changed and written
     /// whole, and a save must not land halfway through a move or trash of the same file: its last
     /// step would bring the file back under its old name.
@@ -121,7 +136,7 @@ impl Core {
     pub fn new(config: CoreConfig) -> Result<Self, CoreError> {
         let background = Arc::<Background>::default();
         Ok(Self {
-            project: RwLock::new(Project::open(Session::new(1, Arc::clone(&background)), config)?),
+            project: RwLock::new(Project::open(Session::new(1, Arc::clone(&background)), config, None)?),
             next_session: AtomicU32::new(2),
             background,
             diagnostics: None,
@@ -129,10 +144,9 @@ impl Core {
             close: None,
             picker: None,
             recent: None,
-            recent_lock: Mutex::new(()),
             trust: None,
-            trust_lock: Mutex::new(()),
             recovery: None,
+            owners: None,
             changes: Mutex::new(()),
             trash: Box::new(os_trash),
         })
@@ -188,6 +202,15 @@ impl Core {
         self
     }
 
+    /// Leave a project that another running app has open to that one: it is read-only here. Without
+    /// this, every project can be changed.
+    pub fn with_owners(mut self, owners: Owners) -> Self {
+        let project = self.project.get_mut().unwrap_or_else(|e| e.into_inner());
+        project.claim(Some(&owners));
+        self.owners = Some(owners);
+        self
+    }
+
     /// Replace the operating system's Trash, e.g. in tests.
     pub fn with_trash(mut self, trash: TrashFn) -> Self {
         self.trash = trash;
@@ -200,7 +223,7 @@ impl Core {
     /// one up.
     pub fn open_project(&self, config: CoreConfig) -> Result<(), CoreError> {
         let id = self.next_session.fetch_add(1, Ordering::Relaxed);
-        let project = Project::open(Session::new(id, Arc::clone(&self.background)), config)?;
+        let project = Project::open(Session::new(id, Arc::clone(&self.background)), config, self.owners.as_ref())?;
         // The old project's session ends as it is dropped here.
         *self.project.write().unwrap_or_else(|e| e.into_inner()) = project;
         Ok(())
@@ -221,14 +244,17 @@ impl Core {
         // The project is open now. The recent list is only a shortcut: failing to save it must not
         // report the open as failed.
         if let Some(store) = &self.recent {
-            let _guard = self.recent_lock.lock().unwrap_or_else(|e| e.into_inner());
             let _ = store.record(dir, &name);
         }
         Ok(self.info(&self.project()))
     }
 
     fn info(&self, project: &Project) -> WorkspaceInfo {
-        project.info(self.trust.as_ref())
+        project.info(self.trust.as_ref(), self.is_read_only(project))
+    }
+
+    fn is_read_only(&self, project: &Project) -> bool {
+        self.owners.is_some() && project.ownership.get().is_none()
     }
 
     fn project(&self) -> RwLockReadGuard<'_, Project> {
@@ -271,6 +297,10 @@ impl Core {
 
     pub fn handle(&self, session: Option<SessionId>, request: Request) -> Result<Reply, CoreError> {
         let json = |response| Ok(Reply::Json(response));
+        // Owning a project lasts as long as its session, so this still holds when the command runs.
+        if request.needs_ownership() && self.is_read_only(&*self.project_in(session)?) {
+            return Err(read_only());
+        }
         match request {
             Request::WorkspaceOpen => {
                 let project = if session.is_some() { self.project_in(session)? } else { self.project() };
@@ -381,9 +411,15 @@ impl Core {
                 }
                 json(Response::Workspace(self.open_folder(Path::new(&args.path))?))
             }
+            Request::ProjectClaim => {
+                let project = self.project_in(session)?;
+                if !project.claim(self.owners.as_ref()) {
+                    return Err(read_only());
+                }
+                json(Response::Workspace(self.info(&project)))
+            }
             Request::ProjectForgetRecent(args) => {
                 let store = self.recent_store()?;
-                let _guard = self.recent_lock.lock().unwrap_or_else(|e| e.into_inner());
                 store.forget(&args.path)?;
                 json(Response::RecentProjects(store.list()))
             }
@@ -399,9 +435,19 @@ impl Core {
                     .as_ref()
                     .ok_or_else(|| CoreError::new(ErrorCode::Forbidden, "build trust can't be changed here"))?;
                 let project = self.project_in(session)?;
-                let _guard = self.trust_lock.lock().unwrap_or_else(|e| e.into_inner());
                 store.set(&project.config.project_root, args.trusted)?;
                 json(Response::Workspace(self.info(&project)))
+            }
+            Request::ProjectWatch(args) => {
+                let project = self.project_in(session)?;
+                let app_data = self.recent.as_ref().map(RecentStore::dir).or(self.trust.as_ref().map(TrustStore::dir));
+                let folders = Folders::new(project.sources.root(), app_data);
+                let work = move |task: &Task| {
+                    watch(&folders, task.cancel_token(), |changes| task.send(ProjectEvent::FilesChanged(changes)));
+                    Ok(ProjectEvent::FilesChanged(ProjectChanges::default())) // cancelled, so nobody hears this
+                };
+                project.session.start(TaskKind::Watch, args.task, work)?;
+                json(Response::Ack)
             }
             Request::ToolchainDetect(args) => {
                 let project = self.project_in(session)?;
@@ -446,6 +492,10 @@ impl Core {
     fn recent_store(&self) -> Result<&RecentStore, CoreError> {
         self.recent.as_ref().ok_or_else(|| CoreError::new(ErrorCode::Forbidden, "recent projects are not available"))
     }
+}
+
+fn read_only() -> CoreError {
+    CoreError::new(ErrorCode::ReadOnly, "the project is open in another Pendulum window, which can change it")
 }
 
 /// What `toolchain.detect` does in the background.

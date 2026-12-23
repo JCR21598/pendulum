@@ -251,7 +251,21 @@ describe("a session's own background work", () => {
     expect(error).toHaveBeenCalledTimes(1);
   });
 
-  it("keeps one listener however often projects are opened, and none once the window closes", async () => {
+  it("takes changes on disk only from the watch of the session that is open", async () => {
+    const { core, a, b } = await start();
+    const old = core.watches[0]!;
+    await openProject(core, "B");
+    const changed: ProjectEvent = { kind: "files.changed", data: { paths: ["main.tex"], all: false, shared: false } };
+    a["main.tex"] = b["main.tex"] = "Changed";
+    act(() => core.send(changed, old));
+    act(() => core.send(changed, { ...core.watches.at(-1)!, session: old.session }));
+    await act(() => new Promise((resolve) => setTimeout(resolve, 20)));
+    expect((await editor("main.tex")).textContent).toBe("In B");
+    act(() => core.send(changed, core.watches.at(-1)!));
+    await waitFor(async () => expect((await editor("main.tex")).textContent).toBe("Changed"));
+  });
+
+  it("keeps the same listeners however often projects are opened, and none once the window closes", async () => {
     const listeners = new Map<string, number>();
     const count = (type: string, by: number) => listeners.set(type, (listeners.get(type) ?? 0) + by);
     const { addEventListener: add, removeEventListener: remove } = window;
@@ -265,7 +279,7 @@ describe("a session's own background work", () => {
     });
     const { core, view } = await start();
     const before = new Map(listeners);
-    expect(before.get("pendulum:session-event")).toBe(1);
+    expect(before.get("pendulum:session-event")).toBe(2); // for the toolchain and for the files
     for (const stop of ["B", "A", "A", "B", "A"]) await openProject(core, stop);
     for (const [type, n] of before) if (type.startsWith("pendulum:")) expect(listeners.get(type), type).toBe(n);
     view.unmount();

@@ -14,6 +14,7 @@ export type {
   QaState,
   QaUiCommand,
   Program,
+  ProjectChanges,
   ProjectEvent,
   RecentProject,
   Recovery,

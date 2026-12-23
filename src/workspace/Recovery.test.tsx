@@ -299,10 +299,14 @@ describe("a file changed on disk under unsaved edits", () => {
     const use = await within(box).findByRole("button", { name: "Use My Version" });
     p.entries.set("main.tex", "Newer still\n");
     await userEvent.click(use);
-    await noDialog();
+    expect((await within(box).findByRole("alert")).textContent).toContain("changed on disk by something else");
+    await within(box).findByText("Newer still");
     expect(p.entries.get("main.tex")).toBe("Newer still\n");
-    expect(await screen.findByRole("alert", { name: "Files changed outside Pendulum" })).toBeTruthy();
     expect(await text("main.tex")).toBe("% mine\nMain\n");
+    await userEvent.click(use);
+    await noDialog();
+    expect(p.entries.get("main.tex")).toBe("% mine\nMain\n");
+    expect(screen.queryByRole("alert")).toBeNull();
   });
 
   it("Use Version on Disk takes it, and undo brings the edits back", async () => {

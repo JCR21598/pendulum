@@ -53,6 +53,8 @@ const EVENT_KINDS: Record<ProjectEvent["kind"], true> = {
   "toolchain.progress": true,
   "toolchain.detected": true,
   "toolchain.failed": true,
+  "files.changed": true,
+  "files.watchFailed": true,
 };
 
 function isSessionEvent(detail: unknown): detail is SessionEvent {
@@ -126,11 +128,17 @@ export function createTauriPlatform(invoke: Invoke, diagnostics: DiagnosticsMode
       async writeRecovery(entry) {
         expectKind(await call({ command: "recovery.write", args: entry }), "ack");
       },
+      async claimProject() {
+        return expectKind(await call({ command: "project.claim" }), "workspace").data;
+      },
       async updateSettings(update) {
         return expectKind(await call({ command: "project.updateSettings", args: update }), "workspace").data;
       },
       async setBuildTrust(trusted) {
         return expectKind(await call({ command: "project.setBuildTrust", args: { trusted } }), "workspace").data;
+      },
+      async watchFiles(task) {
+        expectKind(await call({ command: "project.watch", args: { task } }), "ack");
       },
       async detectToolchain(task) {
         expectKind(await call({ command: "toolchain.detect", args: { task } }), "ack");

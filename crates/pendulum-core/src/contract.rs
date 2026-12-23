@@ -108,6 +108,10 @@ pub enum Request {
     /// Open a recent project. The path must be one `project.recent` lists.
     #[serde(rename = "project.openRecent")]
     ProjectOpenRecent(ProjectArgs),
+    /// Own the project, so that it can be changed here, if no other running app does any more. Fails
+    /// with `readOnly` if one still does. Files may have changed meanwhile: the UI reads them again.
+    #[serde(rename = "project.claim")]
+    ProjectClaim,
     /// Remove a project from the recent list. Its folder is left alone.
     #[serde(rename = "project.forgetRecent")]
     ProjectForgetRecent(ProjectArgs),
@@ -118,6 +122,10 @@ pub enum Request {
     /// trusting them. Kept on this computer, not in the project. Builds stay in the sandbox.
     #[serde(rename = "project.setBuildTrust")]
     ProjectSetBuildTrust(TrustArgs),
+    /// Say when files of the project change, as `files.changed` events ([`ProjectEvent`]), until the
+    /// project is closed or this is asked again. The first one comes once it is watched.
+    #[serde(rename = "project.watch")]
+    ProjectWatch(TaskArgs),
     /// Find the local TeX installation (latexmk, engines, BibTeX, Biber, SyncTeX), probe each
     /// program's version without building anything, and check it against the project's settings.
     /// The reply only says that this started; how it goes comes as `toolchain.*` events
@@ -247,6 +255,9 @@ pub struct WorkspaceInfo {
     pub settings: ProjectSettings,
     /// Whether the user trusts this project's own build settings (see [`crate::trust`]).
     pub build_trusted: bool,
+    /// Another running app owns the project, so nothing in it can be changed here: commands that would
+    /// fail with `readOnly`. See `project.claim`.
+    pub read_only: bool,
     /// Whether edits are saved by themselves. Not in the bundled sample, which is part of the app.
     pub autosave: bool,
 }
@@ -308,7 +319,7 @@ pub struct SessionEvent {
 }
 
 /// Serialized as `{ "kind": "<name>", "data": { ... } }`. Every task ends with exactly one event
-/// that says how it went, unless it is cancelled.
+/// that says how it went, unless it is cancelled. Watching only ends by itself when it fails.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS, JsonSchema)]
 #[serde(tag = "kind", content = "data")]
 pub enum ProjectEvent {
@@ -321,6 +332,26 @@ pub enum ProjectEvent {
     /// `toolchain.detect` could not be done. A missing or broken installation is not a failure.
     #[serde(rename = "toolchain.failed")]
     ToolchainFailed(CoreError),
+    /// Files may have changed. This says where to look, not what is there, and there may be nothing
+    /// new: it comes for the app's own changes too, and may come late or more than once.
+    #[serde(rename = "files.changed")]
+    FilesChanged(ProjectChanges),
+    /// `project.watch` ended, which it shouldn't. A folder that can't be watched is not a failure: it
+    /// is looked at now and then instead.
+    #[serde(rename = "files.watchFailed")]
+    FilesWatchFailed(CoreError),
+}
+
+/// Where to look for changes.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize, TS, JsonSchema)]
+pub struct ProjectChanges {
+    /// Project-relative paths of files and folders that were created, changed, moved or removed. For a
+    /// folder, all that is in it may have changed.
+    pub paths: Vec<String>,
+    /// Anything in the project may have changed; `paths` is empty.
+    pub all: bool,
+    /// The recent projects or the trusted ones may have changed.
+    pub shared: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS, JsonSchema)]
@@ -408,6 +439,42 @@ fn check_version(version: &str) -> Result<(), CoreError> {
 }
 
 impl Request {
+    /// Whether this changes the project, or what is kept for it on this computer, and so is only for the
+    /// app that owns it.
+    pub fn needs_ownership(&self) -> bool {
+        match self {
+            Request::FileWriteText(_)
+            | Request::FileWriteCopy(_)
+            | Request::FileCreate(_)
+            | Request::FolderCreate(_)
+            | Request::EntryMove(_)
+            | Request::EntryTrash(_)
+            | Request::EntryPutBack(_)
+            // Unsaved text that the owner is keeping is not a leftover to recover.
+            | Request::RecoveryList
+            | Request::RecoveryRead(_)
+            | Request::RecoveryWrite(_)
+            | Request::ProjectUpdateSettings(_)
+            | Request::ProjectSetBuildTrust(_) => true,
+            Request::WorkspaceOpen
+            | Request::FileReadText(_)
+            | Request::FileReadPdf(_)
+            | Request::FolderList(_)
+            // Names no project, and an id the UI knows is of text it kept itself.
+            | Request::RecoveryDiscard(_)
+            | Request::ProjectChoose
+            | Request::ProjectRecent
+            | Request::ProjectOpenRecent(_)
+            | Request::ProjectForgetRecent(_)
+            | Request::ProjectClaim
+            | Request::ProjectWatch(_)
+            | Request::ToolchainDetect(_)
+            | Request::AppClose(_)
+            | Request::DiagnosticsReport(_)
+            | Request::QaReply(_) => false,
+        }
+    }
+
     fn validate(&self) -> Result<(), CoreError> {
         match self {
             Request::FileReadText(args)
@@ -448,10 +515,12 @@ impl Request {
                 Ok(())
             }
             Request::WorkspaceOpen
+            | Request::ProjectWatch(_)
             | Request::ToolchainDetect(_)
             | Request::ProjectSetBuildTrust(_)
             | Request::ProjectChoose
             | Request::ProjectRecent
+            | Request::ProjectClaim
             | Request::RecoveryList
             | Request::AppClose(_) => Ok(()),
         }

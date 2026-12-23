@@ -114,6 +114,69 @@ export function compareTexts(mine: string, disk: string): Diff {
   return hunks;
 }
 
+/** One replacement in a text; `from` and `to` are places in the text before any of them. */
+export interface TextChange {
+  from: number;
+  to: number;
+  insert: string;
+}
+
+const isHalf = (text: string, at: number) => /[\uDC00-\uDFFF]/.test(text[at] ?? "");
+
+/**
+ * What to replace in `before` to get `after`, in order, leaving alone what both have. Lines end in
+ * `\n` in both.
+ */
+export function changesBetween(before: string, after: string): TextChange[] {
+  const changes: TextChange[] = [];
+  // As if the last line ended in a line break too, so that every line is its text and a break.
+  let at = 0;
+  let removed = "";
+  let added = "";
+  const flush = () => {
+    if (removed === "" && added === "") return;
+    let start = 0;
+    const shorter = Math.min(removed.length, added.length);
+    while (start < shorter && removed[start] === added[start]) start++;
+    if (isHalf(removed, start) || isHalf(added, start)) start--;
+    let end = 0;
+    while (end < shorter - start && removed[removed.length - 1 - end] === added[added.length - 1 - end]) end++;
+    if (isHalf(removed, removed.length - end) || isHalf(added, added.length - end)) end--;
+    let from = at + start;
+    let to = at + removed.length - end;
+    let insert = added.slice(start, added.length - end);
+    if (to > before.length || from > before.length) {
+      // Whole lines at the end: the line break before them goes or comes with them, not the one after.
+      from--;
+      to--;
+      insert = insert === "" ? "" : `\n${insert.slice(0, -1)}`;
+    }
+    changes.push({ from, to, insert });
+    at += removed.length;
+    removed = added = "";
+  };
+  for (const line of lines(before.split("\n"), after.split("\n"))) {
+    if (line.in === "both") {
+      flush();
+      at += line.text.length + 1;
+    } else if (line.in === "mine") removed += `${line.text}\n`;
+    else added += `${line.text}\n`;
+  }
+  flush();
+  return changes;
+}
+
+/** Where `at` in a text is after `changes` to it. Within a replaced part it stays as far into it, if it can. */
+export function placeAfter(changes: readonly TextChange[], at: number): number {
+  let moved = 0;
+  for (const { from, to, insert } of changes) {
+    if (at <= from) break;
+    if (at < to) return from + moved + Math.min(at - from, insert.length);
+    moved += insert.length - (to - from);
+  }
+  return at + moved;
+}
+
 /** Where the last difference ends in `after`, compared to `before`. */
 export function endOfChange(before: string, after: string): number {
   let end = 0;

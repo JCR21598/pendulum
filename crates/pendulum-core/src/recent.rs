@@ -44,13 +44,17 @@ struct StoredProject {
     opened_at: u64,
 }
 
-/// The recent-projects file in an app data folder.
+/// The recent-projects file in an app data folder, which every running app reads and changes.
 #[derive(Debug, Clone)]
 pub struct RecentStore {
     dir: PathBuf,
 }
 
 impl RecentStore {
+    pub(crate) fn dir(&self) -> &Path {
+        &self.dir
+    }
+
     pub fn new(app_data_dir: impl Into<PathBuf>) -> Self {
         Self { dir: app_data_dir.into() }
     }
@@ -73,31 +77,33 @@ impl RecentStore {
         let Some(path) = path.to_str() else {
             return Ok(()); // can't be sent back as text, so it couldn't be reopened from the list
         };
-        let mut projects = self.read();
-        projects.retain(|p| p.path != path);
         let opened_at = SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_millis() as u64).unwrap_or(0);
-        projects.insert(0, StoredProject { path: path.to_string(), name: name.to_string(), opened_at });
-        projects.truncate(MAX_RECENT);
-        self.write(projects)
+        self.update(|projects| {
+            projects.retain(|p| p.path != path);
+            projects.insert(0, StoredProject { path: path.to_string(), name: name.to_string(), opened_at });
+            projects.truncate(MAX_RECENT);
+        })
     }
 
     /// Remove a project from the list. Its folder is left alone.
     pub fn forget(&self, path: &str) -> Result<(), CoreError> {
-        let mut projects = self.read();
-        projects.retain(|p| p.path != path);
-        self.write(projects)
+        self.update(|projects| projects.retain(|p| p.path != path))
     }
 
     fn read(&self) -> Vec<StoredProject> {
-        // A damaged or newer file is replaced on the next write: it only holds shortcuts.
-        appdata::read::<Stored>(&self.dir, RECENT_FILE)
-            .filter(|stored| stored.version == RECENT_VERSION)
-            .map(|stored| stored.projects)
-            .unwrap_or_default()
+        projects(appdata::read(&self.dir, RECENT_FILE))
     }
 
-    fn write(&self, projects: Vec<StoredProject>) -> Result<(), CoreError> {
-        let stored = Stored { version: RECENT_VERSION, projects };
-        appdata::write(&self.dir, RECENT_FILE, &stored, "the recent projects list")
+    fn update(&self, change: impl FnOnce(&mut Vec<StoredProject>)) -> Result<(), CoreError> {
+        appdata::update(&self.dir, RECENT_FILE, "the recent projects list", |stored| {
+            let mut projects = projects(stored);
+            change(&mut projects);
+            Stored { version: RECENT_VERSION, projects }
+        })
     }
+}
+
+/// A damaged or newer file counts as empty, and is replaced on the next change: it only holds shortcuts.
+fn projects(stored: Option<Stored>) -> Vec<StoredProject> {
+    stored.filter(|stored| stored.version == RECENT_VERSION).map(|stored| stored.projects).unwrap_or_default()
 }

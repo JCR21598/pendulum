@@ -1,4 +1,4 @@
-import type { Program, SessionEvent, ToolchainStatus, WorkspaceInfo } from "../platform/bindings";
+import type { Program, ProjectChanges, SessionEvent, ToolchainStatus, WorkspaceInfo } from "../platform/bindings";
 import { type Platform, PlatformError, type ProjectPlatform } from "../platform/platform";
 
 export const SAMPLE_SOURCE = "\\documentclass[11pt]{article}\n\\begin{document}\nHello\n\\end{document}\n";
@@ -25,6 +25,7 @@ export function sampleWorkspace(overrides: Partial<WorkspaceInfo> = {}): Workspa
       issues: [],
     },
     buildTrusted: false,
+    readOnly: false,
     autosave: true,
     ...overrides,
   };
@@ -65,6 +66,8 @@ export type FakePlatform = Platform &
   ProjectPlatform & {
     /** What `detectToolchain` finds, or fails with. It reports that as an event, as the core does. */
     checkToolchain(): Promise<ToolchainStatus>;
+    /** Say that files changed, as the core does once it watches the project. */
+    filesChanged(changes: Partial<ProjectChanges>): void;
   };
 
 /** An in-memory platform for component tests. Override any method to simulate failures. */
@@ -73,6 +76,7 @@ export function fakePlatform(overrides: Partial<FakePlatform> = {}): FakePlatfor
   const send = (task: number, event: SessionEvent["event"]) => {
     for (const listener of [...listeners]) listener({ session: 1, task, event });
   };
+  let watch: number | null = null;
   const fake: FakePlatform = {
     project: () => fake,
     readInfo: () => fake.openWorkspace(),
@@ -104,8 +108,16 @@ export function fakePlatform(overrides: Partial<FakePlatform> = {}): FakePlatfor
     recentProjects: async () => [],
     openRecentProject: unsupported,
     forgetRecentProject: async () => [],
+    claimProject: () => fake.openWorkspace(),
     updateSettings: unsupported,
     setBuildTrust: unsupported,
+    filesChanged: (changes) => {
+      if (watch !== null) send(watch, { kind: "files.changed", data: { paths: [], all: false, shared: false, ...changes } });
+    },
+    watchFiles: async (task) => {
+      watch = task;
+      queueMicrotask(() => fake.filesChanged({ all: true, shared: true }));
+    },
     checkToolchain: async () => sampleToolchain(),
     detectToolchain: async (task) => {
       fake.checkToolchain().then(

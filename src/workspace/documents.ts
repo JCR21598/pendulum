@@ -1,5 +1,6 @@
-import type { EditorState, Text } from "@codemirror/state";
+import { EditorSelection, type EditorState, type Text, type Transaction } from "@codemirror/state";
 import { fileProblem } from "../platform/errors";
+import { changesBetween, placeAfter } from "./compare";
 import { isWithin, rebase } from "./tree/paths";
 
 /** Why an open file can't be saved: something else `changed` it on disk, or it is `missing`. */
@@ -14,13 +15,18 @@ interface OpenDocument {
   version: string;
   /** The editor's state for this file: text, selection and undo history. */
   state: EditorState;
+  /** What `state` came from, when that was a change made outside the editor. */
+  step: Transaction | null;
   /** The last save queued for this file; the next one starts after it settles. */
   saving: Promise<unknown>;
   /** How many changes to the file outside the editor are under way; see `lock`. */
   locks: number;
   /** Whether `state` differs from `saved`. */
   dirty: boolean;
-  /** Set when a save found something else on disk, until a save works or the user chooses. */
+  /**
+   * Set when something else is on disk that the editor doesn't show, until it is as before, a save
+   * works or the user chooses.
+   */
   conflict: Conflict | null;
 }
 
@@ -47,6 +53,9 @@ export const NO_OPEN_FILES: OpenFiles = { paths: [], dirty: new Set(), conflicts
  * disk; rejects if it couldn't be written.
  */
 export type WriteText = (path: string, text: string, version: string) => Promise<string>;
+
+/** What is on disk for a file: its text, or why there is none to show. */
+export type OnDisk = { text: string; version: string } | Conflict;
 
 /** What a failed write says about the file on disk, if anything. */
 function conflictIn(error: unknown): Conflict | null {
@@ -86,7 +95,7 @@ export class Documents {
     return () => void this.#listeners.delete(listener);
   };
 
-  /** Call `watcher` with a document's id after its text, path or saved version changes, or it closes. */
+  /** Call `watcher` with a document's id after its text, path, saved version or conflict changes, or it closes. */
   watch(watcher: (id: string) => void): () => void {
     this.#watchers.add(watcher);
     return () => void this.#watchers.delete(watcher);
@@ -122,7 +131,7 @@ export class Documents {
   open(path: string, state: EditorState, version: string) {
     if (this.#docs.has(path)) return;
     const saving = Promise.resolve();
-    this.#docs.set(path, { id: newId(), saved: state.doc, version, state, saving, locks: 0, dirty: false, conflict: null });
+    this.#docs.set(path, { id: newId(), saved: state.doc, version, state, step: null, saving, locks: 0, dirty: false, conflict: null });
     this.#changed();
   }
 
@@ -135,15 +144,22 @@ export class Documents {
     const doc = this.#get(path);
     const edited = doc.state.doc !== state.doc;
     doc.state = state;
+    doc.step = null;
     if (!edited) return;
     if (this.#compare(doc)) this.#changed();
     this.#touched(doc);
   }
 
-  /** Give `path` a state the editor doesn't show yet. */
-  replace(path: string, state: EditorState) {
+  /** The change that led to the state of `path`, if it was made outside the editor and is the last one. */
+  step(path: string): Transaction | null {
+    return this.#get(path).step;
+  }
+
+  /** Give `path` a state the editor doesn't show yet, which `step` led to. */
+  replace(path: string, state: EditorState, step: Transaction | null = null) {
     const doc = this.#get(path);
     doc.state = state;
+    doc.step = step;
     this.#compare(doc);
     this.#changed();
     this.#touched(doc);
@@ -242,15 +258,54 @@ export class Documents {
   }
 
   /**
+   * Look what is on disk for `path`, once the saves queued for it are done, and take it in. Text goes
+   * through `reload`; a file with none to show is in conflict, and keeps what the editor has. `read`
+   * gets the path the file has by then. Resolves whether the file was another than the one known;
+   * rejects as `read` does, in which case nothing is known.
+   */
+  check(path: string, read: (path: string) => Promise<OnDisk>): Promise<boolean> {
+    const doc = this.#get(path);
+    const run = async () => {
+      const asked = this.#pathOf(doc);
+      if (asked === null) return false;
+      const disk = await read(asked);
+      const at = this.#pathOf(doc);
+      if (at === null) return false;
+      if (typeof disk === "string") return this.#setConflict(doc, disk);
+      const known = doc.version === disk.version && doc.conflict === null;
+      this.reload(at, disk.text, disk.version);
+      return !known;
+    };
+    const turn = doc.saving.then(run);
+    doc.saving = turn.then(
+      () => {},
+      () => {},
+    );
+    return turn;
+  }
+
+  /** `path` is gone from the disk, or can't be shown any more. What the editor has stays. */
+  lost(path: string, conflict: Conflict) {
+    this.#setConflict(this.#get(path), conflict);
+  }
+
+  /**
    * Take in the text now on disk for a file something other than the editor may have written. It
-   * becomes the saved text, as one undoable change that keeps the cursor near its place. Returns
-   * `false`, and marks the file as in conflict, when the text differs but it has unsaved changes.
+   * becomes the saved text, as one undoable change that leaves the rest of the text, and the cursor in
+   * it, alone. Returns `false`, and marks the file as in conflict, when the text differs from both the
+   * saved and the unsaved one.
    */
   reload(path: string, text: string, version: string): boolean {
     const doc = this.#get(path);
-    if (doc.state.toText(text).eq(doc.saved)) {
+    const disk = doc.state.toText(text);
+    const saved = disk.eq(doc.saved);
+    if (saved || disk.eq(doc.state.doc)) {
+      const news = doc.version !== version || !saved;
       doc.version = version;
-      this.#setConflict(doc, null);
+      if (!saved) doc.saved = doc.state.doc;
+      const told = this.#setConflict(doc, null);
+      if (this.#compare(doc) && !told) this.#changed();
+      if (news) this.#touched(doc);
       return true;
     }
     if (this.isDirty(path)) {
@@ -264,16 +319,15 @@ export class Documents {
   /** Show what is on disk instead of the unsaved changes, which undo still brings back. */
   takeDisk(path: string, text: string, version: string) {
     const doc = this.#get(path);
-    const insert = doc.state.toText(text);
-    const anchor = Math.min(doc.state.selection.main.head, insert.length);
-    const { state } = doc.state.update({
-      changes: { from: 0, to: doc.state.doc.length, insert },
-      selection: { anchor },
-    });
-    doc.saved = state.doc;
+    const changes = changesBetween(doc.state.doc.toString(), doc.state.toText(text).toString());
+    const { ranges, mainIndex } = doc.state.selection;
+    const moved = ranges.map(({ anchor, head }) => EditorSelection.range(placeAfter(changes, anchor), placeAfter(changes, head)));
+    const selection = EditorSelection.create(moved, mainIndex);
+    const step = doc.state.update({ changes, selection, userEvent: "reload" }); // a step of its own to undo
+    doc.saved = step.state.doc;
     doc.version = version;
     doc.conflict = null;
-    this.replace(path, state);
+    this.replace(path, step.state, step);
   }
 
   /** Keep the unsaved changes over what is now on disk, `version`: the next save replaces that. */
@@ -305,6 +359,7 @@ export class Documents {
       }
       const target = rebase(path, from, to);
       doc.state = relabel(doc.state, target);
+      doc.step = null;
       next.set(target, doc);
       moved.push([path, target]);
     }
@@ -337,6 +392,7 @@ export class Documents {
     doc.conflict = conflict;
     this.#compare(doc);
     this.#changed();
+    this.#touched(doc);
     return true;
   }
 
