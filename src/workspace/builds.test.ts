@@ -68,6 +68,23 @@ describe("Compile", () => {
     expect(work.finished).toHaveBeenCalledTimes(1);
   });
 
+  it("isn't mistaken for a build from before the page was loaded again", async () => {
+    const tasks = [];
+    for (let load = 0; load < 2; load++) {
+      vi.resetModules();
+      const page = await import("./builds");
+      const start = vi.fn<BuildWork["start"]>(async () => {});
+      const builds = new page.Builds();
+      builds.configure({ automatic: false, idleMs: IDLE, settings: "pdflatex" });
+      builds.start(new Documents(), { save: async () => null, start, cancel: async () => {}, finished() {} });
+      void builds.compile();
+      await pass();
+      tasks.push(start.mock.lastCall![0]);
+    }
+    expect(tasks[0]).not.toBe(tasks[1]);
+    for (const task of tasks) expect(task).toBeLessThan(2 ** 32); // what the core counts with
+  });
+
   it("doesn't build when a file can't be saved, and says why", async () => {
     const { builds, work, started } = setup();
     work.save.mockResolvedValueOnce("a.tex couldn't be saved");

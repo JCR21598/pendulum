@@ -61,7 +61,8 @@ interface Run {
 /** The files of a build. One in the project, by the user's own latexmk say, isn't a change to the source. */
 const BUILD_FILE = /\.(aux|log|fls|fdb_latexmk|synctex(\.gz)?|toc|lof|lot|out|bbl|blg|bcf|run\.xml|nav|snm|vrb)$/i;
 
-let lastTask = 0;
+/** Not from 0: the page can be loaded again in the same session, and then has to tell its builds from earlier ones. */
+let lastTask = crypto.getRandomValues(new Uint32Array(1))[0]! >>> 1;
 
 /** What to tell about a build that failed: its first error, with where it is. */
 export function explain({ message, diagnostics }: BuildReport): string | null {

@@ -790,19 +790,21 @@ export function Workspace({ timings = AUTOSAVE_TIMINGS }: { timings?: AutosaveTi
     };
   }, [platform, openedDocuments, loadedSession, saveDocument, projectWriter, timings]);
 
-  /** Save all that is unsaved before a build. Resolves why there can't be one, or `null`. */
+  /** Save all that is unsaved in the project open in `at` before a build. Resolves why there can't be one, or `null`. */
   const saveForBuild = useCallback(
-    async (documents: Documents) => {
+    async (documents: Documents, at: ProjectSession) => {
+      const left = () => session.current !== at || switchingRef.current;
+      if (left()) return `Not compiled, because ${SWITCHING}.`;
+      const write = projectWriter(); // to this project, however long the wait
       // A file can look unchanged while an older text of it is still being written.
       await documents.settling();
-      if (switchingRef.current) return `Not compiled, because ${SWITCHING}.`;
+      if (left()) return `Not compiled, because ${SWITCHING}.`;
       const { dirty, conflicts } = documents.files();
       const blocked = [...dirty].filter((path) => conflicts.has(path));
       if (blocked.length > 0) {
         return `Not compiled, because something else changed ${blocked.join(", ")} on disk. Choose which version to keep first.`;
       }
       const paths = [...dirty];
-      const write = projectWriter();
       const results = await Promise.allSettled(paths.map((path) => saveDocument(documents, path, write)));
       const problems = results.flatMap((result, i) => {
         if (result.status === "rejected") return `${paths[i]} couldn't be saved: ${message(result.reason)}`;
@@ -821,7 +823,7 @@ export function Workspace({ timings = AUTOSAVE_TIMINGS }: { timings?: AutosaveTi
     const at = loadedSession;
     const unlisten = at.listen((event) => openedBuilds.heard(event));
     const stop = openedBuilds.start(openedDocuments, {
-      save: () => saveForBuild(openedDocuments),
+      save: () => saveForBuild(openedDocuments, at),
       start: (task, trigger) => at.core.startBuild(task, trigger),
       cancel: (task) => at.core.cancelBuild(task),
       finished: ({ mainFile, built }) => {

@@ -1,5 +1,5 @@
 // Compiling through the whole workspace: what is saved, built and shown, and when it happens by itself.
-import { act, cleanup, screen, waitFor, within } from "@testing-library/react";
+import { act, cleanup, fireEvent, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { type BuildReport, PlatformError, type WorkspaceInfo } from "../platform";
@@ -151,6 +151,30 @@ describe("Compile", () => {
     act(() => written());
     await status(/Compiled in/);
     expect(p.builds).toEqual(["one\n"]);
+  });
+
+  it("writes nothing to a project that opens while it waits for a save", async () => {
+    const p = await openWorkspace(project());
+    p.platform.chooseProject = () => p.platform.openWorkspace();
+    const written: ((version: string) => void)[] = [];
+    p.platform.writeText = vi.fn(() => new Promise<string>((resolve) => void written.push(resolve)));
+    await typeInEditor("main.tex", "x");
+    const save = screen.getByRole("button", { name: "Save" });
+    const button = compile();
+    await userEvent.click(screen.getByRole("button", { name: "Open Folder…" }));
+    const discard = await screen.findByRole("button", { name: "Discard and Open" });
+    // What autosave and an automatic build do by themselves meanwhile.
+    fireEvent.click(save);
+    await waitFor(() => expect(written).toHaveLength(1));
+    await typeInEditor("main.tex", "y");
+    fireEvent.click(button);
+    await settle();
+    await userEvent.click(discard);
+    await waitFor(async () => expect((await editor("main.tex")).textContent).not.toContain("x"));
+    await act(async () => written[0]!("v2"));
+    await settle();
+    expect(p.platform.writeText).toHaveBeenCalledTimes(1);
+    expect(p.builds).toEqual([]);
   });
 
   it("can be cancelled", async () => {
