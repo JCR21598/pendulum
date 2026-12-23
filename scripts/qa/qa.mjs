@@ -20,7 +20,7 @@
 // app data or the fixtures. See README.md, "QA mode".
 import { execFileSync, spawn, spawnSync } from "node:child_process";
 import { randomBytes } from "node:crypto";
-import { cpSync, existsSync, mkdirSync, mkdtempSync, openSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { cpSync, existsSync, mkdirSync, mkdtempSync, openSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import net from "node:net";
 import os from "node:os";
 import { basename, dirname, isAbsolute, join, resolve } from "node:path";
@@ -164,6 +164,8 @@ export async function start(options = {}) {
   // The app writes its port to the control file, so one from an earlier start must go first.
   rmSync(join(runDir, "control.json"), { force: true });
   writeFileSync(join(runDir, RUN_MARKER), token, { mode: 0o600 });
+  // Only for tests: as if both apps were started by the same user.
+  if (options.sharedAppData) symlinkSync(options.sharedAppData, join(runDir, "app-data"), "junction");
   let project = options.resume ? existing.project : options.project ? resolve(options.project) : null;
   if (!project) {
     project = join(runDir, "sample");
