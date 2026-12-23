@@ -547,7 +547,7 @@ fn constant_time_eq(a: &[u8], b: &[u8]) -> bool {
 mod tests {
     use super::*;
     use pendulum_core::contract::Recovery;
-    use pendulum_core::qa::{QaCompile, QaCompileStatus, QaPdf, QaPdfStatus, QaWindow};
+    use pendulum_core::qa::{QaCompile, QaCompileStatus, QaPdf, QaPdfStatus, QaToolchain, QaToolchainStatus, QaWindow};
 
     fn state() -> QaState {
         QaState {
@@ -558,6 +558,7 @@ mod tests {
             open_files: vec![],
             unsaved_changes: false,
             recovery: Recovery { edits: vec![], stranded: vec![] },
+            toolchain: QaToolchain { status: QaToolchainStatus::Checking },
             compile: QaCompile { status: QaCompileStatus::NotCompiled },
             diagnostics: vec![],
             pdf: QaPdf { status: QaPdfStatus::Loading, file: None, pages: 0, current_page: 0, message: None },

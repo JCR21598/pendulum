@@ -354,6 +354,11 @@ export function Workspace({ timings = AUTOSAVE_TIMINGS }: { timings?: AutosaveTi
   const tree = useProjectTree(openSession);
   // Its problems depend on the project's settings, so changing those checks it again.
   const { recheck: recheckToolchain, ...toolchain } = useToolchain(openSession);
+  /** The same, for QA commands, which run outside of rendering. */
+  const latestToolchain = useRef(toolchain);
+  useEffect(() => {
+    latestToolchain.current = toolchain;
+  });
 
   const commands = useRef<FileCommands>({ modal: false, save() {}, saveAll() {}, closeTab() {}, cycleTab() {} });
   useWorkspaceKeys(treeRef, tabsRef, editorRef, pdfRef, commands);
@@ -671,6 +676,7 @@ export function Workspace({ timings = AUTOSAVE_TIMINGS }: { timings?: AutosaveTi
     () =>
       workspaceQaTarget({
         live,
+        toolchain: latestToolchain,
         editor: editorRef,
         pdf: pdfRef,
         activate,

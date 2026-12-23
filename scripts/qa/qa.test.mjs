@@ -4,7 +4,7 @@
 // it is not part of `npm test`. Builds the QA app first.
 import assert from "node:assert/strict";
 import { execFileSync, spawnSync } from "node:child_process";
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { chmodSync, cpSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import os from "node:os";
 import { join, resolve } from "node:path";
 import { after, before, describe, it } from "node:test";
@@ -110,7 +110,7 @@ async function until(what, check) {
 before(() => build({ quiet: true }));
 
 after(async () => {
-  for (const home of [undefined, ...["close-window", "close-quit", "clean-window", "clean-quit", "crash"].map((n) => join(scratch, n)), join(scratch, "other"), join(scratch, "idle"), join(scratch, "offscreen")]) {
+  for (const home of [undefined, ...["close-window", "close-quit", "clean-window", "clean-quit", "crash", "sessions"].map((n) => join(scratch, n)), join(scratch, "other"), join(scratch, "idle"), join(scratch, "offscreen")]) {
     await as(home ?? join(ROOT, "target", "qa"), "cleanup", () => stop()).catch(() => {});
   }
   rmSync(scratch, { recursive: true, force: true });
@@ -161,6 +161,33 @@ describe("QA mode", () => {
     assert.equal(alive(started.pid), false);
     assert.equal(existsSync(started.runDir), false, "qa:stop deletes the run folder");
     assert.deepEqual(snapshot(dataDirs), before, "the user's app data is unchanged");
+  });
+
+  // The one check that events from the core's background work reach the page of a real window.
+  it("finishes looking for LaTeX for each project it opens, also when that is the same one again", async () => {
+    const project = join(scratch, "small-project");
+    cpSync(join(ROOT, "fixtures/test-projects/small"), project, { recursive: true });
+    await as(join(scratch, "sessions"), "qa-test/sessions", async () => {
+      const searched = async (session) => {
+        const state = await until(`the search for LaTeX of session ${session} is over`, async () => {
+          const state = await command("state", { text: false });
+          return state.toolchain.status !== "checking" && state;
+        });
+        assert.equal(state.toolchain.status, "checked");
+        assert.equal(state.workspace.session, session);
+      };
+      const { state } = await start({ build: false, project });
+      try {
+        assert.equal(state.workspace.session, 1);
+        await searched(1);
+        for (const session of [2, 3]) {
+          await command("open", { dir: project, main: null });
+          await searched(session);
+        }
+      } finally {
+        await stop();
+      }
+    });
   });
 
   it("asks before a quit or a closed window drops unsaved changes, and closes when nothing is unsaved", async () => {

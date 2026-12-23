@@ -90,6 +90,7 @@ function qaPlatform(overrides: Partial<FakePlatform> = {}) {
 describe("QA bridge", () => {
   it("reports the workspace state as JSON", async () => {
     const { readyState } = qaPlatform();
+    await waitFor(async () => expect((await readyState()).toolchain.status).toBe("checked"));
     const state = await readyState();
     expect(state).toEqual({
       ready: true,
@@ -99,6 +100,7 @@ describe("QA bridge", () => {
       openFiles: [{ path: "main.tex", lines: 5, dirty: false, conflict: false, text: null }],
       unsavedChanges: false,
       recovery: { edits: [], stranded: [] },
+      toolchain: { status: "checked" },
       compile: { status: "notCompiled" },
       diagnostics: [],
       pdf: { status: "ready", file: "main.pdf", pages: 31, currentPage: 4, message: null },

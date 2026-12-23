@@ -379,7 +379,7 @@ unsavedChanges: boolean,
 /**
  * What the recovery dialog offers.
  */
-recovery: Recovery, compile: QaCompile, 
+recovery: Recovery, toolchain: QaToolchain, compile: QaCompile, 
 /**
  * Compiler errors and warnings. Empty until the app can compile.
  */
@@ -402,6 +402,10 @@ conflict: boolean,
  * The editor's text, when the state was asked for with `text`.
  */
 text: string | null, };
+
+export type QaToolchain = { status: QaToolchainStatus, };
+
+export type QaToolchainStatus = "checking" | "checked" | "failed";
 
 export type QaCompile = { status: QaCompileStatus, };
 

@@ -170,7 +170,7 @@ The app runs commands one at a time, and `open` fails with `busy` while an edit,
 still be writing to the current project.
 
 The state has `ready`, `workspace`, `error`, `activeFile`, `openFiles` (path, line count, `dirty`, `conflict`, and the
-text with `--text`), `unsavedChanges`, `recovery` (`edits` and `stranded`, each with the `id` that `recover` takes), `compile.status`, `diagnostics`, `pdf` (status, file, page count, current page) and
+text with `--text`), `unsavedChanges`, `recovery` (`edits` and `stranded`, each with the `id` that `recover` takes), `toolchain.status` (the search for LaTeX: `checking`, `checked` or `failed`), `compile.status`, `diagnostics`, `pdf` (status, file, page count, current page) and
 `window` (`visible`, `rendering`). The app can't compile yet, so `compile.status` is always `notCompiled` and
 `diagnostics` is empty for now. The types are `QaState` in `src/platform/bindings.ts`, generated from
 `crates/pendulum-core/src/qa.rs`.

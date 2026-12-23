@@ -811,6 +811,9 @@
           "$ref": "#/$defs/Recovery",
           "description": "What the recovery dialog offers."
         },
+        "toolchain": {
+          "$ref": "#/$defs/QaToolchain"
+        },
         "unsavedChanges": {
           "description": "Some open file has changes that are not saved.",
           "type": "boolean"
@@ -835,6 +838,7 @@
         "openFiles",
         "unsavedChanges",
         "recovery",
+        "toolchain",
         "compile",
         "diagnostics",
         "pdf",
@@ -854,6 +858,35 @@
         "text"
       ],
       "type": "object"
+    },
+    "QaToolchain": {
+      "additionalProperties": false,
+      "properties": {
+        "status": {
+          "$ref": "#/$defs/QaToolchainStatus"
+        }
+      },
+      "required": [
+        "status"
+      ],
+      "type": "object"
+    },
+    "QaToolchainStatus": {
+      "description": "The search for LaTeX that runs in the background for the open project.",
+      "oneOf": [
+        {
+          "enum": [
+            "checking",
+            "failed"
+          ],
+          "type": "string"
+        },
+        {
+          "const": "checked",
+          "description": "The search has finished, whether or not it found every program.",
+          "type": "string"
+        }
+      ]
     },
     "QaUiCommand": {
       "description": "A command the host asks the UI to run. Serialized as `{ \"command\": \"<name>\", \"args\": { ... } }`.\nThe UI answers each one with a [`QaReply`] carrying the same id.",

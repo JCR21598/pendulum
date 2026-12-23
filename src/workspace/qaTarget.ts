@@ -5,6 +5,7 @@ import { flushSync } from "react-dom";
 import { PlatformError, type QaRecoverAction, type QaState } from "../platform";
 import type { QaTarget } from "../qa/bridge";
 import { createEditorState, type EditorHandle } from "./EditorPane";
+import type { ToolchainState } from "./CompileSettings";
 import type { PdfHandle } from "./PdfPane";
 import type { Loaded, PdfProgress } from "./Workspace";
 
@@ -12,6 +13,8 @@ type LoadState = { status: "loading" } | { status: "error"; message: string } | 
 
 export interface WorkspaceParts {
   live: RefObject<{ load: LoadState; pdf: PdfProgress; activePath: string | null }>;
+  /** The search for LaTeX: whether it is under way, and its last result. */
+  toolchain: RefObject<{ checking: boolean; result: ToolchainState }>;
   editor: RefObject<EditorHandle | null>;
   pdf: RefObject<PdfHandle | null>;
   /** Show `path` in the editor. */
@@ -63,6 +66,7 @@ export function workspaceQaTarget(parts: WorkspaceParts): QaTarget {
         const { dirty, conflicts } = docs!.files();
         return { path, lines: doc.lines, dirty: dirty.has(path), conflict: conflicts.has(path), text: withText ? doc.toString() : null };
       });
+      const { checking, result } = parts.toolchain.current;
       const viewer = progress.status === "ready" ? parts.pdf.current?.viewer() : null;
       const state: QaState = {
         ready: load.status === "ready" && progress.status !== "loading",
@@ -72,6 +76,7 @@ export function workspaceQaTarget(parts: WorkspaceParts): QaTarget {
         openFiles,
         unsavedChanges: openFiles.some((file) => file.dirty),
         recovery: current?.recovery ?? { edits: [], stranded: [] },
+        toolchain: { status: checking ? "checking" : result === "error" ? "failed" : "checked" },
         compile: { status: "notCompiled" },
         diagnostics: [],
         pdf: {
