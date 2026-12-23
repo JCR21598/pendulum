@@ -120,8 +120,10 @@ pub enum Request {
     ProjectSetBuildTrust(TrustArgs),
     /// Find the local TeX installation (latexmk, engines, BibTeX, Biber, SyncTeX), probe each
     /// program's version without building anything, and check it against the project's settings.
+    /// The reply only says that this started; how it goes comes as `toolchain.*` events
+    /// ([`ProjectEvent`]). An earlier check that is still running is stopped.
     #[serde(rename = "toolchain.detect")]
-    ToolchainDetect,
+    ToolchainDetect(TaskArgs),
     /// Take part in closing the app: the host asks the UI before it closes, so unsaved changes can
     /// be saved first. See [`CloseStep`].
     #[serde(rename = "app.close")]
@@ -180,6 +182,13 @@ pub struct TrustArgs {
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS, JsonSchema)]
 #[serde(deny_unknown_fields)]
+pub struct TaskArgs {
+    /// The UI's number for this task, which its events carry: another one each time.
+    pub task: u32,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS, JsonSchema)]
+#[serde(deny_unknown_fields)]
 pub struct CloseArgs {
     pub step: CloseStep,
 }
@@ -215,7 +224,6 @@ pub enum Response {
     /// A file was written.
     Written(WrittenFile),
     Recovery(Recovery),
-    Toolchain(ToolchainStatus),
     Folder(FolderListing),
     RecentProjects(Vec<RecentProject>),
     /// The user closed the folder picker without choosing a folder.
@@ -286,6 +294,40 @@ pub struct WrittenFile {
 pub struct Recovery {
     pub edits: Vec<RecoveryEdit>,
     pub stranded: Vec<StrandedEntry>,
+}
+
+/// What the core tells the UI about background work, unasked. It says which session the work belongs
+/// to, and which task of it; none is sent once the session has ended or the task was replaced, but
+/// one may still be on its way then, so the UI looks too.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS, JsonSchema)]
+pub struct SessionEvent {
+    pub session: SessionId,
+    /// The number the UI gave the task when it started it.
+    pub task: u32,
+    pub event: ProjectEvent,
+}
+
+/// Serialized as `{ "kind": "<name>", "data": { ... } }`. Every task ends with exactly one event
+/// that says how it went, unless it is cancelled.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS, JsonSchema)]
+#[serde(tag = "kind", content = "data")]
+pub enum ProjectEvent {
+    /// `toolchain.detect` is under way.
+    #[serde(rename = "toolchain.progress")]
+    ToolchainProgress(ToolchainProgress),
+    /// `toolchain.detect` is done.
+    #[serde(rename = "toolchain.detected")]
+    ToolchainDetected(ToolchainStatus),
+    /// `toolchain.detect` could not be done. A missing or broken installation is not a failure.
+    #[serde(rename = "toolchain.failed")]
+    ToolchainFailed(CoreError),
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS, JsonSchema)]
+pub struct ToolchainProgress {
+    /// How many of the programs found have answered, or failed to.
+    pub checked: u32,
+    pub total: u32,
 }
 
 /// What a transport sends back: JSON, or raw bytes for binary payloads such as PDFs.
@@ -406,7 +448,7 @@ impl Request {
                 Ok(())
             }
             Request::WorkspaceOpen
-            | Request::ToolchainDetect
+            | Request::ToolchainDetect(_)
             | Request::ProjectSetBuildTrust(_)
             | Request::ProjectChoose
             | Request::ProjectRecent

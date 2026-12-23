@@ -1,7 +1,7 @@
 //! The command contract: what the UI may send, and what is rejected before any handler runs.
 
 use pendulum_core::contract::{
-    FileArgs, MAX_CONTENT_REQUEST_BYTES, MAX_PATH_BYTES, MAX_REQUEST_BYTES, Request, TextFile, parse_request,
+    FileArgs, MAX_CONTENT_REQUEST_BYTES, MAX_PATH_BYTES, MAX_REQUEST_BYTES, Request, TaskArgs, TextFile, parse_request,
 };
 use pendulum_core::error::ErrorCode;
 use pendulum_core::files::MAX_TEXT_BYTES;
@@ -22,7 +22,10 @@ fn accepts_every_documented_command() {
         parse_request(json!({ "command": "file.readPdf", "args": { "path": "main.pdf" } })).unwrap(),
         Request::FileReadPdf(FileArgs { path: "main.pdf".into() })
     );
-    assert_eq!(parse_request(json!({ "command": "toolchain.detect" })).unwrap(), Request::ToolchainDetect);
+    assert_eq!(
+        parse_request(json!({ "command": "toolchain.detect", "args": { "task": 3 } })).unwrap(),
+        Request::ToolchainDetect(TaskArgs { task: 3 })
+    );
     let report = parse_request(json!({
         "command": "diagnostics.report",
         "args": { "event": "ready", "metrics": { "startup.readyMs": 412.5 } }
@@ -95,7 +98,10 @@ fn rejects_qa_replies_with_both_or_neither_outcome() {
 
 #[test]
 fn rejects_unknown_commands() {
-    assert_eq!(code_of(json!({ "command": "process.spawn", "args": { "program": "sh" } })), ErrorCode::InvalidRequest);
+    assert_eq!(
+        code_of(json!({ "command": "process.spawn", "args": { "task": 1, "program": "sh" } })),
+        ErrorCode::InvalidRequest
+    );
     assert_eq!(code_of(json!({ "command": "file.write", "args": { "path": "x" } })), ErrorCode::InvalidRequest);
     assert_eq!(code_of(json!({ "command": "qa.state", "args": { "text": true } })), ErrorCode::InvalidRequest);
     assert_eq!(code_of(json!({ "command": "" })), ErrorCode::InvalidRequest);
@@ -115,9 +121,9 @@ fn rejects_unknown_fields_at_every_level() {
         code_of(json!({ "command": "file.readText", "args": { "path": "main.tex", "mode": "w" } })),
         ErrorCode::InvalidRequest
     );
-    // A no-argument command must not smuggle arguments, e.g. a program for toolchain.detect.
+    // A command must not smuggle arguments, e.g. a program for toolchain.detect.
     assert_eq!(
-        code_of(json!({ "command": "toolchain.detect", "args": { "program": "sh" } })),
+        code_of(json!({ "command": "toolchain.detect", "args": { "task": 1, "program": "sh" } })),
         ErrorCode::InvalidRequest
     );
 }

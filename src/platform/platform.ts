@@ -5,9 +5,9 @@ import type {
   RecentProject,
   Recovery,
   RecoveryWrite,
+  SessionEvent,
   SettingsUpdate,
   TextFile,
-  ToolchainStatus,
   WorkspaceInfo,
   WrittenFile,
 } from "./bindings";
@@ -87,7 +87,16 @@ export interface ProjectPlatform {
   updateSettings(update: SettingsUpdate): Promise<WorkspaceInfo>;
   /** Trust the open project's own build settings, or stop. Kept on this computer only. */
   setBuildTrust(trusted: boolean): Promise<WorkspaceInfo>;
-  detectToolchain(): Promise<ToolchainStatus>;
+  /**
+   * Start checking the TeX installation, in place of a check still under way. Resolves once it has
+   * started; how it goes comes as `toolchain.*` events with this `task` number, a new one each time.
+   */
+  detectToolchain(task: number): Promise<void>;
+  /**
+   * From now on, call `handler` with what the core says about background work of this session, and
+   * of no other. Returns a function that stops listening.
+   */
+  onEvent(handler: (event: SessionEvent) => void): () => void;
 }
 
 /** Core error codes, plus failures of the transport itself and replies the UI can't use. */

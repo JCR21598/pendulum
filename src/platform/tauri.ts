@@ -1,4 +1,4 @@
-import type { CloseStep, Request, Response } from "./bindings";
+import type { CloseStep, ProjectEvent, Request, Response, SessionEvent } from "./bindings";
 import { isErrorCode } from "./errors";
 import { type DiagnosticsMode, type Platform, PlatformError, type ProjectPlatform } from "./platform";
 
@@ -44,6 +44,24 @@ function expectPdf(reply: unknown): Uint8Array {
 
 /** The event the desktop host sends the page when the user quits or closes the window. */
 const CLOSE_REQUESTED = "pendulum:close-requested";
+
+/** The event the desktop host sends the page with a {@link SessionEvent} as its `detail`. */
+const SESSION_EVENT = "pendulum:session-event";
+
+/** Every kind of event the core can send. Doesn't compile while one is missing. */
+const EVENT_KINDS: Record<ProjectEvent["kind"], true> = {
+  "toolchain.progress": true,
+  "toolchain.detected": true,
+  "toolchain.failed": true,
+};
+
+function isSessionEvent(detail: unknown): detail is SessionEvent {
+  if (typeof detail !== "object" || detail === null) return false;
+  const { session, task, event } = detail as Partial<Record<keyof SessionEvent, unknown>>;
+  if (typeof session !== "number" || typeof task !== "number" || typeof event !== "object" || event === null) return false;
+  const { kind } = event as { kind?: unknown };
+  return typeof kind === "string" && Object.hasOwn(EVENT_KINDS, kind);
+}
 
 /**
  * The platform over Tauri IPC: every call is one `core_call` carrying a typed {@link Request}, and
@@ -114,8 +132,16 @@ export function createTauriPlatform(invoke: Invoke, diagnostics: DiagnosticsMode
       async setBuildTrust(trusted) {
         return expectKind(await call({ command: "project.setBuildTrust", args: { trusted } }), "workspace").data;
       },
-      async detectToolchain() {
-        return expectKind(await call({ command: "toolchain.detect" }), "toolchain").data;
+      async detectToolchain(task) {
+        expectKind(await call({ command: "toolchain.detect", args: { task } }), "ack");
+      },
+      onEvent(handler) {
+        const listener = ({ detail }: CustomEvent<unknown>) => {
+          if (!isSessionEvent(detail)) console.error("The core sent an event the UI doesn't know:", detail);
+          else if (detail.session === session) handler(detail);
+        };
+        window.addEventListener(SESSION_EVENT, listener as EventListener);
+        return () => window.removeEventListener(SESSION_EVENT, listener as EventListener);
       },
     };
   };

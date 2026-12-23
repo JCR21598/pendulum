@@ -1,6 +1,6 @@
 // Generated from crates/pendulum-core by `npm run contract`. Do not edit by hand.
 
-export type Request = { "command": "workspace.open" } | { "command": "file.readText", "args": FileArgs } | { "command": "file.readPdf", "args": FileArgs } | { "command": "file.writeText", "args": TextFile } | { "command": "file.writeCopy", "args": CopyArgs } | { "command": "folder.list", "args": FileArgs } | { "command": "file.create", "args": FileArgs } | { "command": "folder.create", "args": FileArgs } | { "command": "entry.move", "args": MoveArgs } | { "command": "entry.trash", "args": FileArgs } | { "command": "entry.putBack", "args": IdArgs } | { "command": "recovery.list" } | { "command": "recovery.read", "args": IdArgs } | { "command": "recovery.write", "args": RecoveryWrite } | { "command": "recovery.discard", "args": IdArgs } | { "command": "project.choose" } | { "command": "project.recent" } | { "command": "project.openRecent", "args": ProjectArgs } | { "command": "project.forgetRecent", "args": ProjectArgs } | { "command": "project.updateSettings", "args": SettingsUpdate } | { "command": "project.setBuildTrust", "args": TrustArgs } | { "command": "toolchain.detect" } | { "command": "app.close", "args": CloseArgs } | { "command": "diagnostics.report", "args": DiagnosticsReport } | { "command": "qa.reply", "args": QaReply };
+export type Request = { "command": "workspace.open" } | { "command": "file.readText", "args": FileArgs } | { "command": "file.readPdf", "args": FileArgs } | { "command": "file.writeText", "args": TextFile } | { "command": "file.writeCopy", "args": CopyArgs } | { "command": "folder.list", "args": FileArgs } | { "command": "file.create", "args": FileArgs } | { "command": "folder.create", "args": FileArgs } | { "command": "entry.move", "args": MoveArgs } | { "command": "entry.trash", "args": FileArgs } | { "command": "entry.putBack", "args": IdArgs } | { "command": "recovery.list" } | { "command": "recovery.read", "args": IdArgs } | { "command": "recovery.write", "args": RecoveryWrite } | { "command": "recovery.discard", "args": IdArgs } | { "command": "project.choose" } | { "command": "project.recent" } | { "command": "project.openRecent", "args": ProjectArgs } | { "command": "project.forgetRecent", "args": ProjectArgs } | { "command": "project.updateSettings", "args": SettingsUpdate } | { "command": "project.setBuildTrust", "args": TrustArgs } | { "command": "toolchain.detect", "args": TaskArgs } | { "command": "app.close", "args": CloseArgs } | { "command": "diagnostics.report", "args": DiagnosticsReport } | { "command": "qa.reply", "args": QaReply };
 
 export type FileArgs = { 
 /**
@@ -52,6 +52,12 @@ path: string, };
 
 export type TrustArgs = { trusted: boolean, };
 
+export type TaskArgs = { 
+/**
+ * The UI's number for this task, which its events carry: another one each time.
+ */
+task: number, };
+
 export type SettingsUpdate = { mainFile: string | null, engine: Engine | null, bibliography: Bibliography | null, };
 
 export type CloseArgs = { step: CloseStep, };
@@ -68,7 +74,7 @@ event: string,
  */
 metrics: { [key in string]: number }, };
 
-export type Response = { "kind": "workspace", "data": WorkspaceInfo } | { "kind": "text", "data": TextFile } | { "kind": "written", "data": WrittenFile } | { "kind": "recovery", "data": Recovery } | { "kind": "toolchain", "data": ToolchainStatus } | { "kind": "folder", "data": FolderListing } | { "kind": "recentProjects", "data": Array<RecentProject> } | { "kind": "cancelled" } | { "kind": "ack" };
+export type Response = { "kind": "workspace", "data": WorkspaceInfo } | { "kind": "text", "data": TextFile } | { "kind": "written", "data": WrittenFile } | { "kind": "recovery", "data": Recovery } | { "kind": "folder", "data": FolderListing } | { "kind": "recentProjects", "data": Array<RecentProject> } | { "kind": "cancelled" } | { "kind": "ack" };
 
 export type WorkspaceInfo = { 
 /**
@@ -286,6 +292,20 @@ program: Program | null,
 message: string, };
 
 export type Severity = "error" | "warning";
+
+export type SessionEvent = { session: number, 
+/**
+ * The number the UI gave the task when it started it.
+ */
+task: number, event: ProjectEvent, };
+
+export type ProjectEvent = { "kind": "toolchain.progress", "data": ToolchainProgress } | { "kind": "toolchain.detected", "data": ToolchainStatus } | { "kind": "toolchain.failed", "data": CoreError };
+
+export type ToolchainProgress = { 
+/**
+ * How many of the programs found have answered, or failed to.
+ */
+checked: number, total: number, };
 
 export type CoreError = { code: ErrorCode, 
 /**

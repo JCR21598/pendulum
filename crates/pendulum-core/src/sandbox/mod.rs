@@ -279,6 +279,11 @@ pub fn plain_path(path: &Path) -> PathBuf {
 /// Check that builds can be isolated here, by trying it: a sandboxed program must be able to read
 /// a file it was given and unable to read the one next to it.
 pub fn check() -> Result<(), CoreError> {
+    check_until(&AtomicBool::new(false))
+}
+
+/// [`check`], given up with an error when `cancel` is set.
+pub fn check_until(cancel: &AtomicBool) -> Result<(), CoreError> {
     platform::check_support()?;
     let broken = |why: &str| CoreError::from(Unavailable::new(IsolationCapability::Files, why));
     let setup = |_| broken("A temporary folder for the check could not be created.");
@@ -292,7 +297,7 @@ pub fn check() -> Result<(), CoreError> {
     let job = Job { program, args, cwd: given.clone(), env: platform::base_env() };
     let access = Access { inputs: vec![given], ..Access::default() };
     let limits = Limits { time: Duration::from_secs(20), ..Limits::default() };
-    let done = run(&job, &access, &limits, &AtomicBool::new(false)).map_err(|e| match e.code {
+    let done = run(&job, &access, &limits, cancel).map_err(|e| match e.code {
         // Already names what is missing.
         ErrorCode::IsolationUnavailable => e,
         _ => broken(&format!("The sandbox could not be started ({}).", e.message)),

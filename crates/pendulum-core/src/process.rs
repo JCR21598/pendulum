@@ -17,7 +17,8 @@ use serde::{Deserialize, Serialize};
 use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
-use std::sync::mpsc;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, mpsc};
 use std::time::{Duration, Instant};
 use ts_rs::TS;
 
@@ -115,17 +116,42 @@ pub fn authorize(program: &str, args: &[&str]) -> Result<Invocation, CoreError> 
     Ok(Invocation { program: *program, args: args.iter().map(|a| a.to_string()).collect() })
 }
 
-/// Where the core looks for tools, and how long it lets them run.
+/// Tells work under way to stop. Clones share the signal, which can't be taken back.
+#[derive(Debug, Clone, Default)]
+pub struct CancelToken(Arc<AtomicBool>);
+
+impl CancelToken {
+    pub fn cancel(&self) {
+        self.0.store(true, Ordering::SeqCst);
+    }
+
+    pub fn is_cancelled(&self) -> bool {
+        self.0.load(Ordering::SeqCst)
+    }
+
+    /// The signal itself, as builds take it.
+    pub fn flag(&self) -> &AtomicBool {
+        &self.0
+    }
+
+    /// Whether these are clones of each other.
+    pub(crate) fn same(&self, other: &Self) -> bool {
+        Arc::ptr_eq(&self.0, &other.0)
+    }
+}
+
+/// Where the core looks for tools, how long it lets them run, and what stops them before that.
 #[derive(Debug, Clone)]
 pub struct ToolchainSearch {
     pub dirs: Vec<PathBuf>,
     pub timeout: Duration,
+    pub cancel: CancelToken,
 }
 
 impl ToolchainSearch {
     /// The timeout allows for Biber, a packed Perl program that unpacks itself on its first run.
     pub fn new(dirs: Vec<PathBuf>) -> Self {
-        Self { dirs, timeout: Duration::from_secs(20) }
+        Self { dirs, timeout: Duration::from_secs(20), cancel: CancelToken::default() }
     }
 
     /// `PATH` plus the usual TeX install folders. Desktop apps on macOS don't get the login shell's
@@ -220,7 +246,9 @@ pub fn run_at(exe: &Path, invocation: &Invocation, search: &ToolchainSearch) -> 
 /// Have Biber unpack itself into `dir`, which it does before it prints its version.
 #[cfg(windows)]
 pub(crate) fn print_version_unpacking_to(biber: &Path, dir: &Path) -> Result<String, CoreError> {
-    let search = ToolchainSearch { dirs: Vec::new(), timeout: Duration::from_secs(120) };
+    // Not cancelled with the project it was needed for: every project uses the result, which is made
+    // only once, and stopping halfway would count as Biber not working.
+    let search = ToolchainSearch { timeout: Duration::from_secs(120), ..ToolchainSearch::new(Vec::new()) };
     run_program(biber, "biber", &["--version"], &[("PAR_GLOBAL_TMPDIR", dir)], &search)
 }
 
@@ -267,6 +295,10 @@ fn run_program(
     search: &ToolchainSearch,
 ) -> Result<String, CoreError> {
     let failed = |why: String| CoreError::new(ErrorCode::ProcessFailed, why);
+    let cancelled = || failed(format!("{name} was stopped"));
+    if search.cancel.is_cancelled() {
+        return Err(cancelled());
+    }
     let mut cmd = Command::new(exe);
     cmd.args(args).env_clear().stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::null());
     // Not wherever the app was started: Windows locks the folder a program runs in until it ends.
@@ -303,6 +335,10 @@ fn run_program(
     let status = loop {
         match child.try_wait() {
             Ok(Some(status)) => break status,
+            Ok(None) if search.cancel.is_cancelled() => {
+                kill_tree(&mut child);
+                return Err(cancelled());
+            }
             Ok(None) if Instant::now() >= deadline => {
                 kill_tree(&mut child);
                 return Err(failed(format!("{name} timed out")));
@@ -315,8 +351,18 @@ fn run_program(
         }
     };
     // Grandchildren may still hold stdout open; don't wait on them past the deadline.
-    let remaining = deadline.saturating_duration_since(Instant::now()).max(Duration::from_millis(100));
-    let out = rx.recv_timeout(remaining).unwrap_or_default();
+    let deadline = deadline.max(Instant::now() + Duration::from_millis(100));
+    let out = loop {
+        match rx.recv_timeout(Duration::from_millis(10)) {
+            Ok(out) => break out,
+            Err(mpsc::RecvTimeoutError::Timeout) if search.cancel.is_cancelled() => {
+                kill_tree(&mut child);
+                return Err(cancelled());
+            }
+            Err(mpsc::RecvTimeoutError::Timeout) if Instant::now() < deadline => {}
+            Err(_) => break Vec::new(),
+        }
+    };
     if !status.success() {
         return Err(failed(format!("{name} exited with {status}")));
     }

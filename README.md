@@ -216,7 +216,8 @@ docs/                    spikes, performance reports and QA window evidence
 ## How the UI reaches the platform
 
 The UI never touches files or processes itself. Components call the `Platform` interface in `src/platform/`, which
-sends every request as one typed IPC command, `core_call`, carrying `{ command, args }`. The Rust core:
+sends every request as one typed IPC command, `core_call`, carrying `{ command, args }` and the project session it
+belongs to (see below). The Rust core:
 
 - **validates** each payload against the contract in `crates/pendulum-core/src/contract.rs`: unknown commands,
   unknown or missing fields, wrong types and oversized requests are rejected before anything runs;
@@ -245,6 +246,26 @@ crate, called from Rust), and the content security policy
 allows no network access. The contract is transport-agnostic: the TypeScript types (`src/platform/bindings.ts`) and
 a JSON Schema (`crates/pendulum-core/schema/contract.schema.json`) are generated from the Rust types, and tests fail
 when either is stale.
+
+### Project sessions and background work
+
+Each time a project is opened, that opening is a **session** with an id of its own, also when it is the same folder
+again. The id comes with the workspace description, and it is what ties work to the project it was started for:
+
+- **Commands** about the open project (`platform.project(session)` in the UI) carry the id. The core refuses one from a
+  session that has ended with `sessionEnded` and does nothing, since the same path may now name another file.
+- **Background work**, such as looking for TeX, runs as a task of the session in the core (`session.rs`). The command
+  that starts it returns at once, and the task reports through typed events (`ProjectEvent` in `contract.rs`) that carry
+  the session and a task number. Opening a project, starting the same kind of task again or quitting cancels the task,
+  stops the programs it runs and sends nothing more from it.
+- **In the UI**, a `ProjectSession` (`src/workspace/session.ts`) is the open project's session. Work compares it with the
+  current one after each wait, and ending it unsubscribes everything that listens through it.
+
+To add background work: add its events to `ProjectEvent` and a `TaskKind`, start it with `Session::start`, and run
+`npm run contract`. The type checker then points at every place in the UI that has to decide about the new events. A new
+`ErrorCode` works the same way (`src/platform/errors.ts`).
+
+The one step that isn't cancelled is unpacking Biber on Windows (see below), because every project uses the result.
 
 ## How builds are isolated
 

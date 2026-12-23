@@ -1,7 +1,9 @@
 //! The dispatcher end to end: raw JSON in, typed reply or typed error out. This is the single
 //! entry point every transport (Tauri IPC today) calls.
 
-use pendulum_core::contract::{CloseStep, DiagnosticsReport, Reply, Response, WrittenFile};
+use pendulum_core::contract::{
+    CloseStep, DiagnosticsReport, ProjectEvent, Reply, Response, SessionEvent, ToolchainProgress, WrittenFile,
+};
 use pendulum_core::dispatch::{Core, CoreConfig};
 use pendulum_core::error::ErrorCode;
 use pendulum_core::files::version_of;
@@ -10,6 +12,7 @@ use pendulum_core::toolchain::ToolState;
 use serde_json::json;
 use std::fs;
 use std::sync::{Arc, Mutex};
+use std::time::Duration;
 
 struct Fixture {
     _project: tempfile::TempDir,
@@ -114,10 +117,18 @@ fn rejects_unauthorized_file_requests() {
 #[test]
 fn toolchain_detection_reports_missing_tools_without_failing() {
     let f = fixture();
-    let core = Core::new(f.config.clone()).unwrap();
-    let Response::Toolchain(status) = json_reply(send(&core, json!({ "command": "toolchain.detect" })).unwrap()) else {
-        panic!("wrong response kind")
-    };
+    let (tx, events) = std::sync::mpsc::channel();
+    let tx = Mutex::new(tx);
+    let core = Core::new(f.config.clone())
+        .unwrap()
+        .with_events(Box::new(move |event| tx.lock().unwrap().send(event.clone()).unwrap()));
+    let reply = send(&core, json!({ "command": "toolchain.detect", "args": { "task": 5 } }));
+    assert_eq!(json_reply(reply.unwrap()), Response::Ack);
+
+    let next = || events.recv_timeout(Duration::from_secs(60)).unwrap();
+    let none = ProjectEvent::ToolchainProgress(ToolchainProgress { checked: 0, total: 0 });
+    assert_eq!(next(), SessionEvent { session: core.session(), task: 5, event: none });
+    let ProjectEvent::ToolchainDetected(status) = next().event else { panic!("wrong event") };
     assert!(!status.compatible);
     assert!(status.tools.iter().all(|t| t.state == ToolState::Missing));
     assert_eq!(status.issues.len(), 1);

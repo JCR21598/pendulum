@@ -13,6 +13,8 @@ use serde_json::{Value, json};
 use std::fs;
 use std::path::Path;
 
+mod support;
+
 const MAIN: &str = "\\documentclass{article}";
 
 fn project() -> tempfile::TempDir {
@@ -101,7 +103,8 @@ fn project_request(command: &str) -> Value {
         "recovery.write" => json!({ "id": id, "path": "main.tex", "text": "late", "version": version }),
         "project.updateSettings" => json!({ "mainFile": null, "engine": "lualatex", "bibliography": null }),
         "project.setBuildTrust" => json!({ "trusted": true }),
-        "recovery.list" | "toolchain.detect" => return json!({ "command": command }),
+        "toolchain.detect" => json!({ "task": 1 }),
+        "recovery.list" => return json!({ "command": command }),
         other => panic!("{other} is new: add it here, or to APP_COMMANDS if it isn't about the open project"),
     };
     json!({ "command": command, "args": args })
@@ -159,4 +162,156 @@ fn unsaved_text_of_an_ended_session_can_still_be_discarded() {
     core.open_project(config(a.path())).unwrap();
     let left = core.handle_value(Some(opened(&core)), json!({ "command": "recovery.list" })).unwrap();
     assert!(matches!(left, Reply::Json(Response::Recovery(r)) if r.edits.is_empty()));
+}
+
+/// Background work, with TeX programs that hang until they are stopped.
+#[cfg(unix)]
+mod tasks {
+    use super::*;
+    use crate::support;
+    use pendulum_core::contract::{ProjectEvent, SessionEvent};
+    use std::path::PathBuf;
+    use std::sync::Mutex;
+    use std::sync::mpsc::{Receiver, channel};
+    use std::time::{Duration, Instant};
+
+    const LIMIT: Duration = Duration::from_secs(20);
+
+    struct Machine {
+        project: tempfile::TempDir,
+        bin: tempfile::TempDir,
+        core: Core,
+        events: Receiver<SessionEvent>,
+    }
+
+    /// A latexmk that notes its process id and then hangs, with a child of its own that does too.
+    fn machine() -> Machine {
+        let (project, bin) = (project(), tempfile::tempdir().unwrap());
+        support::write_script(&bin.path().join("latexmk"), "/bin/sleep 300 &\necho $$ $! > \"$0.$$.pids\"\nwait");
+        let mut search = ToolchainSearch::new(vec![bin.path().to_path_buf()]);
+        search.timeout = Duration::from_secs(300);
+        let (tx, events) = channel();
+        let tx = Mutex::new(tx);
+        let core = Core::new(CoreConfig::for_folder(project.path(), search))
+            .unwrap()
+            .with_events(Box::new(move |event| tx.lock().unwrap().send(event.clone()).unwrap()));
+        Machine { project, bin, core, events }
+    }
+
+    impl Machine {
+        fn detect(&self, task: u32) {
+            let request = json!({ "command": "toolchain.detect", "args": { "task": task } });
+            support::starting(|| {
+                self.core.handle_value(Some(self.core.session()), request).unwrap();
+                self.wait_for(|| !self.started().is_empty());
+            });
+        }
+
+        fn wait_for(&self, done: impl Fn() -> bool) {
+            let started = Instant::now();
+            while !done() {
+                assert!(started.elapsed() < LIMIT, "took too long");
+                std::thread::sleep(Duration::from_millis(5));
+            }
+        }
+
+        /// The process ids each hanging program noted, by the file they are in.
+        fn started(&self) -> Vec<(PathBuf, Vec<i32>)> {
+            let files = fs::read_dir(self.bin.path()).unwrap().map(|e| e.unwrap().path());
+            files
+                .filter(|p| p.extension().is_some_and(|e| e == "pids"))
+                .map(|p| (p.clone(), fs::read_to_string(p).unwrap()))
+                .filter(|(_, text)| text.ends_with('\n'))
+                .map(|(p, text)| (p, text.split_whitespace().map(|pid| pid.parse().unwrap()).collect()))
+                .collect()
+        }
+
+        /// Wait until every program started so far is gone, with its child, and forget them.
+        fn assert_all_stopped(&self) {
+            for (file, pids) in self.started() {
+                assert_eq!(pids.len(), 2);
+                // SAFETY: signal 0 only asks whether the process is there.
+                self.wait_for(|| pids.iter().all(|pid| unsafe { libc::kill(*pid, 0) } != 0));
+                fs::remove_file(file).unwrap();
+            }
+        }
+
+        fn reopen(&self) {
+            self.core.open_project(config(self.project.path())).unwrap();
+        }
+    }
+
+    fn finished(event: &SessionEvent) -> bool {
+        !matches!(event.event, ProjectEvent::ToolchainProgress(_))
+    }
+
+    #[test]
+    fn opening_a_project_again_stops_its_background_work() {
+        let m = machine();
+        let old = m.core.session();
+        m.detect(1);
+        assert_eq!(m.core.running_tasks(), 1);
+        m.reopen();
+        assert!(m.core.shut_down(LIMIT));
+        m.assert_all_stopped();
+        assert_eq!(m.core.running_tasks(), 0);
+        let events: Vec<_> = m.events.try_iter().collect();
+        assert!(events.iter().all(|e| e.session == old && !finished(e)), "{events:?}");
+    }
+
+    #[test]
+    fn many_openings_leave_no_programs_or_tasks_behind() {
+        let m = machine();
+        for task in 1..=5 {
+            m.core
+                .open_project(CoreConfig {
+                    toolchain: ToolchainSearch {
+                        timeout: LIMIT * 10,
+                        ..ToolchainSearch::new(vec![m.bin.path().into()])
+                    },
+                    ..config(m.project.path())
+                })
+                .unwrap();
+            m.detect(task);
+            m.reopen();
+            m.assert_all_stopped();
+        }
+        m.wait_for(|| m.core.running_tasks() == 0);
+        assert!(!m.events.try_iter().any(|e| finished(&e)));
+    }
+
+    #[test]
+    fn checking_again_stops_the_check_before_it() {
+        let m = machine();
+        m.detect(1);
+        let first = m.started();
+        // From now on latexmk answers.
+        support::write_script(&m.bin.path().join("latexmk"), "echo 'Version 4.87'");
+        let request = json!({ "command": "toolchain.detect", "args": { "task": 2 } });
+        support::starting(|| {
+            m.core.handle_value(Some(m.core.session()), request).unwrap();
+            let last = loop {
+                let event = m.events.recv_timeout(LIMIT).unwrap();
+                if finished(&event) {
+                    break event;
+                }
+            };
+            assert_eq!(last.task, 2);
+            assert!(matches!(last.event, ProjectEvent::ToolchainDetected(_)), "{last:?}");
+        });
+        assert_eq!(m.started(), first);
+        m.assert_all_stopped();
+        m.wait_for(|| m.core.running_tasks() == 0);
+        assert!(m.events.try_recv().is_err());
+    }
+
+    #[test]
+    fn shutting_down_stops_everything_and_starts_nothing_more() {
+        let m = machine();
+        m.detect(1);
+        assert!(m.core.shut_down(LIMIT));
+        m.assert_all_stopped();
+        let request = json!({ "command": "toolchain.detect", "args": { "task": 2 } });
+        assert_eq!(code(m.core.handle_value(Some(m.core.session()), request)), Some(ErrorCode::SessionEnded));
+    }
 }

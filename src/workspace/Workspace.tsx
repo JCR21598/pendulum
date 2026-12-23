@@ -15,7 +15,7 @@ import {
 } from "../platform";
 import type { QaTarget } from "../qa/bridge";
 import { Autosave, AUTOSAVE_TIMINGS, type AutosaveTimings } from "./autosave";
-import { CompileSettingsDialog, ToolchainBadge, type ToolchainState } from "./CompileSettings";
+import { CompileSettingsDialog, ToolchainBadge } from "./CompileSettings";
 import { ClosingDialog, ConfirmDialog, PathDialog, SaveChangesDialog } from "./dialogs";
 import { Documents, NO_OPEN_FILES, type OpenFiles, type TakeTurn, type WriteText } from "./documents";
 import { createEditorState, EditorPane, type EditorHandle, relabelEditorState } from "./EditorPane";
@@ -31,6 +31,7 @@ import { FileTree, type TreeCommand, type TreeHandle } from "./tree/FileTree";
 import { isWithin, joinPath, nameOf, parentOf, rebase } from "./tree/paths";
 import { useProjectTree } from "./tree/useProjectTree";
 import { type ClosingWork, useClosing } from "./useClosing";
+import { useToolchain } from "./useToolchain";
 
 export interface LoadTimings {
   workspaceMs: number;
@@ -303,11 +304,6 @@ export function Workspace({ timings = AUTOSAVE_TIMINGS }: { timings?: AutosaveTi
   const [generation, setGeneration] = useState(0);
   const [activePath, setActivePath] = useState<string | null>(null);
   const [selected, setSelected] = useState<string | null>(null);
-  const [toolchain, setToolchain] = useState<ToolchainState>(null);
-  /** The toolchain is being detected again; `toolchain` is the last result until then. */
-  const [checkingToolchain, setCheckingToolchain] = useState(false);
-  /** Bumped to detect the toolchain again: its problems depend on the project's settings. */
-  const [toolchainCheck, setToolchainCheck] = useState(0);
   const [dialog, setDialog] = useState<Dialog | null>(null);
   const [dialogError, setDialogError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
@@ -356,6 +352,8 @@ export function Workspace({ timings = AUTOSAVE_TIMINGS }: { timings?: AutosaveTi
   const storage = useLayoutStorage();
   const layout = useDefaultLayout({ id: "pendulum.workspace.v2", panelIds: ["files", "editor", "preview"], storage });
   const tree = useProjectTree(openSession);
+  // Its problems depend on the project's settings, so changing those checks it again.
+  const { recheck: recheckToolchain, ...toolchain } = useToolchain(openSession);
 
   const commands = useRef<FileCommands>({ modal: false, save() {}, saveAll() {}, closeTab() {}, cycleTab() {} });
   useWorkspaceKeys(treeRef, tabsRef, editorRef, pdfRef, commands);
@@ -418,20 +416,6 @@ export function Workspace({ timings = AUTOSAVE_TIMINGS }: { timings?: AutosaveTi
     };
   }, [platform, generation]);
 
-  useEffect(() => {
-    if (!openSession) return;
-    let cancelled = false;
-    const settle = (result: ToolchainState) => {
-      if (cancelled) return;
-      setToolchain(result);
-      setCheckingToolchain(false);
-    };
-    openSession.core.detectToolchain().then(settle, () => settle("error"));
-    return () => {
-      cancelled = true;
-    };
-  }, [openSession, toolchainCheck]);
-
   const loaded = state.status === "ready" ? state.loaded : null;
 
   const activate = useCallback((path: string | null) => {
@@ -446,12 +430,6 @@ export function Workspace({ timings = AUTOSAVE_TIMINGS }: { timings?: AutosaveTi
     const next: LoadState = { status: "ready", loaded: patch(current.loaded) };
     live.current.load = next;
     setState((prev) => (prev.status === "ready" ? next : prev));
-  }, []);
-
-  /** Detect the toolchain again. The last result stays until the new one is in. */
-  const recheckToolchain = useCallback(() => {
-    setCheckingToolchain(true);
-    setToolchainCheck((n) => n + 1);
   }, []);
 
   /**
@@ -1343,7 +1321,7 @@ export function Workspace({ timings = AUTOSAVE_TIMINGS }: { timings?: AutosaveTi
           />
           {/* Without a project there is nothing to check for. */}
           {state.status !== "error" && (
-            <ToolchainBadge status={checkingToolchain ? null : toolchain} onOpen={openCompileSettings} />
+            <ToolchainBadge status={toolchain.checking ? null : toolchain.result} onOpen={openCompileSettings} />
           )}
         </div>
       </header>
@@ -1548,8 +1526,9 @@ export function Workspace({ timings = AUTOSAVE_TIMINGS }: { timings?: AutosaveTi
       {dialog?.kind === "compile" && loaded && (
         <CompileSettingsDialog
           info={loaded.info}
-          toolchain={toolchain}
-          checking={checkingToolchain}
+          toolchain={toolchain.result}
+          checking={toolchain.checking}
+          progress={toolchain.progress}
           busy={busy}
           error={dialogError}
           onSave={saveCompileSettings}

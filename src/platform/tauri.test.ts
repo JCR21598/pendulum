@@ -1,5 +1,6 @@
+import { readFileSync } from "node:fs";
 import { describe, expect, it, vi } from "vitest";
-import type { Request, Response } from "./bindings";
+import type { Request, Response, SessionEvent } from "./bindings";
 import { PlatformError } from "./platform";
 import { sampleWorkspace } from "../test/fakePlatform";
 import { createTauriPlatform, type Invoke } from "./tauri";
@@ -225,5 +226,59 @@ describe("Tauri platform adapter", () => {
     stop();
     window.dispatchEvent(new Event("pendulum:close-requested"));
     expect(handler).toHaveBeenCalledTimes(1);
+  });
+
+  it("starts a toolchain check under the number its events will carry", async () => {
+    const { invoke, calls } = fakeInvoke(() => ({ kind: "ack" }));
+    await expect(createTauriPlatform(invoke, "off").project(7).detectToolchain(3)).resolves.toBeUndefined();
+    expect(calls).toEqual([["core_call", { session: 7, request: { command: "toolchain.detect", args: { task: 3 } } }]]);
+  });
+
+  describe("events", () => {
+    const { invoke } = fakeInvoke(() => ({ kind: "ack" }));
+    const send = (detail: unknown) => window.dispatchEvent(new CustomEvent("pendulum:session-event", { detail }));
+    const event = (session: number): SessionEvent => ({
+      session,
+      task: 1,
+      event: { kind: "toolchain.progress", data: { checked: 1, total: 7 } },
+    });
+
+    it("go only to the session they are about, until it stops listening", () => {
+      const platform = createTauriPlatform(invoke, "off");
+      const [first, second] = [vi.fn(), vi.fn()];
+      const stop = platform.project(1).onEvent(first);
+      const stopSecond = platform.project(2).onEvent(second);
+      send(event(1));
+      send(event(3));
+      expect(first.mock.calls).toEqual([[event(1)]]);
+      expect(second).not.toHaveBeenCalled();
+      stop();
+      send(event(1));
+      send(event(2));
+      expect(first).toHaveBeenCalledTimes(1);
+      expect(second.mock.calls).toEqual([[event(2)]]);
+      stopSecond();
+    });
+
+    it("of every kind in the contract are known, and anything else is reported and dropped", () => {
+      const schema = JSON.parse(readFileSync("crates/pendulum-core/schema/contract.schema.json", "utf8")) as {
+        $defs: { ProjectEvent: { oneOf: { properties: { kind: { const: string } } }[] } };
+      };
+      const kinds = schema.$defs.ProjectEvent.oneOf.map((variant) => variant.properties.kind.const);
+      expect(kinds).toContain("toolchain.failed");
+      const error = vi.spyOn(console, "error").mockImplementation(() => {});
+      const handler = vi.fn();
+      const stop = createTauriPlatform(invoke, "off").project(1).onEvent(handler);
+      for (const kind of kinds) send({ session: 1, task: 1, event: { kind, data: {} } });
+      expect(handler).toHaveBeenCalledTimes(kinds.length);
+      expect(error).not.toHaveBeenCalled();
+
+      const bad = [null, "x", {}, { session: 1, task: 1 }, { session: "1", task: 1, event: event(1).event }];
+      for (const detail of [...bad, { session: 1, task: 1, event: { kind: "somethingNew" } }]) send(detail);
+      expect(handler).toHaveBeenCalledTimes(kinds.length);
+      expect(error).toHaveBeenCalledTimes(bad.length + 1);
+      stop();
+      error.mockRestore();
+    });
   });
 });

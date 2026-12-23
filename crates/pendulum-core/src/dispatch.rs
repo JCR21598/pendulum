@@ -1,8 +1,8 @@
 //! The single entry point for every transport: validate a request, run it, return a typed reply.
 
 use crate::contract::{
-    CloseStep, DiagnosticsReport, FolderEntry, FolderListing, Recovery, Reply, Request, Response, SessionId, TextFile,
-    WorkspaceInfo, WrittenFile, parse_request,
+    CloseStep, DiagnosticsReport, FolderEntry, FolderListing, ProjectEvent, Recovery, Reply, Request, Response,
+    SessionId, TextFile, ToolchainProgress, WorkspaceInfo, WrittenFile, parse_request,
 };
 use crate::error::{CoreError, ErrorCode};
 use crate::files::{MAX_PDF_BYTES, MAX_TEXT_BYTES, read_pdf, read_text, version_of, write_text};
@@ -11,13 +11,15 @@ use crate::qa::QaReply;
 use crate::recent::RecentStore;
 use crate::recovery::RecoveryStore;
 use crate::scope::Scope;
-use crate::settings::{self, SETTINGS_FILE, SettingsUpdate};
+use crate::session::{Background, EventSink, Session, Task, TaskKind};
+use crate::settings::{self, ProjectSettings, SETTINGS_FILE, SettingsUpdate};
 use crate::toolchain;
 use crate::trust::TrustStore;
 use std::io;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU32, Ordering};
-use std::sync::{Mutex, MutexGuard, RwLock, RwLockReadGuard};
+use std::sync::{Arc, Mutex, MutexGuard, RwLock, RwLockReadGuard};
+use std::time::Duration;
 
 /// What the host tells the core about the project to open.
 #[derive(Debug, Clone)]
@@ -54,14 +56,14 @@ pub type FolderPicker = Box<dyn Fn() -> Option<PathBuf> + Send + Sync>;
 pub type TrashFn = Box<dyn Fn(&Path) -> io::Result<()> + Send + Sync>;
 
 struct Project {
-    session: SessionId,
+    session: Session,
     config: CoreConfig,
     sources: Scope,
     output: Scope,
 }
 
 impl Project {
-    fn open(session: SessionId, config: CoreConfig) -> Result<Self, CoreError> {
+    fn open(session: Session, config: CoreConfig) -> Result<Self, CoreError> {
         let sources = Scope::new(&config.project_root)?;
         let output = Scope::new(&config.output_root)?;
         Ok(Self { session, config, sources, output })
@@ -73,7 +75,7 @@ impl Project {
         let settings = settings::load(&self.sources, self.config.main_file.as_deref());
         let pdf_file = settings.main_file.as_deref().map(pdf_for);
         WorkspaceInfo {
-            session: self.session,
+            session: self.session.id(),
             name: self.config.name.clone(),
             location: self.config.project_root.to_string_lossy().into_owned(),
             main_file: settings.main_file.clone(),
@@ -96,6 +98,7 @@ pub struct Core {
     project: RwLock<Project>,
     /// The session the next project opened gets.
     next_session: AtomicU32,
+    background: Arc<Background>,
     diagnostics: Option<DiagnosticsSink>,
     qa: Option<QaSink>,
     close: Option<CloseSink>,
@@ -116,9 +119,11 @@ pub struct Core {
 
 impl Core {
     pub fn new(config: CoreConfig) -> Result<Self, CoreError> {
+        let background = Arc::<Background>::default();
         Ok(Self {
-            project: RwLock::new(Project::open(1, config)?),
+            project: RwLock::new(Project::open(Session::new(1, Arc::clone(&background)), config)?),
             next_session: AtomicU32::new(2),
+            background,
             diagnostics: None,
             qa: None,
             close: None,
@@ -142,6 +147,14 @@ impl Core {
     /// Enable `qa.reply`. Only QA builds, started in QA mode, install a sink.
     pub fn with_qa(mut self, sink: QaSink) -> Self {
         self.qa = Some(sink);
+        self
+    }
+
+    /// Tell the UI how background work goes. Without a sink, nobody hears.
+    pub fn with_events(mut self, sink: EventSink) -> Self {
+        self.background = Arc::new(Background::new(sink));
+        let project = self.project.get_mut().unwrap_or_else(|e| e.into_inner());
+        project.session = Session::new(project.session.id(), Arc::clone(&self.background));
         self
     }
 
@@ -182,10 +195,13 @@ impl Core {
     }
 
     /// Switch to another project, or open the same one again, in a new session. Requests already
-    /// running finish against the old one first, and later ones from its session are refused; the UI
-    /// must reload to pick the new one up.
+    /// running finish against the old one first, and later ones from its session are refused. Its
+    /// background tasks are cancelled, and send no more events. The UI must reload to pick the new
+    /// one up.
     pub fn open_project(&self, config: CoreConfig) -> Result<(), CoreError> {
-        let project = Project::open(self.next_session.fetch_add(1, Ordering::Relaxed), config)?;
+        let id = self.next_session.fetch_add(1, Ordering::Relaxed);
+        let project = Project::open(Session::new(id, Arc::clone(&self.background)), config)?;
+        // The old project's session ends as it is dropped here.
         *self.project.write().unwrap_or_else(|e| e.into_inner()) = project;
         Ok(())
     }
@@ -224,7 +240,7 @@ impl Core {
     fn project_in(&self, session: Option<SessionId>) -> Result<RwLockReadGuard<'_, Project>, CoreError> {
         let session = session.ok_or_else(|| CoreError::invalid("the request doesn't say which session it is from"))?;
         let project = self.project();
-        if project.session != session {
+        if project.session.id() != session {
             return Err(CoreError::new(ErrorCode::SessionEnded, "the project was closed, or opened again, since"));
         }
         Ok(project)
@@ -232,7 +248,19 @@ impl Core {
 
     /// The open project's session.
     pub fn session(&self) -> SessionId {
-        self.project().session
+        self.project().session.id()
+    }
+
+    /// Background tasks that have not finished, including cancelled ones that are still stopping.
+    pub fn running_tasks(&self) -> usize {
+        self.background.running()
+    }
+
+    /// The app is about to end: cancel the background work, and give it up to `limit` to stop the
+    /// programs it runs. Returns whether all of it did.
+    pub fn shut_down(&self, limit: Duration) -> bool {
+        self.project().session.end();
+        self.background.wait_until_idle(limit)
     }
 
     /// Validate a JSON request and run it. Requests about the open project need the `session` they
@@ -375,15 +403,13 @@ impl Core {
                 store.set(&project.config.project_root, args.trusted)?;
                 json(Response::Workspace(self.info(&project)))
             }
-            Request::ToolchainDetect => {
-                let (search, settings) = {
-                    let project = self.project_in(session)?;
-                    let settings = settings::load(&project.sources, project.config.main_file.as_deref());
-                    (project.config.toolchain.clone(), settings)
-                };
-                let found = toolchain::detect(&search);
-                let isolation = found.check_isolation(&search);
-                json(Response::Toolchain(found.status(&settings, &isolation)))
+            Request::ToolchainDetect(args) => {
+                let project = self.project_in(session)?;
+                let settings = settings::load(&project.sources, project.config.main_file.as_deref());
+                let search = project.config.toolchain.clone();
+                let work = move |task: &Task| Ok(detect_toolchain(task, search, &settings));
+                project.session.start(TaskKind::Toolchain, args.task, work)?;
+                json(Response::Ack)
             }
             Request::AppClose(args) => {
                 let sink = self
@@ -420,6 +446,16 @@ impl Core {
     fn recent_store(&self) -> Result<&RecentStore, CoreError> {
         self.recent.as_ref().ok_or_else(|| CoreError::new(ErrorCode::Forbidden, "recent projects are not available"))
     }
+}
+
+/// What `toolchain.detect` does in the background.
+fn detect_toolchain(task: &Task, mut search: ToolchainSearch, settings: &ProjectSettings) -> ProjectEvent {
+    search.cancel = task.cancel_token().clone();
+    let found = toolchain::detect_with(&search, &|checked, total| {
+        task.send(ProjectEvent::ToolchainProgress(ToolchainProgress { checked, total }));
+    });
+    let isolation = found.check_isolation(&search);
+    ProjectEvent::ToolchainDetected(found.status(settings, &isolation))
 }
 
 /// The main file, at its real location, if `pendulum.json` names it (rather than it being the

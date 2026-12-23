@@ -403,6 +403,62 @@
       ],
       "type": "object"
     },
+    "ProjectEvent": {
+      "description": "Serialized as `{ \"kind\": \"<name>\", \"data\": { ... } }`. Every task ends with exactly one event\nthat says how it went, unless it is cancelled.",
+      "oneOf": [
+        {
+          "description": "`toolchain.detect` is under way.",
+          "properties": {
+            "data": {
+              "$ref": "#/$defs/ToolchainProgress"
+            },
+            "kind": {
+              "const": "toolchain.progress",
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind",
+            "data"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "`toolchain.detect` is done.",
+          "properties": {
+            "data": {
+              "$ref": "#/$defs/ToolchainStatus"
+            },
+            "kind": {
+              "const": "toolchain.detected",
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind",
+            "data"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "`toolchain.detect` could not be done. A missing or broken installation is not a failure.",
+          "properties": {
+            "data": {
+              "$ref": "#/$defs/CoreError"
+            },
+            "kind": {
+              "const": "toolchain.failed",
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind",
+            "data"
+          ],
+          "type": "object"
+        }
+      ]
+    },
     "ProjectSettings": {
       "description": "The settings in effect: `pendulum.json` with defaults filled in.",
       "properties": {
@@ -1384,15 +1440,19 @@
         },
         {
           "additionalProperties": false,
-          "description": "Find the local TeX installation (latexmk, engines, BibTeX, Biber, SyncTeX), probe each\nprogram's version without building anything, and check it against the project's settings.",
+          "description": "Find the local TeX installation (latexmk, engines, BibTeX, Biber, SyncTeX), probe each\nprogram's version without building anything, and check it against the project's settings.\nThe reply only says that this started; how it goes comes as `toolchain.*` events\n([`ProjectEvent`]). An earlier check that is still running is stopped.",
           "properties": {
+            "args": {
+              "$ref": "#/$defs/TaskArgs"
+            },
             "command": {
               "const": "toolchain.detect",
               "type": "string"
             }
           },
           "required": [
-            "command"
+            "command",
+            "args"
           ],
           "type": "object"
         },
@@ -1523,22 +1583,6 @@
         {
           "properties": {
             "data": {
-              "$ref": "#/$defs/ToolchainStatus"
-            },
-            "kind": {
-              "const": "toolchain",
-              "type": "string"
-            }
-          },
-          "required": [
-            "kind",
-            "data"
-          ],
-          "type": "object"
-        },
-        {
-          "properties": {
-            "data": {
               "$ref": "#/$defs/FolderListing"
             },
             "kind": {
@@ -1597,6 +1641,31 @@
           "type": "object"
         }
       ]
+    },
+    "SessionEvent": {
+      "description": "What the core tells the UI about background work, unasked. It says which session the work belongs\nto, and which task of it; none is sent once the session has ended or the task was replaced, but\none may still be on its way then, so the UI looks too.",
+      "properties": {
+        "event": {
+          "$ref": "#/$defs/ProjectEvent"
+        },
+        "session": {
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "task": {
+          "description": "The number the UI gave the task when it started it.",
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "session",
+        "task",
+        "event"
+      ],
+      "type": "object"
     },
     "SettingsIssue": {
       "properties": {
@@ -1691,6 +1760,21 @@
         "id",
         "name",
         "kind"
+      ],
+      "type": "object"
+    },
+    "TaskArgs": {
+      "additionalProperties": false,
+      "properties": {
+        "task": {
+          "description": "The UI's number for this task, which its events carry: another one each time.",
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "task"
       ],
       "type": "object"
     },
@@ -1802,6 +1886,26 @@
       "required": [
         "severity",
         "message"
+      ],
+      "type": "object"
+    },
+    "ToolchainProgress": {
+      "properties": {
+        "checked": {
+          "description": "How many of the programs found have answered, or failed to.",
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "total": {
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "checked",
+        "total"
       ],
       "type": "object"
     },
@@ -1934,10 +2038,13 @@
     }
   },
   "$schema": "https://json-schema.org/draft/2020-12/schema",
-  "description": "Requests the UI may send, and the JSON replies and errors it gets back. `file.readPdf` replies with raw PDF bytes instead of JSON. In QA builds the host also sends the UI `qaCommand`s, which it answers with `qa.reply`. Generated from crates/pendulum-core; do not edit by hand.",
+  "description": "Requests the UI may send, the JSON replies and errors it gets back, and the events it is sent about background work. `file.readPdf` replies with raw PDF bytes instead of JSON. In QA builds the host also sends the UI `qaCommand`s, which it answers with `qa.reply`. Generated from crates/pendulum-core; do not edit by hand.",
   "properties": {
     "error": {
       "$ref": "#/$defs/CoreError"
+    },
+    "event": {
+      "$ref": "#/$defs/SessionEvent"
     },
     "qaCommand": {
       "$ref": "#/$defs/QaUiCommand"
