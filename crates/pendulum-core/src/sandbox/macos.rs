@@ -185,6 +185,10 @@ impl Drop for Watchdog {
 fn watch(gone: RawFd, marker: &Marker, room: &mut [libc::pid_t]) -> ! {
     // SAFETY: only makes system calls. Unused descriptor numbers just fail.
     let group = unsafe {
+        // It has the app's name, so `killall` finds it too. It must outlive the app to end the build.
+        let mut all: libc::sigset_t = std::mem::zeroed();
+        libc::sigfillset(&mut all);
+        libc::sigprocmask(libc::SIG_SETMASK, &all, std::ptr::null_mut());
         libc::setpgid(0, 0);
         // The app's files, with the locks on them, must not stay open when the app is gone. Nor can this
         // wait for itself.

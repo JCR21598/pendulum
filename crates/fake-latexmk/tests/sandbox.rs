@@ -7,7 +7,7 @@ use pendulum_core::sandbox::{self, Access, End, Finished, Job, Limits, plain_pat
 use std::fs;
 use std::net::{TcpListener, UdpSocket};
 use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
+use std::process::{Child, Command, Stdio};
 use std::sync::OnceLock;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
@@ -439,8 +439,9 @@ fn app_that_crashes() {
     bench.run_with(&actions, &Limits::default(), &AtomicBool::new(false));
 }
 
-#[test]
-fn a_crash_of_the_app_stops_every_process() {
+/// Run a build in another copy of these tests, end that copy with `end`, and expect the build to stop.
+#[track_caller]
+fn assert_build_ends_with_the_app(end: impl FnOnce(&mut Child)) {
     let bench = Bench::new();
     let mut app = Command::new(std::env::current_exe().unwrap())
         .args(["--ignored", "--exact", "app_that_crashes"])
@@ -449,10 +450,27 @@ fn a_crash_of_the_app_stops_every_process() {
         .spawn()
         .unwrap();
     wait_for_beats(&bench.output);
-    app.kill().unwrap();
+    end(&mut app);
     app.wait().unwrap();
     std::thread::sleep(Duration::from_millis(500)); // the app can't tell when it is done
     assert_silent(&bench.output, "");
+}
+
+#[test]
+fn a_crash_of_the_app_stops_every_process() {
+    assert_build_ends_with_the_app(|app| app.kill().unwrap());
+}
+
+/// As `killall` does. The process that ends the build after a crash has the app's name here.
+#[cfg(target_os = "macos")]
+#[test]
+fn ending_everything_with_the_apps_name_stops_every_process() {
+    assert_build_ends_with_the_app(|app| {
+        let id = app.id().to_string();
+        let helper = Command::new("/usr/bin/pkill").args(["-TERM", "-P", &id, "-f", "app_that_crashes"]).status();
+        assert!(helper.unwrap().success(), "the app has a process with its name");
+        assert!(Command::new("/bin/kill").args(["-TERM", &id]).status().unwrap().success());
+    });
 }
 
 #[test]
