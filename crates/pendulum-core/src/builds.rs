@@ -364,24 +364,36 @@ fn ends_like_a_pdf(pdf: &[u8]) -> bool {
     const START: &[u8] = b"startxref";
     let end = &pdf[pdf.len().saturating_sub(2048)..];
     let Some(at) = end.windows(START.len()).rposition(|w| w == START) else { return false };
-    let number = end[at + START.len()..].trim_ascii_start();
-    let digits = number.iter().take_while(|b| b.is_ascii_digit()).count();
-    let table = std::str::from_utf8(&number[..digits]).ok().and_then(|n| n.parse::<usize>().ok());
+    let Some((table, end)) = leading_number(&end[at + START.len()..]) else { return false };
     // What comes before the header, if anything, may not have been counted.
     let header = pdf.windows(5).position(|w| w == b"%PDF-").unwrap_or(0);
-    let is_table = |at: usize| {
-        let table = pdf.get(at..).unwrap_or_default().trim_ascii_start();
-        let table = &table[..table.len().min(4096)];
-        let has = |text: &[u8]| table.windows(text.len()).position(|w| w == text);
-        // Either plain text, or an object of that type: `12 0 obj <</Type /XRef ... >> stream`.
-        table.starts_with(b"xref")
-            || table.first().is_some_and(u8::is_ascii_digit)
-                && has(b"/XRef").is_some_and(|kind| {
-                    has(b" obj").is_some_and(|start| start < kind) && has(b"stream").is_some_and(|data| kind < data)
-                })
-    };
-    number[digits..].trim_ascii_start().starts_with(b"%%EOF")
-        && table.is_some_and(|table| is_table(table) || is_table(table.saturating_add(header)))
+    end.starts_with(b"%%EOF")
+        && [table, table.saturating_add(header)].iter().any(|&at| pdf.get(at..).is_some_and(is_pdf_table))
+}
+
+/// Whether a PDF's table of objects begins here. It is plain text, `xref 0 12 ...`, or an object of that type,
+/// `12 0 obj <</Type /XRef ... >> stream`.
+fn is_pdf_table(text: &[u8]) -> bool {
+    let after_two_numbers =
+        |text| leading_number(text).and_then(|(_, rest)| leading_number(rest)).map(|(_, rest)| rest);
+    let text = text.trim_ascii_start();
+    if let Some(rows) = text.strip_prefix(b"xref") {
+        return after_two_numbers(rows).is_some();
+    }
+    let Some(object) = after_two_numbers(text).and_then(|rest| rest.strip_prefix(b"obj")) else { return false };
+    let find = |text: &[u8], word: &[u8]| text.windows(word.len()).position(|w| w == word);
+    // Of this very object, not of one that comes after it.
+    find(object, b"stream").is_some_and(|data| {
+        let about = &object[..data];
+        find(about, b"/XRef").is_some() && find(about, b"endobj").is_none()
+    })
+}
+
+/// The number that `text` begins with, and what comes after it, both without the space before them.
+fn leading_number(text: &[u8]) -> Option<(usize, &[u8])> {
+    let text = text.trim_ascii_start();
+    let (digits, rest) = text.split_at(text.iter().take_while(|b| b.is_ascii_digit()).count());
+    Some((std::str::from_utf8(digits).ok()?.parse().ok()?, rest.trim_ascii_start()))
 }
 
 /// latexmk writes `<stem>.pdf` into the output folder itself, whatever folder the main file is in.
@@ -866,6 +878,22 @@ mod tests {
         assert_eq!(builds.latest("main.tex"), first);
         assert_eq!(builds.read_pdf(first.unwrap().build).unwrap(), pdf("one").as_bytes());
         assert!(!dir.path().join("results/new").exists());
+    }
+
+    #[test]
+    fn a_pdf_ends_with_where_its_own_table_of_objects_is() {
+        let ends = |at_offset: &str| {
+            let text = format!("%PDF-1.5\n{at_offset}\nstartxref\n9\n%%EOF\n");
+            ends_like_a_pdf(text.as_bytes())
+        };
+        assert!(ends("xref\n0 1\n0000000000 65535 f \ntrailer <</Size 1>>"));
+        assert!(ends("12 0 obj\n<< /Type /XRef /Size 13 >>\nstream\n..endstream endobj"));
+        // All of these are of a PDF attached to one that was cut off, so 9 is a place in the wrong file.
+        let table = "12 0 obj <</Type /XRef>> stream ..endstream endobj";
+        assert!(!ends(&format!("3111 %%EOF 3 0 obj <</Type /Page>> endobj {table}")), "an older end");
+        assert!(!ends(&format!("3 0 obj <</Type /Page>> endobj {table}")), "another object");
+        assert!(!ends(&format!("3 0 obj <</Length 2>> stream ..endstream endobj {table}")), "another stream");
+        assert!(!ends("xref\n3111\n%%EOF"), "the end of `startxref`");
     }
 
     #[test]
