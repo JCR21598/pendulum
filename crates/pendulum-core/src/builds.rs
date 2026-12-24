@@ -362,26 +362,31 @@ impl ProjectBuilds {
 /// attached to this one, but then there is no table where it says.
 fn ends_like_a_pdf(pdf: &[u8]) -> bool {
     const START: &[u8] = b"startxref";
-    let end = &pdf[pdf.len().saturating_sub(2048)..];
-    let Some(at) = end.windows(START.len()).rposition(|w| w == START) else { return false };
-    let Some((table, end)) = leading_number(&end[at + START.len()..]) else { return false };
+    let tail = pdf.len().saturating_sub(2048);
+    let Some(at) = pdf[tail..].windows(START.len()).rposition(|w| w == START) else { return false };
+    let (before, end) = pdf.split_at(tail + at);
+    let Some((table, end)) = leading_number(&end[START.len()..]) else { return false };
     // What comes before the header, if anything, may not have been counted.
     let header = pdf.windows(5).position(|w| w == b"%PDF-").unwrap_or(0);
     end.starts_with(b"%%EOF")
-        && [table, table.saturating_add(header)].iter().any(|&at| pdf.get(at..).is_some_and(is_pdf_table))
+        && [table, table.saturating_add(header)].iter().any(|&at| before.get(at..).is_some_and(is_last_pdf_table))
 }
 
-/// Whether a PDF's table of objects begins here. It is plain text, `xref 0 12 ...`, or an object of that type,
-/// `12 0 obj <</Type /XRef ... >> stream`.
-fn is_pdf_table(text: &[u8]) -> bool {
+/// Whether the text before a PDF's end begins with its last table of objects. It is plain text, `xref 0 12 ...`,
+/// or an object of that type, `12 0 obj <</Type /XRef ... >> stream`.
+fn is_last_pdf_table(text: &[u8]) -> bool {
     let after_two_numbers =
         |text| leading_number(text).and_then(|(_, rest)| leading_number(rest)).map(|(_, rest)| rest);
+    let find = |text: &[u8], word: &[u8]| text.windows(word.len()).position(|w| w == word);
+    // Each time a PDF is changed, a table and an end can be added to it.
+    if find(text, b"%%EOF").is_some() {
+        return false;
+    }
     let text = text.trim_ascii_start();
     if let Some(rows) = text.strip_prefix(b"xref") {
         return after_two_numbers(rows).is_some();
     }
     let Some(object) = after_two_numbers(text).and_then(|rest| rest.strip_prefix(b"obj")) else { return false };
-    let find = |text: &[u8], word: &[u8]| text.windows(word.len()).position(|w| w == word);
     // Of this very object, not of one that comes after it.
     find(object, b"stream").is_some_and(|data| {
         let about = &object[..data];
@@ -893,7 +898,24 @@ mod tests {
         assert!(!ends(&format!("3111 %%EOF 3 0 obj <</Type /Page>> endobj {table}")), "an older end");
         assert!(!ends(&format!("3 0 obj <</Type /Page>> endobj {table}")), "another object");
         assert!(!ends(&format!("3 0 obj <</Length 2>> stream ..endstream endobj {table}")), "another stream");
-        assert!(!ends("xref\n3111\n%%EOF"), "the end of `startxref`");
+        assert!(!ends("xref\n3111\n"), "the end of `startxref`");
+        let older = "xref\n0 1\n0000000000 65535 f \ntrailer <</Size 1>>\nstartxref\n5\n%%EOF\n";
+        assert!(!ends(&format!("{older}{older}")), "an older table");
+        assert!(!ends(&format!("{table}\nstartxref\n5\n%%EOF\n{table}")), "an older table in an object");
+    }
+
+    #[test]
+    fn a_pdf_cut_off_after_an_attached_one_is_refused_wherever_that_is() {
+        let mut attached = String::from("%PDF-1.5\n");
+        for table in ["xref\n0 1\ntrailer <<>>", "12 0 obj <</Type /XRef>> stream .. endstream endobj"].repeat(2) {
+            attached.push_str("3 0 obj <</Type /Page>> endobj\n");
+            attached.push_str(&format!("{table}\nstartxref\n{}\n%%EOF\n", attached.len()));
+            assert!(ends_like_a_pdf(attached.as_bytes()));
+        }
+        for before in 0..attached.len() {
+            let cut_off = format!("%PDF-1.5\n{}\n{attached}", " ".repeat(before));
+            assert!(!ends_like_a_pdf(cut_off.as_bytes()), "after {before}");
+        }
     }
 
     #[test]
