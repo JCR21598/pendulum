@@ -441,7 +441,7 @@ fn app_that_crashes() {
 
 /// Run a build in another copy of these tests, end that copy with `end`, and expect the build to stop.
 #[track_caller]
-fn assert_build_ends_with_the_app(end: impl FnOnce(&mut Child)) {
+fn assert_build_ends_with_the_app(end: impl FnOnce(&mut Child, &Path)) {
     let bench = Bench::new();
     let mut app = Command::new(std::env::current_exe().unwrap())
         .args(["--ignored", "--exact", "app_that_crashes"])
@@ -450,7 +450,7 @@ fn assert_build_ends_with_the_app(end: impl FnOnce(&mut Child)) {
         .spawn()
         .unwrap();
     wait_for_beats(&bench.output);
-    end(&mut app);
+    end(&mut app, &bench.output);
     app.wait().unwrap();
     std::thread::sleep(Duration::from_millis(500)); // the app can't tell when it is done
     assert_silent(&bench.output, "");
@@ -458,18 +458,55 @@ fn assert_build_ends_with_the_app(end: impl FnOnce(&mut Child)) {
 
 #[test]
 fn a_crash_of_the_app_stops_every_process() {
-    assert_build_ends_with_the_app(|app| app.kill().unwrap());
+    assert_build_ends_with_the_app(|app, _| app.kill().unwrap());
 }
 
 /// As `killall` does. The process that ends the build after a crash has the app's name here.
 #[cfg(target_os = "macos")]
 #[test]
 fn ending_everything_with_the_apps_name_stops_every_process() {
-    assert_build_ends_with_the_app(|app| {
+    assert_build_ends_with_the_app(|app, _| {
         let id = app.id().to_string();
         let helper = Command::new("/usr/bin/pkill").args(["-TERM", "-P", &id, "-f", "app_that_crashes"]).status();
         assert!(helper.unwrap().success(), "the app has a process with its name");
         assert!(Command::new("/bin/kill").args(["-TERM", &id]).status().unwrap().success());
+    });
+}
+
+/// So that nothing survives if the app crashes in the middle of ending a build.
+#[cfg(target_os = "macos")]
+#[test]
+fn the_process_that_ends_a_build_after_a_crash_is_the_last_to_go() {
+    assert_build_ends_with_the_app(|app, output| {
+        let id = app.id().to_string();
+        let only = |args: &[&str]| -> usize {
+            let found = Command::new("/usr/bin/pgrep").args(args).output().unwrap();
+            String::from_utf8(found.stdout).unwrap().trim().parse().expect("one process")
+        };
+        let build = only(&["-P", &id, "-f", "tree="]);
+        let helper = only(&["-P", &id, "-f", "app_that_crashes"]);
+        let escapee = only(&["-f", &action("beat", &output.join("escapee"))]);
+        // SAFETY: plain data, a queue of our own, and buffers that outlive the calls.
+        unsafe {
+            let queue = libc::kqueue();
+            let mut event: libc::kevent = std::mem::zeroed();
+            for id in [helper, escapee] {
+                event.ident = id;
+                event.filter = libc::EVFILT_PROC;
+                event.flags = libc::EV_ADD | libc::EV_ONESHOT;
+                event.fflags = libc::NOTE_EXIT;
+                assert_eq!(libc::kevent(queue, &event, 1, std::ptr::null_mut(), 0, std::ptr::null()), 0);
+            }
+            // The app ends what a build leaves running.
+            libc::kill(build as libc::pid_t, libc::SIGKILL);
+            let limit = libc::timespec { tv_sec: 10, tv_nsec: 0 };
+            let ended = [(); 2].map(|()| {
+                assert_eq!(libc::kevent(queue, std::ptr::null(), 0, &mut event, 1, &limit), 1, "both end");
+                event.ident
+            });
+            assert_eq!(ended, [escapee, helper]);
+            libc::close(queue);
+        }
     });
 }
 

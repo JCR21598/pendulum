@@ -154,11 +154,26 @@ impl Watchdog {
         };
         let (gone, app) = io::pipe().map_err(failed)?;
         let mut room = vec![0; MAX_PROCESSES];
+        // It has the app's name, so `killall` finds it too, but it must outlive the app to end the build. A new
+        // process has the mask of the thread that made it, so there is no moment when a signal could end it.
+        // SAFETY: a signal set is plain data, and both are valid to read and write.
+        let before = unsafe {
+            let (mut all, mut before): (libc::sigset_t, libc::sigset_t) = std::mem::zeroed();
+            libc::sigfillset(&mut all);
+            libc::pthread_sigmask(libc::SIG_SETMASK, &all, &mut before);
+            before
+        };
         // SAFETY: the new process only makes system calls, on memory prepared before, and never returns.
-        match unsafe { libc::fork() } {
-            -1 => Err(failed(io::Error::last_os_error())),
+        let forked = match unsafe { libc::fork() } {
+            -1 => Err(io::Error::last_os_error()),
             0 => watch(gone.as_raw_fd(), marker, &mut room),
-            pid => {
+            pid => Ok(pid),
+        };
+        // SAFETY: puts back what this thread had.
+        unsafe { libc::pthread_sigmask(libc::SIG_SETMASK, &before, std::ptr::null_mut()) };
+        match forked {
+            Err(e) => Err(failed(e)),
+            Ok(pid) => {
                 // It does this too. Whoever is first, the group is there before the build is.
                 // SAFETY: only makes a system call.
                 unsafe { libc::setpgid(pid, pid) };
@@ -185,10 +200,6 @@ impl Drop for Watchdog {
 fn watch(gone: RawFd, marker: &Marker, room: &mut [libc::pid_t]) -> ! {
     // SAFETY: only makes system calls. Unused descriptor numbers just fail.
     let group = unsafe {
-        // It has the app's name, so `killall` finds it too. It must outlive the app to end the build.
-        let mut all: libc::sigset_t = std::mem::zeroed();
-        libc::sigfillset(&mut all);
-        libc::sigprocmask(libc::SIG_SETMASK, &all, std::ptr::null_mut());
         libc::setpgid(0, 0);
         // The app's files, with the locks on them, must not stay open when the app is gone. Nor can this
         // wait for itself.
@@ -203,7 +214,15 @@ fn watch(gone: RawFd, marker: &Marker, room: &mut [libc::pid_t]) -> ! {
     while unsafe { libc::read(gone, (&raw mut byte).cast(), 1) } == -1
         && io::Error::last_os_error().kind() == io::ErrorKind::Interrupted
     {}
-    // One that isn't in the sandbox yet is still in the group. This process is too, so not all at once.
+    end_all(group, marker, room, || ());
+    // SAFETY: ends this process, without running anything of the app's.
+    unsafe { libc::_exit(0) }
+}
+
+/// Kill every process of a build but the watchdog, which leads its group, until none is left. Only makes system
+/// calls. `reap` is for the caller's own children, which are in the group until then.
+fn end_all(group: libc::pid_t, marker: &Marker, room: &mut [libc::pid_t], mut reap: impl FnMut()) {
+    // Again and again, in case one was forking meanwhile.
     let deadline = Instant::now() + Duration::from_secs(5);
     loop {
         let mut left = false;
@@ -211,13 +230,14 @@ fn watch(gone: RawFd, marker: &Marker, room: &mut [libc::pid_t]) -> ! {
             left = true;
             kill(pid);
         };
+        // One that isn't in the sandbox yet is in the group. One that left the group is in the sandbox.
         list(PROC_PGRP_ONLY, group as u32, room).filter(|&pid| pid != group).for_each(&mut end);
         marker.among(room).for_each(&mut end);
         if !left || Instant::now() >= deadline {
-            // SAFETY: ends this process, without running anything of the app's.
-            unsafe { libc::_exit(0) }
+            return;
         }
         std::thread::sleep(Duration::from_millis(2));
+        reap();
     }
 }
 
@@ -266,21 +286,14 @@ impl Tree {
         Usage { memory: pids.iter().map(|&pid| footprint(pid)).sum(), processes: pids.len() }
     }
 
-    /// Kill every process of the build, reap the first one and return its exit code.
+    /// Kill every process of the build, reap the first one and return its exit code. The watchdog stays until
+    /// they are gone, in case the app crashes in the middle of this.
     pub fn kill(&mut self) -> Option<i32> {
-        // SAFETY: only sends a signal. The group's leader, the watchdog, hasn't been reaped, so the id is ours.
-        unsafe { libc::killpg(self.watchdog.0, libc::SIGKILL) };
-        // Processes that left the group, repeated in case one was forking meanwhile.
-        let deadline = Instant::now() + Duration::from_secs(5);
-        loop {
-            let left = self.marker.processes();
-            left.iter().copied().for_each(kill);
-            if left.is_empty() || Instant::now() >= deadline {
-                break;
-            }
-            std::thread::sleep(Duration::from_millis(2));
-        }
-        self.child.wait().ok().and_then(|status| status.code())
+        let Self { child, watchdog, marker } = self;
+        end_all(watchdog.0, marker, &mut vec![0; MAX_PROCESSES], || {
+            let _ = child.try_wait();
+        });
+        child.wait().ok().and_then(|status| status.code())
     }
 }
 
@@ -385,4 +398,34 @@ pub fn base_env() -> Vec<(OsString, OsString)> {
 
 pub fn system_dirs() -> Vec<PathBuf> {
     ["/usr/bin", "/bin", "/usr/sbin", "/sbin"].map(PathBuf::from).to_vec()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn no_signal_ends_the_watchdog_however_early() {
+        let marker = Marker::new();
+        let watchdogs: Vec<_> = (0..20)
+            .map(|_| {
+                let watchdog = Watchdog::start(&marker).unwrap_or_else(|_| panic!("it starts"));
+                // SAFETY: only sends a signal, to a child of this process.
+                unsafe { libc::kill(watchdog.0, libc::SIGTERM) };
+                watchdog
+            })
+            .collect();
+        std::thread::sleep(Duration::from_millis(200));
+        for watchdog in &watchdogs {
+            // SAFETY: a child of this process. No status is asked for.
+            assert_eq!(unsafe { libc::waitpid(watchdog.0, std::ptr::null_mut(), libc::WNOHANG) }, 0, "it still runs");
+        }
+        // SAFETY: a signal set is plain data, and only read here.
+        let blocked = unsafe {
+            let mut now: libc::sigset_t = std::mem::zeroed();
+            libc::pthread_sigmask(libc::SIG_BLOCK, std::ptr::null(), &mut now);
+            libc::sigismember(&now, libc::SIGTERM)
+        };
+        assert_eq!(blocked, 0, "the app still gets its signals");
+    }
 }
