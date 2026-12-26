@@ -7,6 +7,13 @@ This repo will be public: never commit secrets, personal contact details or loca
 Run `npm run check` from the repository root for lint, type checking, Rust formatting, Clippy and all default tests.
 If a step fails, rerun it with `npm run <step>` for focused output, then run the full check again.
 
+For changes to native windows, files, processes or the build sandbox, also check macOS locally
+with an unlocked display. Run `npm run build:app && npm run smoke` and `npm run test:qa`.
+For sandbox changes run `PENDULUM_REQUIRE_TEX=1 npm run test:security` with TeX Live and Poppler.
+If the local environment cannot cover these checks, use the full macOS
+[platform smoke workflow](docs/ci/README.md#platform-build-smoke). Run full smoke on all
+three platforms before a release.
+
 ## Trello workflow
 
 Stories are tracked on the Pendulum Trello board.

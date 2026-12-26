@@ -2,9 +2,20 @@ name: CI
 
 on:
   pull_request:
+  workflow_dispatch:
   push:
     branches:
       - main
+    # Refresh shared caches and exercise workflow changes on the default branch.
+    paths:
+      - ".github/**"
+      - ".cargo/**"
+      - "**/Cargo.toml"
+      - "**/Cargo.lock"
+      - "rust-toolchain*"
+      - "**/package.json"
+      - "**/package-lock.json"
+      - ".npmrc"
 
 permissions:
   contents: read
@@ -18,10 +29,37 @@ env:
   CARGO_TERM_COLOR: always
 
 jobs:
-  web:
-    name: Web lint, test and build
+  changes:
+    name: Determine TeX coverage
+    runs-on: ubuntu-slim
+    timeout-minutes: 5
+    outputs:
+      tex: ${{ steps.coverage.outputs.tex }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        if: github.event_name == 'pull_request'
+        with:
+          fetch-depth: 2
+          persist-credentials: false
+
+      - name: Skip real TeX only for frontend and documentation changes
+        id: coverage
+        env:
+          BASE: ${{ github.event.pull_request.base.sha }}
+        run: |
+          # Compare the tested merge with its base. A missing base or diff error runs both suites.
+          # Count both sides of moves so moving a fixture into docs still runs TeX.
+          tex=true
+          if [ -n "$BASE" ] && git diff --quiet --no-renames "$BASE" HEAD -- . \
+            ':(exclude)src/**' ':(exclude)docs/**' ':(exclude)README.md' ':(exclude)AGENTS.md'; then
+            tex=false
+          fi
+          echo "tex=$tex" >> "$GITHUB_OUTPUT"
+
+  rust:
+    name: Web, Rust and desktop QA
     runs-on: ubuntu-latest
-    timeout-minutes: 10
+    timeout-minutes: 30
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
@@ -51,23 +89,13 @@ jobs:
       - name: Lint TypeScript and scripts
         run: npx eslint .
 
-      - name: Type check
-        run: npx tsc --noEmit
-
       - name: Run web and script tests
         run: |
           npm run test:web
           npm run test:scripts
 
-      - name: Build web bundle
+      - name: Type check and build web bundle
         run: npm run build:web
-
-  rust:
-    name: Rust format, lint, test, desktop QA and Linux build
-    runs-on: ubuntu-latest
-    timeout-minutes: 25
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
       - name: Install Tauri Linux and Xvfb dependencies
         run: |
@@ -83,19 +111,6 @@ jobs:
             libayatana-appindicator3-dev \
             librsvg2-dev \
             xvfb
-
-      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
-        with:
-          node-version: ${{ env.NODE_VERSION }}
-
-      - name: Restore npm cache
-        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: ~/.npm
-          key: ${{ runner.os }}-npm-${{ hashFiles('package-lock.json') }}
-
-      - name: Install dependencies
-        run: npm ci
 
       - uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
         with:
@@ -128,57 +143,18 @@ jobs:
         timeout-minutes: 10
         run: xvfb-run -a npm run test:qa
 
-      - name: Build Linux .deb package
-        run: npx tauri build --bundles deb -- --locked
-
-      - name: Upload Linux build artifact
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with:
-          name: pendulum-linux-deb
-          path: target/release/bundle/deb/*.deb
-          retention-days: 7
-          if-no-files-found: error
-
-  tex-security:
-    name: LaTeX build security tests
+  tex:
+    name: Real TeX security and correctness
+    needs: changes
+    if: needs.changes.outputs.tex == 'true'
     runs-on: ubuntu-latest
-    timeout-minutes: 15
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-
-      - name: Install TeX Live and Poppler
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y --no-install-recommends \
-            latexmk \
-            texlive-latex-base \
-            texlive-luatex \
-            poppler-utils
-
-      - uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
-        with:
-          toolchain: stable
-
-      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
-        with:
-          key: ci-tex-security
-          save-if: ${{ github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository }}
-
-      - name: Run LaTeX build security tests
-        env:
-          # Fail instead of skipping if TeX is missing, so this job can't pass without running.
-          PENDULUM_REQUIRE_TEX: "1"
-        run: cargo test -p fake-latexmk --test security --locked -- --nocapture
-
-  tex-correctness:
-    name: Real TeX correctness tests
-    runs-on: ubuntu-latest
-    timeout-minutes: 15
+    timeout-minutes: 20
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
       # latexmk, pdfTeX and natbib: latex-base. fontspec, microtype, booktabs: latex-recommended.
       # TikZ and PGFPlots: pictures. siunitx: science. cleveref: latex-extra. biblatex: bibtex-extra.
+      # The sandbox security tests also exercise LuaLaTeX and XeLaTeX.
       - name: Install TeX Live, Biber and Poppler
         run: |
           sudo apt-get update
@@ -190,6 +166,7 @@ jobs:
             texlive-pictures \
             texlive-science \
             texlive-bibtex-extra \
+            texlive-luatex \
             texlive-xetex \
             biber \
             lmodern \
@@ -205,8 +182,14 @@ jobs:
 
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
-          key: ci-tex-correctness
+          key: ci-tex
           save-if: ${{ github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository }}
+
+      - name: Run LaTeX build security tests
+        env:
+          # Fail instead of skipping if TeX is missing, so this job can't pass without running.
+          PENDULUM_REQUIRE_TEX: "1"
+        run: cargo test -p fake-latexmk --test security --locked -- --nocapture
 
       # Fails on a missing tool, and when any test project was skipped, ignored or filtered out.
       - name: Run real TeX correctness tests
@@ -214,27 +197,20 @@ jobs:
 
   check:
     name: Check
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-slim
     timeout-minutes: 5
-    needs:
-      - web
-      - rust
-      - tex-security
-      - tex-correctness
+    needs: [changes, rust, tex]
     if: always()
     steps:
-      - name: Verify all CI jobs succeeded
+      - name: Verify required jobs
         env:
-          WEB_RESULT: ${{ needs.web.result }}
-          RUST_RESULT: ${{ needs.rust.result }}
-          TEX_SECURITY_RESULT: ${{ needs.tex-security.result }}
-          TEX_CORRECTNESS_RESULT: ${{ needs.tex-correctness.result }}
+          CHANGES: ${{ needs.changes.result }}
+          RUST: ${{ needs.rust.result }}
+          REQUIRE_TEX: ${{ needs.changes.outputs.tex }}
+          TEX: ${{ needs.tex.result }}
         run: |
-          echo "web:             ${WEB_RESULT}"
-          echo "rust:            ${RUST_RESULT}"
-          echo "tex-security:    ${TEX_SECURITY_RESULT}"
-          echo "tex-correctness: ${TEX_CORRECTNESS_RESULT}"
-          if [ "${WEB_RESULT}" != "success" ] || [ "${RUST_RESULT}" != "success" ] || [ "${TEX_SECURITY_RESULT}" != "success" ] || [ "${TEX_CORRECTNESS_RESULT}" != "success" ]; then
-            echo "::error::One or more required CI jobs did not succeed."
-            exit 1
-          fi
+          echo "changes=$CHANGES rust=$RUST require_tex=$REQUIRE_TEX tex=$TEX"
+          case "$CHANGES:$RUST:$REQUIRE_TEX:$TEX" in
+            success:success:true:success|success:success:false:skipped) exit 0 ;;
+            *) echo "::error::One or more required CI jobs did not succeed." ; exit 1 ;;
+          esac

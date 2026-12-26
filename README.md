@@ -141,7 +141,7 @@ Run everything from the repository root.
 | `npm run qa:stop` | Stop this checkout's QA app and delete its temporary folder. |
 | `npm run test:qa` | End-to-end checks of QA mode against the real app. Needs an unlocked, awake display, so it isn't part of `npm test`. CI runs it on Linux under Xvfb for every PR, and weekly on macOS and Windows. |
 | `npm run test:tex` | Compile all LaTeX test projects in `fixtures/test-projects/` with real TeX Live and check expected results (skips cleanly when TeX is missing). |
-| `npm run test:tex:required` | The same, but fails when TeX tools are missing or any project was skipped. CI runs this. |
+| `npm run test:tex:required` | The same, but fails when TeX tools are missing or any project was skipped. See [when CI runs it](docs/ci/README.md#regular-ci). |
 
 Builds are unsigned for now. On macOS, open an unsigned build with right-click → Open the first time.
 

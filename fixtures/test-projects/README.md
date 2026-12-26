@@ -56,8 +56,8 @@ process inside the sandbox, and again outside it to prove the attempt would have
 - Fast fake-compiler tests (no TeX required): `cargo test -p fake-latexmk --test fake_compiler`
 - Real TeX verification (skips cleanly if TeX Live / Poppler tools are missing): `npm run test:tex`
   (set `PENDULUM_REQUIRE_TEX=1` to fail instead of skipping when TeX is missing).
-- Real TeX verification that also fails if any project was skipped: `npm run test:tex:required`. CI runs this on
-  Linux in the `tex-correctness` job.
-- Security projects with real TeX: `npm run test:security` (same skip rule). CI runs this on Linux
-  in the `tex-security` job with `PENDULUM_REQUIRE_TEX=1`, and weekly on macOS and Windows.
+- Real TeX verification that also fails if any project was skipped: `npm run test:tex:required`. See the
+  [Linux TeX job](../../docs/ci/README.md#regular-ci).
+- Security projects with real TeX: `npm run test:security` (same skip rule). The same Linux job sets
+  `PENDULUM_REQUIRE_TEX=1`. Platform smoke runs weekly and on demand on all three platforms.
 - Sandbox tests (no TeX required): `cargo test -p fake-latexmk --test sandbox`
