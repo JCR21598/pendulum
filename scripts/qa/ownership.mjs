@@ -54,6 +54,7 @@ export function removeRunDir(dir, token, { tmp = realpathSync(os.tmpdir()) } = {
   } catch {
     return false;
   }
-  rmSync(dir, { recursive: true, force: true });
+  // On Windows the web view's processes keep files in it open for a moment after the app has ended.
+  rmSync(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
   return true;
 }

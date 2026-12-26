@@ -1,8 +1,8 @@
 // The UI end of QA mode (`npm run qa`). The QA host pushes commands onto a queue on `window` and
 // asks the bridge to drain it; each command runs against the workspace and is answered with a
 // `qa.reply` request carrying the same id. Loaded only in QA builds started in QA mode.
-import { type Platform, PlatformError, type QaRecoverAction, type QaState, type QaUiCommand } from "../platform";
-import type { CoreError, ErrorCode, QaReply } from "../platform/bindings";
+import { isErrorCode, type Platform, PlatformError, type QaRecoverAction, type QaState, type QaUiCommand } from "../platform";
+import type { CoreError, QaReply } from "../platform/bindings";
 
 /** What QA commands act on: the workspace, in the app. */
 export interface QaTarget {
@@ -26,27 +26,9 @@ declare global {
   }
 }
 
-const CORE_CODES: ReadonlySet<string> = new Set<ErrorCode>([
-  "invalidRequest",
-  "payloadTooLarge",
-  "pathRejected",
-  "notFound",
-  "fileTooLarge",
-  "changedOnDisk",
-  "alreadyExists",
-  "permissionDenied",
-  "invalidName",
-  "notText",
-  "notPdf",
-  "processRejected",
-  "processFailed",
-  "forbidden",
-  "io",
-]);
-
 function toCoreError(error: unknown): CoreError {
   const message = error instanceof Error ? error.message : String(error);
-  const code = error instanceof PlatformError && CORE_CODES.has(error.code) ? (error.code as ErrorCode) : "io";
+  const code = error instanceof PlatformError && isErrorCode(error.code) ? error.code : "io";
   return { code, message };
 }
 

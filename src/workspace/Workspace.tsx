@@ -2,8 +2,11 @@ import { type RefObject, useCallback, useEffect, useLayoutEffect, useRef, useSta
 import { Group, Panel, Separator, useDefaultLayout } from "react-resizable-panels";
 import {
   type EntryKind,
+  fileProblem,
   type Platform,
   PlatformError,
+  type ProjectChanges,
+  type ProjectPlatform,
   type QaRecoverAction,
   type Recovery,
   type SettingsUpdate,
@@ -13,21 +16,24 @@ import {
 } from "../platform";
 import type { QaTarget } from "../qa/bridge";
 import { Autosave, AUTOSAVE_TIMINGS, type AutosaveTimings } from "./autosave";
-import { CompileSettingsDialog, ToolchainBadge, type ToolchainState } from "./CompileSettings";
+import { CompileSettingsDialog, ToolchainBadge } from "./CompileSettings";
 import { ClosingDialog, ConfirmDialog, PathDialog, SaveChangesDialog } from "./dialogs";
-import { Documents, NO_OPEN_FILES, type OpenFiles, type TakeTurn, type WriteText } from "./documents";
+import { Documents, NO_OPEN_FILES, type OnDisk, type OpenFiles, type TakeTurn, type WriteText } from "./documents";
 import { createEditorState, EditorPane, type EditorHandle, relabelEditorState } from "./EditorPane";
 import { EditorTabs, tabId, type TabsHandle } from "./EditorTabs";
 import { hasMod, isMac, modLabel } from "./keys";
 import { PdfPane, type PdfHandle, type PdfTimings } from "./PdfPane";
 import { ProjectMenu } from "./ProjectMenu";
 import { workspaceQaTarget } from "./qaTarget";
+import { ProjectSession } from "./session";
 import { endOfChange } from "./compare";
 import { ConflictDialog, Conflicts, countOf, type RecoverStep, RecoveryDialog, type Resolution } from "./recovery";
 import { FileTree, type TreeCommand, type TreeHandle } from "./tree/FileTree";
 import { isWithin, joinPath, nameOf, parentOf, rebase } from "./tree/paths";
 import { useProjectTree } from "./tree/useProjectTree";
 import { type ClosingWork, useClosing } from "./useClosing";
+import { EVERYTHING, useDiskChanges } from "./useDiskChanges";
+import { useToolchain } from "./useToolchain";
 
 export interface LoadTimings {
   workspaceMs: number;
@@ -39,6 +45,7 @@ export interface LoadTimings {
 export type PdfSource = { status: "loaded"; data: Uint8Array } | { status: "missing" | "error"; message: string };
 
 export interface Loaded {
+  session: ProjectSession;
   info: WorkspaceInfo;
   /** The main file as first opened, or `null` when there is none or it couldn't be read. */
   source: TextFile | null;
@@ -83,9 +90,9 @@ const NOTHING_TO_RECOVER: Recovery = { edits: [], stranded: [] };
 const countRecovery = ({ edits, stranded }: Recovery) => edits.length + stranded.length;
 
 /** What there is to recover, leaving out what `documents` itself keeps. Measurements never recover. */
-async function readRecovery(platform: Platform, documents: Documents): Promise<Recovery> {
+async function readRecovery(platform: Platform, core: ProjectPlatform, documents: Documents): Promise<Recovery> {
   if (platform.diagnostics !== "off") return NOTHING_TO_RECOVER;
-  const { edits, stranded } = await platform.listRecovery();
+  const { edits, stranded } = await core.listRecovery();
   const own = new Set(documents.ids());
   return { edits: edits.filter(({ id }) => !own.has(id)), stranded };
 }
@@ -100,33 +107,39 @@ function message(error: unknown) {
   return error instanceof Error ? error.message : String(error);
 }
 
-async function readPdf(platform: Platform, path: string | null): Promise<PdfSource> {
+async function readPdf(core: ProjectPlatform, path: string | null): Promise<PdfSource> {
   if (path === null) return { status: "missing", message: "The project has no main file yet." };
   try {
-    return { status: "loaded", data: await platform.readPdf(path) };
+    return { status: "loaded", data: await core.readPdf(path) };
   } catch (error) {
     // The source still opens without a PDF; the preview says why there is none.
-    return { status: error instanceof PlatformError && error.code === "notFound" ? "missing" : "error", message: message(error) };
+    return { status: fileProblem(error) === "missing" ? "missing" : "error", message: message(error) };
   }
 }
 
+/** The same path but for letter case and accents' encoding, which some disks don't tell apart. */
+const sameName = (a: string, b: string) => a.normalize().toLowerCase() === b.normalize().toLowerCase();
+
 /** The main file, or why it couldn't be read: the tree still opens either way. */
-async function readSource(platform: Platform, path: string | null): Promise<TextFile | string | null> {
+async function readSource(core: ProjectPlatform, path: string | null): Promise<TextFile | string | null> {
   if (path === null) return null;
   try {
-    return await platform.readText(path);
+    return await core.readText(path);
   } catch (error) {
     return `${path} could not be opened: ${message(error)}`;
   }
 }
 
-async function loadWorkspace(platform: Platform): Promise<Loaded> {
+/** Load the open project. `begin` starts the session it is loaded in. */
+async function loadWorkspace(platform: Platform, begin: (info: WorkspaceInfo) => ProjectSession): Promise<Loaded> {
   const [info, workspaceMs] = await timed(platform.openWorkspace());
+  const session = begin(info);
   const documents = new Documents();
   const [[read, sourceMs], [pdf, pdfMs], recovery] = await Promise.all([
-    timed(readSource(platform, info.mainFile)),
-    timed(readPdf(platform, info.pdfFile)),
-    readRecovery(platform, documents).catch((error: unknown) => {
+    timed(readSource(session.core, info.mainFile)),
+    timed(readPdf(session.core, info.pdfFile)),
+    // What there is may be what the window that has the project open is keeping right now.
+    (info.readOnly ? Promise.resolve(NOTHING_TO_RECOVER) : readRecovery(platform, session.core, documents)).catch((error: unknown) => {
       console.error("What the last session left behind can't be listed:", error);
       return NOTHING_TO_RECOVER;
     }),
@@ -134,7 +147,7 @@ async function loadWorkspace(platform: Platform): Promise<Loaded> {
   const source = typeof read === "string" ? null : read;
   const sourceError = typeof read === "string" ? read : null;
   if (source) documents.open(source.path, createEditorState(source.path, source.text), source.version);
-  return { info, source, sourceError, pdf, timings: { workspaceMs, sourceMs, pdfMs }, documents, recovery };
+  return { session, info, source, sourceError, pdf, timings: { workspaceMs, sourceMs, pdfMs }, documents, recovery };
 }
 
 function useLayoutStorage(): Storage | undefined {
@@ -271,7 +284,21 @@ function NoFileOpen() {
   );
 }
 
-function SettingsIssues({ info, onOpen }: { info: WorkspaceInfo; onOpen(): void }) {
+/** Says that the project is open in another window, which can change it. */
+function ReadOnlyNotice({ busy, onClaim }: { busy: boolean; onClaim(): void }) {
+  return (
+    <section className="settings-issues" role="status" aria-label="Read-only project">
+      <p>
+        <strong>Read-only.</strong> This project is open in another Pendulum window. Close it there to edit it here.
+      </p>
+      <button type="button" className="link-button" disabled={busy} onClick={onClaim}>
+        Edit Here
+      </button>
+    </section>
+  );
+}
+
+function SettingsIssues({ info, disabled, onOpen }: { info: WorkspaceInfo; disabled: boolean; onOpen(): void }) {
   if (info.settings.issues.length === 0) return null;
   const choose = info.settings.mainFile === null && info.settings.mainCandidates.length > 0;
   return (
@@ -281,7 +308,7 @@ function SettingsIssues({ info, onOpen }: { info: WorkspaceInfo; onOpen(): void 
           <li key={`${issue.field ?? ""}:${issue.message}`}>{issue.message}</li>
         ))}
       </ul>
-      <button type="button" className="link-button" onClick={onOpen}>
+      <button type="button" className="link-button" disabled={disabled} onClick={onOpen}>
         {choose ? "Choose Main File…" : "Compile Settings…"}
       </button>
     </section>
@@ -297,17 +324,18 @@ export function Workspace({ timings = AUTOSAVE_TIMINGS }: { timings?: AutosaveTi
   const [generation, setGeneration] = useState(0);
   const [activePath, setActivePath] = useState<string | null>(null);
   const [selected, setSelected] = useState<string | null>(null);
-  const [toolchain, setToolchain] = useState<ToolchainState>(null);
-  /** The toolchain is being detected again; `toolchain` is the last result until then. */
-  const [checkingToolchain, setCheckingToolchain] = useState(false);
-  /** Bumped to detect the toolchain again: its problems depend on the project's settings. */
-  const [toolchainCheck, setToolchainCheck] = useState(0);
   const [dialog, setDialog] = useState<Dialog | null>(null);
   const [dialogError, setDialogError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const [notice, setNotice] = useState<Notice | null>(null);
   /** Another project is opening: edits and file operations wait until it is loaded. */
   const [switching, setSwitching] = useState(false);
+  /** Counts the times files may have changed on disk, for what reads one by itself. */
+  const [diskRevision, setDiskRevision] = useState(0);
+  /** The same for what every running app shares. */
+  const [sharedRevision, setSharedRevision] = useState(0);
+  /** Asking to change a project that was open in another window. */
+  const [claiming, setClaiming] = useState(false);
   /** The recovery dialog is on screen. */
   const [recovering, setRecovering] = useState(false);
   /** What the recovery dialog shows while its choices are being carried out: what was chosen from. */
@@ -317,8 +345,13 @@ export function Workspace({ timings = AUTOSAVE_TIMINGS }: { timings?: AutosaveTi
   const treeRef = useRef<TreeHandle>(null);
   /** Counts finished renames, moves and trashes, so reads that straddle one can be dropped. */
   const moves = useRef(0);
-  /** Counts project switches, so replies about the previous project can be dropped. */
-  const project = useRef(0);
+  /**
+   * The open project's session, for work to compare with after each wait: replies about a project
+   * that was left are dropped. `null` from the moment a project is left until the next is open.
+   */
+  const session = useRef<ProjectSession | null>(null);
+  /** The last session opened, for what is rendered from it. */
+  const [openSession, setOpenSession] = useState<ProjectSession | null>(null);
   /** Counts workspace infos taken in, so an older reply never replaces a newer one. */
   const infos = useRef(0);
   /** The last of the operations on the settings file, which run one at a time; see `inSettingsTurn`. */
@@ -344,7 +377,15 @@ export function Workspace({ timings = AUTOSAVE_TIMINGS }: { timings?: AutosaveTi
   });
   const storage = useLayoutStorage();
   const layout = useDefaultLayout({ id: "pendulum.workspace.v2", panelIds: ["files", "editor", "preview"], storage });
-  const tree = useProjectTree(platform, generation);
+  const tree = useProjectTree(openSession);
+  const { refresh: refreshTree } = tree;
+  // Its problems depend on the project's settings, so changing those checks it again.
+  const { recheck: recheckToolchain, ...toolchain } = useToolchain(openSession);
+  /** The same, for QA commands, which run outside of rendering. */
+  const latestToolchain = useRef(toolchain);
+  useEffect(() => {
+    latestToolchain.current = toolchain;
+  });
 
   const commands = useRef<FileCommands>({ modal: false, save() {}, saveAll() {}, closeTab() {}, cycleTab() {} });
   useWorkspaceKeys(treeRef, tabsRef, editorRef, pdfRef, commands);
@@ -367,8 +408,18 @@ export function Workspace({ timings = AUTOSAVE_TIMINGS }: { timings?: AutosaveTi
 
   useEffect(() => {
     let cancelled = false;
+    let opened: ProjectSession | null = null;
+    const begin = (info: WorkspaceInfo) => {
+      const next = new ProjectSession(platform, info.session);
+      if (cancelled) next.end();
+      else {
+        opened = session.current = next;
+        setOpenSession(next);
+      }
+      return next;
+    };
     const settle = (next: LoadState) => {
-      if (cancelled) return;
+      if (cancelled || session.current !== opened) return;
       setSwitching(false);
       live.current.load = next;
       if (next.status === "ready") {
@@ -386,27 +437,16 @@ export function Workspace({ timings = AUTOSAVE_TIMINGS }: { timings?: AutosaveTi
       setState(next);
     };
     live.current = { load: { status: "loading" }, pdf: { status: "loading" }, activePath: null };
-    loadWorkspace(platform).then(
+    loadWorkspace(platform, begin).then(
       (loaded) => settle({ status: "ready", loaded }),
       (error: unknown) => settle({ status: "error", message: message(error) }),
     );
     return () => {
       cancelled = true;
+      opened?.end();
+      if (session.current === opened) session.current = null;
     };
   }, [platform, generation]);
-
-  useEffect(() => {
-    let cancelled = false;
-    const settle = (result: ToolchainState) => {
-      if (cancelled) return;
-      setToolchain(result);
-      setCheckingToolchain(false);
-    };
-    platform.detectToolchain().then(settle, () => settle("error"));
-    return () => {
-      cancelled = true;
-    };
-  }, [platform, generation, toolchainCheck]);
 
   const loaded = state.status === "ready" ? state.loaded : null;
 
@@ -424,11 +464,17 @@ export function Workspace({ timings = AUTOSAVE_TIMINGS }: { timings?: AutosaveTi
     setState((prev) => (prev.status === "ready" ? next : prev));
   }, []);
 
-  /** Detect the toolchain again. The last result stays until the new one is in. */
-  const recheckToolchain = useCallback(() => {
-    setCheckingToolchain(true);
-    setToolchainCheck((n) => n + 1);
-  }, []);
+  /** Read the PDF again, or what it is now, unless another one is the project's by then. */
+  const loadPdf = useCallback(
+    async (at: ProjectSession, file: string | null) => {
+      const pdf = await readPdf(at.core, file);
+      if (session.current !== at || live.current.load.status !== "ready" || live.current.load.loaded.info.pdfFile !== file) return;
+      if (pdf.status !== "loaded") live.current.pdf = pdf;
+      else if (live.current.pdf.status !== "loading") live.current.pdf = { status: "loading" };
+      patchLoaded((l) => ({ ...l, pdf }));
+    },
+    [patchLoaded],
+  );
 
   /**
    * Take in what the core says the workspace is now. Reload the PDF if the main file changed, and
@@ -443,17 +489,13 @@ export function Workspace({ timings = AUTOSAVE_TIMINGS }: { timings?: AutosaveTi
       if (before && (before.engine !== info.settings.engine || before.bibliography !== info.settings.bibliography)) {
         recheckToolchain();
       }
-      if (current && current.info.pdfFile !== info.pdfFile) {
-        const at = project.current;
+      const at = session.current;
+      if (at && current && current.info.pdfFile !== info.pdfFile) {
         live.current.pdf = { status: "loading" };
-        void readPdf(platform, info.pdfFile).then((pdf) => {
-          if (project.current !== at) return;
-          if (pdf.status !== "loaded") live.current.pdf = pdf;
-          patchLoaded((l) => (l.info.pdfFile === info.pdfFile ? { ...l, pdf } : l));
-        });
+        void loadPdf(at, info.pdfFile);
       }
     },
-    [platform, patchLoaded, recheckToolchain],
+    [patchLoaded, loadPdf, recheckToolchain],
   );
 
   /** The open documents now, whatever was on screen when the caller was made. */
@@ -516,36 +558,42 @@ export function Workspace({ timings = AUTOSAVE_TIMINGS }: { timings?: AutosaveTi
   const syncSettingsTab = useCallback(async () => {
     const documents = openDocuments();
     const path = settingsPath();
-    if (!documents?.has(path)) return;
-    const at = project.current;
-    const gone = () => project.current !== at || !documents.has(path);
+    const at = session.current;
+    if (!at || !documents?.has(path)) return;
+    const gone = () => session.current !== at || !documents.has(path);
     const unlock = lockSettingsTab();
     try {
-      const { text, version } = await platform.readText(path);
+      const { text, version } = await at.core.readText(path);
       if (gone()) return;
-      if (!documents.reload(path, text, version)) {
+      const known = documents.files().conflicts.has(path);
+      if (!documents.reload(path, text, version) && !known) {
         const text = `${SETTINGS_FILE} changed on disk while its tab has unsaved changes. Choose which version to keep before saving it.`;
         setNotice({ tone: "error", text });
       }
     } catch (error) {
-      if (gone() || settingsUnsaved()) return;
+      if (gone()) return;
+      if (settingsUnsaved()) {
+        if (fileProblem(error) === "missing") documents.lost(path, "missing");
+        return;
+      }
       dropTab(path);
       setNotice({ tone: "error", text: `${SETTINGS_FILE} was closed because it could not be read again: ${message(error)}` });
     } finally {
       unlock();
     }
-  }, [platform, openDocuments, settingsPath, settingsUnsaved, lockSettingsTab, dropTab]);
+  }, [openDocuments, settingsPath, settingsUnsaved, lockSettingsTab, dropTab]);
 
   /** Read the settings again, e.g. after their file was edited, into the workspace and its tab. */
   const refreshInfo = useCallback(() => {
-    const at = project.current;
-    const gone = () => project.current !== at;
+    const at = session.current;
+    if (!at) return Promise.resolve();
+    const gone = () => session.current !== at;
     return inSettingsTurn(async () => {
       try {
         for (;;) {
           if (gone()) return;
           const seen = infos.current;
-          const info = await platform.openWorkspace();
+          const info = await at.core.readInfo();
           if (gone()) return;
           // Another reply came in meanwhile, and which is newer can't be told: ask again.
           if (infos.current !== seen) continue;
@@ -558,14 +606,87 @@ export function Workspace({ timings = AUTOSAVE_TIMINGS }: { timings?: AutosaveTi
         setNotice({ tone: "error", text: `The project settings could not be read again: ${message(error)}` });
       }
     });
-  }, [platform, applyInfo, inSettingsTurn, syncSettingsTab]);
+  }, [applyInfo, inSettingsTurn, syncSettingsTab]);
+
+  /**
+   * Something may have changed on disk: look, and bring what is on screen in step. An open file is told
+   * by its version, so what this window wrote itself, and what was looked at before, is no news.
+   */
+  const reconcile = useCallback(
+    async (changes: ProjectChanges) => {
+      const at = session.current;
+      const documents = openDocuments();
+      if (!at || !documents) return;
+      setDiskRevision((n) => n + 1);
+      if (changes.shared) setSharedRevision((n) => n + 1);
+      const touches = (path: string) => changes.all || changes.paths.some((changed) => isWithin(path, changed));
+
+      const renamed: [string, string][] = [];
+      const read = async (path: string): Promise<OnDisk> => {
+        try {
+          const file = await at.core.readText(path);
+          if (file.path === path) return file;
+          if (!sameName(file.path, path)) return "missing"; // a link to another file has its name now
+          renamed.push([path, file.path]);
+          return file;
+        } catch (error) {
+          const problem = fileProblem(error);
+          if (problem === "missing") return "missing";
+          if (problem === "notText" || problem === "tooLarge") return "changed";
+          throw error;
+        }
+      };
+      // The settings file takes turns with the core, and is read again with the settings.
+      const open = documents.paths().filter((path) => path !== settingsPath() && touches(path));
+      const known = new Set<string>();
+      await Promise.all(
+        open.map((path) =>
+          documents.check(path, read).then(
+            (news) => !news && known.add(path),
+            (error: unknown) => console.error(`${path} couldn't be compared with the disk:`, error),
+          ),
+        ),
+      );
+      if (session.current !== at) return;
+      for (const [from, to] of renamed) {
+        if (!documents.has(from) || documents.has(to)) continue;
+        documents.rename(from, to, relabelEditorState);
+        if (live.current.activePath === from) activate(to);
+      }
+
+      const news = changes.paths.filter((path) => !known.has(path));
+      if (changes.all) void refreshTree();
+      else if (news.length > 0) void refreshTree(news);
+      const { info, pdf } = live.current.load.status === "ready" ? live.current.load.loaded : {};
+      if (!info) return;
+      const { mainFile, file, issues } = info.settings;
+      /** Whether the settings, or which file is the main one, can depend on `path`. */
+      const matters = (path: string) =>
+        path === file || path === SETTINGS_FILE || (mainFile !== null && isWithin(mainFile, path)) || /\.tex$/i.test(path);
+      const unsettled = mainFile === null || issues.length > 0;
+      if (changes.all || changes.shared || news.some((path) => unsettled || matters(path))) await refreshInfo();
+      // A PDF on screen stays as it is, and so does the place in it; one that wasn't there may be now.
+      if (session.current === at && info.pdfFile !== null && pdf?.status !== "loaded" && touches(info.pdfFile)) {
+        await loadPdf(at, info.pdfFile);
+      }
+    },
+    [openDocuments, settingsPath, activate, refreshTree, refreshInfo, loadPdf],
+  );
+  const reconcileLatest = useRef(reconcile);
+  useLayoutEffect(() => {
+    reconcileLatest.current = reconcile;
+  });
+  // Measurements are about the app itself, and nothing changes their files.
+  const watched = platform.diagnostics === "off" ? openSession : null;
+  const look = useDiskChanges(watched, loaded !== null && loaded.session === watched, reconcileLatest);
 
   /** Save one open file through `write`. Saving the settings file puts its settings into effect. */
   const saveDocument = useCallback(
     async (documents: Documents, path: string, write: WriteText) => {
       if (path !== settingsPath()) return documents.save(path, write);
+      const at = session.current;
       const saved = await documents.save(path, write, inSettingsTurn);
-      void refreshInfo();
+      if (session.current === at) void refreshInfo();
       return saved;
     },
     [inSettingsTurn, refreshInfo, settingsPath],
@@ -574,41 +695,42 @@ export function Workspace({ timings = AUTOSAVE_TIMINGS }: { timings?: AutosaveTi
   /**
    * A write for `Documents.save`. Saves wait their turn per file; one whose turn comes after a
    * project switch began must not write, since the same relative path may now name a file in the
-   * other project.
+   * other project. (The core would refuse it too, but only once that project is open.)
    */
   const projectWriter = useCallback((): WriteText => {
-    const at = project.current;
+    const at = session.current;
     return (path, text, version) =>
-      project.current !== at || switchingRef.current
+      !at || session.current !== at || switchingRef.current
         ? Promise.reject(new Error(SWITCHING))
-        : platform.writeText(path, text, version);
-  }, [platform]);
+        : at.core.writeText(path, text, version);
+  }, []);
 
   const openedDocuments = state.status === "ready" ? state.loaded.documents : null;
+  const loadedSession = state.status === "ready" ? state.loaded.session : null;
   useEffect(() => {
     // Measurement runs type into the sample, which must stay as it is.
-    if (!openedDocuments || platform.diagnostics !== "off") return;
+    if (!openedDocuments || !loadedSession || platform.diagnostics !== "off") return;
     const documents = openedDocuments;
-    const at = project.current;
+    const at = loadedSession;
     const current = new Autosave(
       documents,
       {
         save: async (path) => {
           const { load } = live.current;
-          if (project.current !== at || load.status !== "ready" || !load.loaded.info.autosave) return;
+          if (session.current !== at || load.status !== "ready" || !load.loaded.info.autosave) return;
           try {
             await saveDocument(documents, path, projectWriter());
           } catch (error) {
             // A file in conflict with the disk is listed above the workspace instead.
-            if (project.current !== at || !documents.has(path) || documents.files().conflicts.has(path)) return;
+            if (session.current !== at || !documents.has(path) || documents.files().conflicts.has(path)) return;
             const text = `${path} wasn't saved: ${message(error)}. Your changes are still in the editor.`;
             setNotice({ tone: "error", text });
           }
         },
-        keep: (entry) => platform.writeRecovery(entry),
+        keep: (entry) => at.core.writeRecovery(entry),
         drop: (id) => platform.discardRecovery(id),
         keepFailed: (path, error) => {
-          if (project.current !== at) return;
+          if (session.current !== at) return;
           const text = `Unsaved changes in ${path} would be lost in a crash: ${message(error)}.`;
           setNotice({ tone: "error", text });
         },
@@ -621,24 +743,77 @@ export function Workspace({ timings = AUTOSAVE_TIMINGS }: { timings?: AutosaveTi
       stop();
       if (autosave.current === current) autosave.current = null;
     };
-  }, [platform, openedDocuments, saveDocument, projectWriter, timings]);
+  }, [platform, openedDocuments, loadedSession, saveDocument, projectWriter, timings]);
 
-  /** Look again at what there is to recover, after some of it was settled. */
+  /** Look again at what there is to recover, after some of it was settled. Resolves to how much. */
   const refreshRecovery = useCallback(async () => {
     const documents = openDocuments();
-    if (!documents) return;
-    const recovery = await readRecovery(platform, documents);
-    if (openDocuments() !== documents) return;
+    const at = session.current;
+    if (!documents || !at) return 0;
+    const recovery = await readRecovery(platform, at.core, documents);
+    if (openDocuments() !== documents) return 0;
     patchLoaded((l) => ({ ...l, recovery }));
-    if (countRecovery(recovery) === 0) setRecovering(false);
+    const count = countRecovery(recovery);
+    if (count === 0) setRecovering(false);
+    return count;
   }, [platform, openDocuments, patchLoaded]);
 
-  /** What there was to recover belongs to a project that is being left. A run under way ends by itself. */
-  const leaveRecovery = useCallback(() => {
+  /**
+   * Change the project here from now on, if no other window has it open any more. Until what that window
+   * wrote last is on screen, nothing can be changed: edits to older text would be in conflict with it.
+   */
+  const claim = async () => {
+    const at = session.current;
+    if (!at) return;
+    setClaiming(true);
+    try {
+      const info = await at.core.claimProject();
+      if (session.current !== at) return;
+      applyInfo(info);
+      await reconcile(EVERYTHING);
+      if (session.current !== at) return;
+      setNotice({ tone: "info", text: "You can edit this project here now." });
+      try {
+        // If that window crashed, there may be something to recover.
+        if ((await refreshRecovery()) > 0) setRecovering(true);
+      } catch (error) {
+        if (session.current !== at) return;
+        const text = `You can edit this project here now, but unsaved work the other window may have left can't be listed: ${message(error)}`;
+        setNotice({ tone: "error", text });
+      }
+    } catch (error) {
+      if (session.current !== at) return;
+      const open = error instanceof PlatformError && error.code === "readOnly";
+      const text = open
+        ? "This project is still open in another Pendulum window. Close it there, then try again."
+        : `The project can't be edited here: ${message(error)}`;
+      setNotice({ tone: "error", text });
+    } finally {
+      if (session.current === at) setClaiming(false);
+    }
+  };
+
+  const closeDialog = useCallback(() => {
+    dialogs.current++;
+    setDialog(null);
+    setDialogError(null);
+    setBusy(false);
+  }, []);
+
+  /**
+   * The project is being left: end its session, so whatever is still under way for it stops at its
+   * next step and nothing it finds out is shown. What there was to recover goes with it, and so does
+   * an open dialog: what was chosen in it is about this project.
+   */
+  const leaveSession = useCallback(() => {
+    session.current?.end();
+    session.current = null;
+    closeDialog();
     recoveryRun.current = null;
+    setClaiming(false);
     setRestoring(null);
     setRecovering(false);
-  }, []);
+  }, [closeDialog]);
 
   const recoverLatest = useRef<(id: string, action: QaRecoverAction) => Promise<unknown>>(async () => {});
 
@@ -648,7 +823,7 @@ export function Workspace({ timings = AUTOSAVE_TIMINGS }: { timings?: AutosaveTi
       if (platform.diagnostics === "off" || !loaded?.source) return;
       const source = loaded.source;
       void import("../diagnostics/run").then(({ runDiagnostics }) =>
-        runDiagnostics(platform, { load: loaded.timings, pdf, source, info: loaded.info, editorRef, pdfRef }),
+        runDiagnostics(platform, { core: loaded.session.core, load: loaded.timings, pdf, source, info: loaded.info, editorRef, pdfRef }),
       );
     },
     [platform, loaded],
@@ -660,8 +835,8 @@ export function Workspace({ timings = AUTOSAVE_TIMINGS }: { timings?: AutosaveTi
   const qaTarget = useCallback(
     () =>
       workspaceQaTarget({
-        platform,
         live,
+        toolchain: latestToolchain,
         editor: editorRef,
         pdf: pdfRef,
         activate,
@@ -671,27 +846,19 @@ export function Workspace({ timings = AUTOSAVE_TIMINGS }: { timings?: AutosaveTi
         },
         recover: async (id, action) => void (await recoverLatest.current(id, action)),
         reload: () => {
-          project.current++;
-          leaveRecovery();
+          leaveSession();
           live.current = { load: { status: "loading" }, pdf: { status: "loading" }, activePath: null };
           // Edits that aren't saved are dropped, so they aren't offered for recovery either.
           autosave.current?.hold("all");
           void Promise.resolve(autosave.current?.dropAll()).then(() => setGeneration((g) => g + 1));
         },
       }),
-    [platform, openDocuments, saveDocument, projectWriter, activate, leaveRecovery],
+    [openDocuments, saveDocument, projectWriter, activate, leaveSession],
   );
   useQaBridge(platform, qaTarget);
 
-  // Whatever is still under way when the workspace goes away stops at its next step.
-  useEffect(
-    () => () => {
-      project.current++;
-    },
-    [],
-  );
-
   const documents = loaded?.documents ?? null;
+  const readOnly = (loaded?.info.readOnly ?? false) || claiming;
   const { paths: openPaths, dirty, conflicts } = useOpenFiles(documents);
   /** Open files with unsaved changes, optionally only those at or under `within`. */
   const unsaved = (within?: string) =>
@@ -703,47 +870,41 @@ export function Workspace({ timings = AUTOSAVE_TIMINGS }: { timings?: AutosaveTi
    * once written. Resolves `false` if another project was opened meanwhile.
    */
   const writeSettings = (update: SettingsUpdate, saved: string): Promise<boolean> => {
-    const at = project.current;
+    const at = session.current;
     return inSettingsTurn(async () => {
-      if (project.current !== at) return false;
+      if (!at || session.current !== at) return false;
       if (switchingRef.current) throw new Error(SWITCHING);
       if (settingsUnsaved()) throw new Error(SETTINGS_UNSAVED);
       const unlock = lockSettingsTab();
       try {
-        const info = await platform.updateSettings(update);
-        if (project.current !== at) return false;
+        const info = await at.core.updateSettings(update);
+        if (session.current !== at) return false;
         applyInfo(info);
         setNotice({ tone: "info", text: saved });
         await syncSettingsTab();
-        return project.current === at;
+        return session.current === at;
       } finally {
         unlock();
       }
     });
   };
 
-  const closeDialog = () => {
-    dialogs.current++;
-    setDialog(null);
-    setDialogError(null);
-    setBusy(false);
-  };
-
   /** Open a file and show it. Resolves its canonical path, or `null` if it isn't shown. */
   const openFile = async (path: string): Promise<string | null> => {
-    if (!documents) return null;
+    const at = session.current;
+    if (!documents || !at) return null;
     const ticket = ++opening.current;
     if (!documents.has(path)) {
-      const before = { moves: moves.current, project: project.current };
+      const before = { moves: moves.current };
       // Another file was chosen since (only the latest choice shows), the project changed, or a
       // rename, move or trash finished while reading, so `path` may name something else now.
-      const stale = () => opening.current !== ticket || project.current !== before.project;
+      const stale = () => opening.current !== ticket || session.current !== at;
       /**
        * Read the file and open it under its canonical path, the same for every alias of it (a link,
        * say), so it only ever has one buffer. Resolves that path, or `null` when out of date.
        */
       const load = async (inTurn: boolean) => {
-        const file = await platform.readText(path);
+        const file = await at.core.readText(path);
         if (stale() || moves.current !== before.moves || openDocuments() !== documents) return null;
         // An alias of the settings file, read out of turn: its text may be about to change.
         if (file.path === settingsPath() && !inTurn) return file.path;
@@ -759,10 +920,11 @@ export function Workspace({ timings = AUTOSAVE_TIMINGS }: { timings?: AutosaveTi
         path = opened;
       } catch (error) {
         if (stale()) return null;
+        const problem = fileProblem(error);
         const why =
-          error instanceof PlatformError && error.code === "notText"
+          problem === "notText"
             ? "it isn't a text file"
-            : error instanceof PlatformError && error.code === "fileTooLarge"
+            : problem === "tooLarge"
               ? "it is too large for the editor"
               : message(error);
         setNotice({ tone: "error", text: `${nameOf(path)} can't be opened in the editor: ${why}.` });
@@ -779,20 +941,21 @@ export function Workspace({ timings = AUTOSAVE_TIMINGS }: { timings?: AutosaveTi
    * the tree is read again, so it shows what is on disk.
    */
   const change = async (
-    work: () => Promise<WorkspaceInfo>,
+    work: (core: ProjectPlatform) => Promise<WorkspaceInfo>,
     done: (info: WorkspaceInfo) => void,
     failed?: (text: string) => void,
   ) => {
+    const at = session.current;
+    if (!at) return;
     setBusy(true);
-    const at = project.current;
     try {
-      const info = await work();
-      if (project.current !== at) return; // about the previous project
+      const info = await work(at.core);
+      if (session.current !== at) return; // about the previous project
       applyInfo(info);
       done(info);
       closeDialog();
     } catch (error) {
-      if (project.current !== at) return;
+      if (session.current !== at) return;
       if (failed) {
         closeDialog();
         failed(message(error));
@@ -801,27 +964,27 @@ export function Workspace({ timings = AUTOSAVE_TIMINGS }: { timings?: AutosaveTi
         setDialogError(message(error));
       }
     } finally {
-      if (project.current === at) void tree.refresh();
+      if (session.current === at) void tree.refresh();
     }
   };
 
   /** `change` for work that may write, move or remove the settings file. */
   const changeInSettingsTurn: typeof change = (work, done, failed) => {
-    const at = project.current;
+    const at = session.current;
     setBusy(true);
     return inSettingsTurn(async () => {
-      if (project.current !== at) return;
+      if (session.current !== at) return;
       const unlock = lockSettingsTab();
       try {
         await change(
-          async () => {
+          async (core) => {
             if (switchingRef.current) throw new Error(SWITCHING);
-            return work();
+            return work(core);
           },
           done,
           failed,
         );
-        await syncSettingsTab();
+        if (session.current === at) await syncSettingsTab();
       } finally {
         unlock();
       }
@@ -830,15 +993,19 @@ export function Workspace({ timings = AUTOSAVE_TIMINGS }: { timings?: AutosaveTi
 
   /** `changeInSettingsTurn` for work that moves or removes `path`: no save of a file in it is under way meanwhile. */
   const changePlace = (path: string, ...[work, done, failed]: Parameters<typeof change>) => {
+    const at = session.current;
     setBusy(true);
-    const run = () => changeInSettingsTurn(work, done, failed);
+    // `path` is one in this project, whichever is open once the saves are done.
+    const run = async () => {
+      if (session.current === at) await changeInSettingsTurn(work, done, failed);
+    };
     return documents ? documents.exclusive(path, run) : run();
   };
 
   const create = (type: "file" | "folder", folder: string, name: string) => {
     const path = joinPath(folder, name);
     void change(
-      () => (type === "file" ? platform.createFile(path) : platform.createFolder(path)),
+      (core) => (type === "file" ? core.createFile(path) : core.createFolder(path)),
       () => {
         if (folder !== "") tree.expand(folder);
         tree.reveal(path);
@@ -853,11 +1020,11 @@ export function Workspace({ timings = AUTOSAVE_TIMINGS }: { timings?: AutosaveTi
     if (to === from) return closeDialog();
     void changePlace(
       from,
-      () => {
+      (core) => {
         // Moving the main file updates its name in the settings file.
         const main = live.current.load.status === "ready" ? live.current.load.loaded.info.settings.mainFile : null;
         if (main && isWithin(main, from) && settingsUnsaved()) throw new Error(SETTINGS_UNSAVED);
-        return platform.moveEntry(from, to);
+        return core.moveEntry(from, to);
       },
       () => {
         moves.current++;
@@ -876,12 +1043,14 @@ export function Workspace({ timings = AUTOSAVE_TIMINGS }: { timings?: AutosaveTi
 
   const trash = async (path: string) => {
     setBusy(true);
-    const at = project.current;
+    const at = session.current;
     const dialogAt = dialogs.current;
+    const gone = () => session.current !== at || dialogs.current !== dialogAt; // cancelled, or another project
     // Unsaved changes go to the Trash with the file. Any that can't be saved are left for recovery.
     if (documents) await Promise.allSettled(unsaved(path).map((p) => saveDocument(documents, p, projectWriter())));
+    if (gone()) return;
     const kept = await Promise.all(unsaved(path).map(async (p) => [p, await autosave.current?.keepNow(p)] as const));
-    if (project.current !== at || dialogs.current !== dialogAt) return; // cancelled meanwhile
+    if (gone()) return;
     const lost = kept.filter(([p, safe]) => !safe && documents?.has(p) && documents.isDirty(p)).map(([p]) => p);
     if (lost.length > 0) {
       closeDialog();
@@ -891,7 +1060,7 @@ export function Workspace({ timings = AUTOSAVE_TIMINGS }: { timings?: AutosaveTi
     }
     void changePlace(
       path,
-      () => platform.trashEntry(path),
+      (core) => core.trashEntry(path),
       () => {
         moves.current++;
         const left = unsaved(path);
@@ -912,22 +1081,22 @@ export function Workspace({ timings = AUTOSAVE_TIMINGS }: { timings?: AutosaveTi
   };
 
   const setMain = (path: string) => {
-    const at = project.current;
+    const at = session.current;
     writeSettings({ mainFile: path, engine: null, bibliography: null }, `${path} is now the main file.`).catch(
       (error: unknown) =>
-        project.current === at &&
+        session.current === at &&
         setNotice({ tone: "error", text: `The main file could not be set: ${message(error)}` }),
     );
   };
 
   const saveCompileSettings = (update: SettingsUpdate) => {
-    const at = project.current;
+    const at = session.current;
     setBusy(true);
     setDialogError(null);
     writeSettings(update, "Compile settings saved.").then(
       (done) => done && closeDialog(),
       (error: unknown) => {
-        if (project.current !== at) return;
+        if (session.current !== at) return;
         setBusy(false);
         setDialogError(`The settings could not be saved: ${message(error)}`);
       },
@@ -935,15 +1104,16 @@ export function Workspace({ timings = AUTOSAVE_TIMINGS }: { timings?: AutosaveTi
   };
 
   const setBuildTrust = (trusted: boolean) => {
-    const at = project.current;
+    const at = session.current;
+    if (!at) return;
     const from = dialogs.current;
     // The dialog this was chosen in is still the one open.
-    const here = () => project.current === at && dialogs.current === from;
+    const here = () => session.current === at && dialogs.current === from;
     setBusy(true);
     setDialogError(null);
-    platform.setBuildTrust(trusted).then(
+    at.core.setBuildTrust(trusted).then(
       (info) => {
-        if (project.current === at) applyInfo(info);
+        if (session.current === at) applyInfo(info);
         if (here()) setBusy(false);
       },
       (error: unknown) => {
@@ -999,11 +1169,11 @@ export function Workspace({ timings = AUTOSAVE_TIMINGS }: { timings?: AutosaveTi
 
   /** Ask before a project switch drops unsaved changes, once saves to this project are done. */
   const confirmSwitch = async (run: () => void) => {
-    const at = project.current;
+    const at = session.current;
     for (let writes = settling(); writes; writes = settling()) {
       setNotice({ tone: "info", text: "Finishing saving before opening another project…" });
       await writes;
-      if (project.current !== at) return;
+      if (session.current !== at) return;
       setNotice(null);
     }
     const changed = unsaved();
@@ -1017,8 +1187,7 @@ export function Workspace({ timings = AUTOSAVE_TIMINGS }: { timings?: AutosaveTi
     setSwitching(on);
   }, []);
   const onProjectOpened = useCallback(() => {
-    project.current++;
-    leaveRecovery();
+    leaveSession();
     setNotice(null);
     live.current = { load: { status: "loading" }, pdf: { status: "loading" }, activePath: null };
     const load = () => setGeneration((g) => g + 1);
@@ -1026,7 +1195,7 @@ export function Workspace({ timings = AUTOSAVE_TIMINGS }: { timings?: AutosaveTi
     const dropping = autosave.current?.dropAll();
     if (dropping) void dropping.then(load);
     else load();
-  }, [leaveRecovery]);
+  }, [leaveSession]);
   const onProjectError = useCallback((text: string) => setNotice({ tone: "error", text }), []);
 
   /**
@@ -1041,10 +1210,10 @@ export function Workspace({ timings = AUTOSAVE_TIMINGS }: { timings?: AutosaveTi
       setNotice({ tone: "error", text: "Nothing was saved, because another project is opening." });
       return false;
     }
-    const at = project.current;
+    const at = session.current;
     const write = projectWriter();
     const results = await Promise.allSettled(paths.map((path) => saveDocument(documents, path, write)));
-    if (project.current !== at) return false;
+    if (session.current !== at) return false;
     const label = (path: string) => (paths.length === 1 ? nameOf(path) : path);
     const failed: string[] = [];
     const skipped: string[] = [];
@@ -1077,9 +1246,10 @@ export function Workspace({ timings = AUTOSAVE_TIMINGS }: { timings?: AutosaveTi
 
   const saveAndClose = async (path: string) => {
     setBusy(true);
+    const at = session.current;
     const dialogAt = dialogs.current;
     const saved = await saveFiles([path]);
-    if (dialogs.current !== dialogAt) return; // cancelled while saving: the file stays open
+    if (session.current !== at || dialogs.current !== dialogAt) return; // cancelled while saving: the file stays open
     closeDialog();
     // Changes made while it was being written are only in the editor.
     if (saved && documents?.has(path) && !documents.isDirty(path)) dropTab(path);
@@ -1091,10 +1261,11 @@ export function Workspace({ timings = AUTOSAVE_TIMINGS }: { timings?: AutosaveTi
       setNotice({ tone: "info", text: done.text });
       return done;
     };
-    const at = project.current;
+    const at = session.current;
+    if (!at) throw new Error(SWITCHING);
     /** After every wait: nothing of this project may be written into another one. */
     const check = () => {
-      if (project.current !== at || switchingRef.current) throw new Error(SWITCHING);
+      if (session.current !== at || switchingRef.current) throw new Error(SWITCHING);
     };
     check();
     const { edits, stranded } = loaded?.recovery ?? NOTHING_TO_RECOVER;
@@ -1104,7 +1275,7 @@ export function Workspace({ timings = AUTOSAVE_TIMINGS }: { timings?: AutosaveTi
     }
     try {
       if (!edit) {
-        const path = await platform.putBack(id);
+        const path = await at.core.putBack(id);
         check();
         void refreshInfo(); // it may have been the main file
         tree.reveal(path);
@@ -1115,11 +1286,11 @@ export function Workspace({ timings = AUTOSAVE_TIMINGS }: { timings?: AutosaveTi
         await platform.discardRecovery(id);
         return null;
       }
-      const { path, text } = await platform.readRecovery(id);
+      const { path, text } = await at.core.readRecovery(id);
       check();
       let done: Recovered;
       if (action === "keepBoth" || edit.disk === "missing") {
-        const copy = await platform.writeCopy(path, text);
+        const copy = await at.core.writeCopy(path, text);
         check();
         tree.reveal(copy.path);
         void tree.refresh();
@@ -1130,7 +1301,7 @@ export function Workspace({ timings = AUTOSAVE_TIMINGS }: { timings?: AutosaveTi
         );
         const opened = await openFile(copy.path);
         // To go on from where the edits end: what differs from the file they were for, if it is text.
-        const disk = edit.disk === "changed" ? await platform.readText(path).catch(() => null) : null;
+        const disk = edit.disk === "changed" ? await at.core.readText(path).catch(() => null) : null;
         check();
         if (opened !== null && documents.has(opened) && !documents.isDirty(opened)) {
           documents.reload(opened, text, copy.version); // it can have been open from before it was gone
@@ -1144,7 +1315,7 @@ export function Workspace({ timings = AUTOSAVE_TIMINGS }: { timings?: AutosaveTi
         if (opened === null) throw new Error(`${path} could not be opened`);
         // The text replaces what the user was told is on disk, and nothing newer: the next save
         // will take whatever version the buffer is based on as seen.
-        const disk = await platform.readText(opened);
+        const disk = await at.core.readText(opened);
         check();
         if (disk.version !== edit.diskVersion) {
           throw new Error(`${opened} was changed on disk just now. Look at the versions again`);
@@ -1169,7 +1340,7 @@ export function Workspace({ timings = AUTOSAVE_TIMINGS }: { timings?: AutosaveTi
       await platform.discardRecovery(id);
       return done;
     } finally {
-      await refreshRecovery().catch(() => {});
+      if (session.current === at) await refreshRecovery().catch(() => {});
     }
   };
   useLayoutEffect(() => {
@@ -1182,12 +1353,12 @@ export function Workspace({ timings = AUTOSAVE_TIMINGS }: { timings?: AutosaveTi
    * list has been read again since. Resolves to why steps failed, by id.
    */
   const recoverSteps = async (steps: RecoverStep[]) => {
-    const at = project.current;
+    const at = session.current;
     const failed = new Map<string, string>();
     const done: Recovered[] = [];
     setRestoring(loaded?.recovery ?? null);
     for (const { id, action } of steps) {
-      if (project.current !== at) break;
+      if (session.current !== at) break;
       try {
         const result = await recover(id, action);
         if (result) done.push(result);
@@ -1195,7 +1366,7 @@ export function Workspace({ timings = AUTOSAVE_TIMINGS }: { timings?: AutosaveTi
         failed.set(id, message(error));
       }
     }
-    if (project.current !== at) return failed;
+    if (session.current !== at) return failed;
     if (done.length > 1) {
       // Files that are as the user left them only need counting; where a copy went doesn't show.
       const inPlace = done.filter((result) => result.inPlace);
@@ -1216,37 +1387,66 @@ export function Workspace({ timings = AUTOSAVE_TIMINGS }: { timings?: AutosaveTi
     return run;
   };
 
+  // A dialog about an open file follows it when something else renames it, and goes away with it:
+  // else it would hold up saving and the shortcuts from where nobody sees it.
+  const about = dialog?.kind === "conflict" || dialog?.kind === "close" ? dialog.path : null;
+  useEffect(() => {
+    if (about === null || !openedDocuments?.has(about)) return;
+    const id = openedDocuments.id(about);
+    return openedDocuments.subscribe(() => {
+      const path = openedDocuments.find(id)?.path;
+      if (path === undefined) closeDialog();
+      else if (path !== about) setDialog((open) => (open?.kind === "conflict" || open?.kind === "close" ? { ...open, path } : open));
+    });
+  }, [about, openedDocuments, closeDialog]);
+
   /** Settle a file that something else changed (`disk`) or removed (`null`) under unsaved edits. */
   const resolveConflict = (path: string, resolution: Resolution, disk: TextFile | null) => {
-    if (!documents?.has(path)) return closeDialog();
-    const at = project.current;
+    const at = session.current;
+    if (!at || !documents?.has(path)) return closeDialog();
     const mine = documents.state(path).doc.toString();
+    const id = documents.id(path);
+    const pathNow = () => documents.find(id)?.path; // something else can rename it at any time
+    const dialogAt = dialogs.current;
     const settle = async () => {
       if (resolution === "keepBoth") {
-        const copy = await platform.writeCopy(path, mine);
-        if (project.current !== at) return;
+        const copy = await at.core.writeCopy(path, mine);
+        if (session.current !== at) return;
         void tree.refresh();
-        if (disk === null && copy.path === path) documents.keepMine(path, mine, copy.version);
-        else if (disk === null) dropTab(path);
-        else documents.takeDisk(path, disk.text, disk.version);
-        if (disk === null && copy.path !== path) void openFile(copy.path);
-        setNotice({ tone: "info", text: disk === null && copy.path === path ? `Restored ${path}.` : `Your version of ${path} is in ${copy.path}.` });
+        const restored = disk === null && copy.path === path;
+        setNotice({ tone: "info", text: restored ? `Restored ${path}.` : `Your version of ${path} is in ${copy.path}.` });
+        const now = pathNow();
+        // Cancelled, or the file was closed meanwhile: what the editor has stays as it is.
+        if (dialogs.current !== dialogAt || now === undefined) return;
+        if (disk !== null) documents.takeDisk(now, disk.text, disk.version);
+        else if (restored) documents.keepMine(now, mine, copy.version);
+        else {
+          dropTab(now);
+          void openFile(copy.path);
+        }
       } else if (disk === null) dropTab(path);
       else if (resolution === "disk") documents.takeDisk(path, disk.text, disk.version);
       else {
         documents.keepMine(path, disk.text, disk.version);
-        await saveFiles([path]);
+        const saved = await saveDocument(documents, path, projectWriter());
+        if (session.current !== at) return;
+        if (saved) setNotice({ tone: "info", text: `Saved ${nameOf(path)}.` });
       }
       if (path === settingsPath()) void refreshInfo();
-      closeDialog();
+      if (dialogs.current === dialogAt) closeDialog();
     };
     setBusy(true);
     setDialogError(null);
-    settle().catch((error: unknown) => {
-      if (project.current !== at) return;
-      setBusy(false);
-      setDialogError(`Your version could not be written: ${message(error)}.`);
-    });
+    settle()
+      .catch((error: unknown) => {
+        if (session.current !== at) return;
+        const text = `Your version could not be written: ${message(error)}.`;
+        if (dialogs.current !== dialogAt) return setNotice({ tone: "error", text });
+        setBusy(false);
+        setDialogError(text);
+      })
+      // The file can have changed again since it was read for the dialog, and that was looked at already.
+      .finally(() => session.current === at && look({ paths: [pathNow() ?? path], all: false, shared: false }));
   };
 
   // Quitting the app or closing its window. What is open now, not when this was rendered.
@@ -1309,17 +1509,27 @@ export function Workspace({ timings = AUTOSAVE_TIMINGS }: { timings?: AutosaveTi
           <ProjectMenu
             platform={platform}
             location={loaded?.info.location ?? null}
+            revision={sharedRevision}
             switching={switching}
             confirmSwitch={(run) => void confirmSwitch(run)}
             onSwitching={onSwitching}
             onOpened={onProjectOpened}
             onError={onProjectError}
           />
-          <ToolchainBadge status={checkingToolchain ? null : toolchain} onOpen={openCompileSettings} />
+          {/* Without a project there is nothing to check for. */}
+          {state.status !== "error" && (
+            <ToolchainBadge status={toolchain.checking ? null : toolchain.result} disabled={switching} onOpen={openCompileSettings} />
+          )}
         </div>
       </header>
-      {loaded && <SettingsIssues info={loaded.info} onOpen={openCompileSettings} />}
-      <Conflicts conflicts={conflicts} onResolve={(path) => setDialog({ kind: "conflict", path })} />
+      {readOnly && <ReadOnlyNotice busy={claiming || switching} onClaim={() => void claim()} />}
+      {loaded && <SettingsIssues info={loaded.info} disabled={switching} onOpen={openCompileSettings} />}
+      <Conflicts
+        conflicts={conflicts}
+        dirty={dirty}
+        disabled={switching}
+        onResolve={readOnly ? null : (path) => setDialog({ kind: "conflict", path })}
+      />
       {/* While another project opens, these files are about to close: take no edits or changes. */}
       <main className="workspace" inert={switching} aria-busy={switching}>
         {state.status === "loading" && (
@@ -1349,6 +1559,7 @@ export function Workspace({ timings = AUTOSAVE_TIMINGS }: { timings?: AutosaveTi
                 activePath={shownPath}
                 mainFile={loaded.info.mainFile}
                 dirty={dirty}
+                readOnly={readOnly}
                 onCommand={onCommand}
               />
             </Panel>
@@ -1360,7 +1571,7 @@ export function Workspace({ timings = AUTOSAVE_TIMINGS }: { timings?: AutosaveTi
                   documents={loaded.documents}
                   path={shownPath}
                   dirty={dirty.has(shownPath)}
-                  readOnly={switching}
+                  readOnly={switching || readOnly}
                   tabId={tabId(openPaths.indexOf(shownPath))}
                   tabs={
                     <EditorTabs
@@ -1495,11 +1706,14 @@ export function Workspace({ timings = AUTOSAVE_TIMINGS }: { timings?: AutosaveTi
           )}
         </ConfirmDialog>
       )}
-      {dialog?.kind === "conflict" && documents?.has(dialog.path) && (
+      {dialog?.kind === "conflict" && loaded && documents?.has(dialog.path) && (
         <ConflictDialog
-          platform={platform}
+          key={loaded.session.id}
+          core={loaded.session.core}
           path={dialog.path}
           mine={documents.state(dialog.path).doc.toString()}
+          dirty={dirty.has(dialog.path)}
+          revision={diskRevision}
           busy={busy}
           error={dialogError}
           onResolve={(resolution, disk) => resolveConflict(dialog.path, resolution, disk)}
@@ -1508,7 +1722,7 @@ export function Workspace({ timings = AUTOSAVE_TIMINGS }: { timings?: AutosaveTi
       )}
       {showRecovery && (
         <RecoveryDialog
-          platform={platform}
+          core={loaded.session.core}
           key={generation}
           recovery={restoring ?? recovery}
           busy={restoring !== null}
@@ -1518,9 +1732,11 @@ export function Workspace({ timings = AUTOSAVE_TIMINGS }: { timings?: AutosaveTi
       )}
       {dialog?.kind === "compile" && loaded && (
         <CompileSettingsDialog
+          key={loaded.session.id}
           info={loaded.info}
-          toolchain={toolchain}
-          checking={checkingToolchain}
+          toolchain={toolchain.result}
+          checking={toolchain.checking}
+          progress={toolchain.progress}
           busy={busy}
           error={dialogError}
           onSave={saveCompileSettings}

@@ -16,7 +16,7 @@
 //! to search in full, where a file that wasn't looked at might start a document too.
 
 use crate::error::{CoreError, ErrorCode};
-use crate::files::read_text;
+use crate::files::{read_text, version_of};
 use crate::scope::{EntryKind, Scope};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
@@ -115,7 +115,7 @@ pub fn load(scope: &Scope, main_override: Option<&str>) -> ProjectSettings {
         issues: Vec::new(),
     };
     let fields = match read_object(scope) {
-        Ok(Some(fields)) => {
+        Ok(Some((fields, _))) => {
             settings.has_file = true;
             fields
         }
@@ -220,20 +220,49 @@ pub fn load(scope: &Scope, main_override: Option<&str>) -> ProjectSettings {
     settings
 }
 
+type Fields = Map<String, Value>;
+
+/// How often to start over when something else writes `pendulum.json` during an update.
+const UPDATE_TRIES: usize = 5;
+
 /// Apply `update` to `pendulum.json`, creating it if needed. Refuses while the file can't be read
-/// in full, so a hand-written file is never clobbered.
+/// in full, so a hand-written file is never clobbered. What another program writes meanwhile is kept
+/// too: the update is then made to that.
 pub fn update(scope: &Scope, update: &SettingsUpdate) -> Result<(), CoreError> {
+    update_around(scope, update, || {})
+}
+
+/// `meanwhile` is called between reading the file and writing it, for tests to change it then.
+fn update_around(scope: &Scope, update: &SettingsUpdate, mut meanwhile: impl FnMut()) -> Result<(), CoreError> {
     if let Some(main) = &update.main_file {
         check_main(scope, main)?;
     }
+    let mut tries = 1;
+    loop {
+        match update_once(scope, update, &mut meanwhile) {
+            Err(e)
+                if tries < UPDATE_TRIES
+                    && matches!(e.code, ErrorCode::ChangedOnDisk | ErrorCode::AlreadyExists | ErrorCode::NotFound) =>
+            {
+                tries += 1;
+            }
+            result => return result,
+        }
+    }
+}
+
+/// Fails if the file is changed, created or removed between reading and writing it.
+fn update_once(scope: &Scope, update: &SettingsUpdate, meanwhile: &mut impl FnMut()) -> Result<(), CoreError> {
     let existing = read_object(scope).map_err(|issue| {
         CoreError::new(
             ErrorCode::InvalidRequest,
             format!("{SETTINGS_FILE} can't be changed until it is fixed: {}", issue.message),
         )
     })?;
-    let exists = existing.is_some();
-    let mut fields = existing.unwrap_or_default();
+    let (mut fields, version) = match existing {
+        Some((fields, version)) => (fields, Some(version)),
+        None => (Fields::new(), None),
+    };
     fields.insert("version".into(), Value::from(SETTINGS_VERSION));
     let mut set = |key: &str, value: Value| {
         fields.insert(key.into(), value);
@@ -249,15 +278,16 @@ pub fn update(scope: &Scope, update: &SettingsUpdate) -> Result<(), CoreError> {
     }
     let mut text = serde_json::to_string_pretty(&Value::Object(fields)).expect("JSON values serialize");
     text.push('\n');
-    if exists {
-        scope.replace(SETTINGS_FILE, text.as_bytes())
-    } else {
-        scope.create_file_with(SETTINGS_FILE, text.as_bytes())
+    meanwhile();
+    match version {
+        Some(version) => scope.replace_version(SETTINGS_FILE, text.as_bytes(), &version),
+        None => scope.create_file_with(SETTINGS_FILE, text.as_bytes()),
     }
 }
 
-/// The settings file's fields: `None` when there is no file, an issue when it can't be used.
-fn read_object(scope: &Scope) -> Result<Option<Map<String, Value>>, SettingsIssue> {
+/// The settings file's fields and the version they are from: `None` when there is no file, an issue
+/// when it can't be used.
+fn read_object(scope: &Scope) -> Result<Option<(Fields, String)>, SettingsIssue> {
     let whole = |message: String| SettingsIssue { field: None, message };
     let text = match read_text(scope, SETTINGS_FILE, MAX_SETTINGS_BYTES) {
         Ok(text) => text,
@@ -293,7 +323,7 @@ fn read_object(scope: &Scope) -> Result<Option<Map<String, Value>>, SettingsIssu
             )));
         }
     }
-    Ok(Some(fields))
+    Ok(Some((fields, version_of(text.as_bytes()))))
 }
 
 /// A main file must be an existing `.tex` file inside the project.
@@ -392,5 +422,48 @@ fn default_main(scope: &Scope) -> Option<String> {
     match (tex.next(), tex.next()) {
         (Some(only), None) => Some(only),
         _ => None,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::fs;
+
+    fn engine(engine: Engine) -> SettingsUpdate {
+        SettingsUpdate { engine: Some(engine), ..Default::default() }
+    }
+
+    #[test]
+    fn an_update_keeps_what_another_program_writes_at_the_same_time() {
+        for before in [None, Some(r#"{"version": 1}"#)] {
+            let dir = tempfile::tempdir().unwrap();
+            let file = dir.path().join(SETTINGS_FILE);
+            if let Some(text) = before {
+                fs::write(&file, text).unwrap();
+            }
+            let scope = Scope::new(dir.path()).unwrap();
+            let mut other = Some(r#"{"version": 1, "engine": "xelatex", "bibliography": "biber"}"#);
+            let write_once = || other.take().into_iter().for_each(|text| fs::write(&file, text).unwrap());
+            update_around(&scope, &engine(Engine::Lualatex), write_once).unwrap();
+            let settings = load(&scope, None);
+            assert_eq!((settings.engine, settings.bibliography), (Engine::Lualatex, Bibliography::Biber));
+        }
+    }
+
+    #[test]
+    fn an_update_gives_up_on_a_file_that_never_rests() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join(SETTINGS_FILE);
+        fs::write(&file, r#"{"version": 1}"#).unwrap();
+        let scope = Scope::new(dir.path()).unwrap();
+        let mut n = 0;
+        let write = || {
+            n += 1;
+            fs::write(&file, format!(r#"{{"version": 1, "note": {n}}}"#)).unwrap();
+        };
+        let error = update_around(&scope, &engine(Engine::Lualatex), write).unwrap_err();
+        assert_eq!(error.code, ErrorCode::ChangedOnDisk);
+        assert!(fs::read_to_string(&file).unwrap().contains(&UPDATE_TRIES.to_string()));
     }
 }

@@ -53,6 +53,21 @@ A project is an ordinary folder of LaTeX sources; Pendulum never moves its files
   only (`trusted-projects.json` in the app's data folder), so a project can't declare itself trusted. See
   [How builds are isolated](#how-builds-are-isolated).
 
+## Changes from elsewhere
+
+- **Files changed by another program show up by themselves.** Pendulum watches the project folder and everything in it.
+  An open file without unsaved changes takes in the new text, with the cursor, the selection and the place on screen
+  left where they were in the rest of it; Undo brings the earlier text back. The Files tree and the settings in
+  `pendulum.json` follow too. A PDF already on screen is not reloaded yet.
+- **Unsaved changes are never replaced.** If their file changes, or is deleted, a banner lets you choose; see below.
+  A deleted file without unsaved changes stays open too, until you close it or the file is back.
+- Where the system can't tell about changes (some network drives, or more folders than it can watch), Pendulum looks
+  at the folder every few seconds, or at least each time you come back to its window.
+- **One window edits a project at a time.** If a project is already open in another running Pendulum, the second one
+  shows it read-only and follows what the first one saves. Once the first one has closed it, or has crashed,
+  **Edit Here** takes over. It doesn't matter which path the folder was opened by.
+- Recent projects and build trust are shared by every running Pendulum, and each sees the others' changes.
+
 ## Autosave and recovery
 
 - **Unsaved text is also kept outside the project**, in the `recovery` folder of the app's data folder, within about
@@ -64,10 +79,10 @@ A project is an ordinary folder of LaTeX sources; Pendulum never moves its files
   edits. Nothing happens until you press the button. "Decide Later" keeps everything; Recover… in the status bar
   brings it back.
 - **A file changed by another program is never overwritten.** Each save checks that the file on disk is still the
-  version you started from. If it isn't, autosave stops for that file and a banner lets you compare the versions,
-  keep both (yours becomes `<name>-recovered.tex`), or choose one. A file deleted or moved elsewhere isn't brought
-  back unless you ask. The check happens on saving, so another program writing in the instant between the check and
-  the swap can still be missed.
+  version you started from. If it isn't, or the change is noticed before that, autosave stops for that file and a
+  banner lets you compare the versions, keep both (yours becomes `<name>-recovered.tex`), or choose one. A file deleted
+  or moved elsewhere isn't brought back unless you ask. Another program writing in the instant between a save's check
+  and its swap can still be missed.
 - **Interrupted moves to the Trash** are listed too. The file is still in the project's hidden staging folder, and
   Put Back returns it to where it was. Nothing in there is deleted automatically.
 - **Limits.** Recovery data is kept for 90 days, up to 500 files and 256 MiB across all projects. Beyond
@@ -170,7 +185,7 @@ The app runs commands one at a time, and `open` fails with `busy` while an edit,
 still be writing to the current project.
 
 The state has `ready`, `workspace`, `error`, `activeFile`, `openFiles` (path, line count, `dirty`, `conflict`, and the
-text with `--text`), `unsavedChanges`, `recovery` (`edits` and `stranded`, each with the `id` that `recover` takes), `compile.status`, `diagnostics`, `pdf` (status, file, page count, current page) and
+text with `--text`), `unsavedChanges`, `recovery` (`edits` and `stranded`, each with the `id` that `recover` takes), `toolchain.status` (the search for LaTeX: `checking`, `checked` or `failed`), `compile.status`, `diagnostics`, `pdf` (status, file, page count, current page) and
 `window` (`visible`, `rendering`). The app can't compile yet, so `compile.status` is always `notCompiled` and
 `diagnostics` is empty for now. The types are `QaState` in `src/platform/bindings.ts`, generated from
 `crates/pendulum-core/src/qa.rs`.
@@ -216,7 +231,8 @@ docs/                    spikes, performance reports and QA window evidence
 ## How the UI reaches the platform
 
 The UI never touches files or processes itself. Components call the `Platform` interface in `src/platform/`, which
-sends every request as one typed IPC command, `core_call`, carrying `{ command, args }`. The Rust core:
+sends every request as one typed IPC command, `core_call`, carrying `{ command, args }` and the project session it
+belongs to (see below). The Rust core:
 
 - **validates** each payload against the contract in `crates/pendulum-core/src/contract.rs`: unknown commands,
   unknown or missing fields, wrong types and oversized requests are rejected before anything runs;
@@ -233,6 +249,12 @@ sends every request as one typed IPC command, `core_call`, carrying `{ command, 
 - **keeps unsaved text** for the UI (`recovery.write`) in the app's data folder, one entry per open document. Each
   running app holds a lock on its session, so another one never offers or removes entries still in use. See
   `crates/pendulum-core/src/recovery.rs`;
+- **lets one running app change a project** (`ownership.rs`): the first one to open it holds a lock on a file in the app's
+  data folder, named after the folder's identity on disk, so links and other spellings of its path count as the same
+  project. The system lets go of the lock when an app ends, however it does, so there is no stale lock to clean up. In
+  any other app, commands that change the project fail with `readOnly` until `project.claim` succeeds;
+- **shares its lists between running apps** (`appdata.rs`): recent and trusted projects are read, changed and replaced
+  whole under a lock, so no app undoes another's change and a crash leaves the list from before;
 - **asks the UI before closing**: on a quit or a closed window the host keeps the app open and sends the page an event;
   the page answers with `app.close` once nothing is left to save. If the page doesn't react within five seconds, a
   native dialog offers to close anyway or keep waiting. See `src-tauri/src/closing.rs`;
@@ -245,6 +267,33 @@ crate, called from Rust), and the content security policy
 allows no network access. The contract is transport-agnostic: the TypeScript types (`src/platform/bindings.ts`) and
 a JSON Schema (`crates/pendulum-core/schema/contract.schema.json`) are generated from the Rust types, and tests fail
 when either is stale.
+
+### Project sessions and background work
+
+Each time a project is opened, that opening is a **session** with an id of its own, also when it is the same folder
+again. The id comes with the workspace description, and it is what ties work to the project it was started for:
+
+- **Commands** about the open project (`platform.project(session)` in the UI) carry the id. The core refuses one from a
+  session that has ended with `sessionEnded` and does nothing, since the same path may now name another file.
+- **Background work**, such as looking for TeX, runs as a task of the session in the core (`session.rs`). The command
+  that starts it returns at once, and the task reports through typed events (`ProjectEvent` in `contract.rs`) that carry
+  the session and a task number. Opening a project, starting the same kind of task again or quitting cancels the task,
+  stops the programs it runs and sends nothing more from it.
+- **In the UI**, a `ProjectSession` (`src/workspace/session.ts`) is the open project's session. Work compares it with the
+  current one after each wait, and ending it unsubscribes everything that listens through it.
+
+- **Watching the project** (`watch.rs`) is such a task, and doesn't end by itself. Its `files.changed` events say where to
+  look, never what is there: the UI (`useDiskChanges.ts`, and `reconcile` in `Workspace.tsx`) reads those files and
+  compares versions. So the app's own saves, and events that come late, twice or out of order, find nothing new, and
+  reading leads to no further event. Whatever may have been missed (before the watch was in place, or when the system
+  drops events or the watch breaks) is made up for by one event that says to look everywhere. Git's files,
+  Pendulum's temporary ones and its data folder, where build output goes, are left out.
+
+To add background work: add its events to `ProjectEvent` and a `TaskKind`, start it with `Session::start`, and run
+`npm run contract`. The type checker then points at every place in the UI that has to decide about the new events. A new
+`ErrorCode` works the same way (`src/platform/errors.ts`).
+
+The one step that isn't cancelled is unpacking Biber on Windows (see below), because every project uses the result.
 
 ## How builds are isolated
 

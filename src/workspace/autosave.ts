@@ -40,6 +40,8 @@ interface Tracked {
   saveTimer: ReturnType<typeof setTimeout> | undefined;
   /** The file was due to be saved while saves were on hold. */
   saveDue: boolean;
+  /** The file was in conflict with the disk when last looked at. */
+  conflict: boolean;
   keepTimer: ReturnType<typeof setTimeout> | undefined;
   /** What the recovery entry holds, or `null` when there is none. */
   kept: Pick<DocumentView, "text" | "path" | "version"> | null;
@@ -142,13 +144,14 @@ export class Autosave {
       return;
     }
     if (!file) {
-      file = { text: doc.text, saveTimer: undefined, saveDue: false, keepTimer: undefined, kept: null, busy: null, failed: false };
+      file = { text: doc.text, saveTimer: undefined, saveDue: false, conflict: false, keepTimer: undefined, kept: null, busy: null, failed: false };
       this.#files.set(id, file);
       this.#scheduleSave(id, file);
-    } else if (file.text !== doc.text) {
+    } else if (file.text !== doc.text || (file.conflict && !doc.conflict)) {
       file.text = doc.text;
-      this.#scheduleSave(id, file);
+      this.#scheduleSave(id, file); // also when it was only the conflict that kept it from being saved
     }
+    file.conflict = doc.conflict !== null;
     this.#scheduleKeep(id, file);
   }
 
@@ -217,7 +220,8 @@ export class Autosave {
         return this.#work.drop(id).catch(() => {});
       })
       .then(() => {
-        if (file.busy === dropped) file.busy = null;
+        if (file.busy !== dropped) return; // dropped again meanwhile, which looks once it is done
+        file.busy = null;
         this.#look(id);
       });
     file.busy = dropped;

@@ -107,10 +107,31 @@ fn core_process_policy_times_out_hanging_fake_latexmk() {
     assert!(started.elapsed() < Duration::from_secs(3), "timeout took too long: {:?}", started.elapsed());
     assert_eq!(status.state, ToolState::Failed);
     assert_eq!(status.version, None);
-    #[cfg(unix)]
     if pid_file.is_file() {
         assert_child_dead(&pid_file);
     }
+}
+
+/// TeX Live's latexmk on Windows is a launcher, so what it started has to go with it.
+#[test]
+fn core_process_policy_ends_what_a_cancelled_program_started() {
+    let tmp = tempfile::tempdir().unwrap();
+    let pid_file = tmp.path().join("child.pid");
+    let fake = stage(&FakeScenario::never_ends(&pid_file));
+    let search = ToolchainSearch::new(vec![fake.bin_dir()]);
+
+    thread::scope(|threads| {
+        threads.spawn(|| {
+            let started = Instant::now();
+            while !pid_file.is_file() && started.elapsed() < Duration::from_secs(5) {
+                thread::sleep(Duration::from_millis(10));
+            }
+            search.cancel.cancel();
+        });
+        let status = detect(&search).tool_status(Program::Latexmk);
+        assert_eq!(status.problem.as_deref(), Some("latexmk was stopped"));
+    });
+    assert_child_dead(&pid_file);
 }
 
 #[test]

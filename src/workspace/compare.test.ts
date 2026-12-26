@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { compareTexts, type Diff, endOfChange, firstLines, wholeText } from "./compare";
+import { changesBetween, compareTexts, type Diff, endOfChange, firstLines, wholeText, placeAfter, type TextChange } from "./compare";
 
 const lines = (n: number, prefix = "line") => Array.from({ length: n }, (_, i) => `${prefix} ${i + 1}`);
 const SIGN = { both: " ", mine: "+", disk: "-" };
@@ -59,6 +59,50 @@ describe("compareTexts", () => {
     const diff = compareTexts(lines(200_000, "mine").join("\n"), lines(200_000, "disk").join("\n"));
     expect(diff.flat()).toHaveLength(400_000);
     expect(performance.now() - started).toBeLessThan(2000);
+  });
+});
+
+describe("changesBetween", () => {
+  const apply = (before: string, changes: readonly TextChange[]) => {
+    let out = "";
+    let at = 0;
+    for (const { from, to, insert } of changes) {
+      expect(from).toBeGreaterThanOrEqual(at);
+      out += before.slice(at, from) + insert;
+      at = to;
+    }
+    expect(at).toBeLessThanOrEqual(before.length);
+    return out + before.slice(at);
+  };
+
+  it("replaces only what differs", () => {
+    const before = "one\ntwo\nthree\nfour";
+    expect(changesBetween(before, before)).toEqual([]);
+    expect(changesBetween(before, "zero\none\ntwo\nthree!\nfour")).toEqual([
+      { from: 0, to: 0, insert: "zero\n" },
+      { from: 13, to: 13, insert: "!" },
+    ]);
+    expect(changesBetween(before, "one\nfour")).toEqual([{ from: 4, to: 14, insert: "" }]);
+  });
+
+  it("leads from one text to the other, whatever lines come or go", () => {
+    const lines = ["a", "b", "", "a longer line", "a longer lane", "😀", "😁 x"];
+    let seed = 7;
+    const random = (n: number) => (seed = (seed * 48271) % 2147483647) % n;
+    const text = () => Array.from({ length: random(6) }, () => lines[random(lines.length)]).join("\n");
+    for (let i = 0; i < 3000; i++) {
+      const [before, after] = [text(), text()];
+      const changes = changesBetween(before, after);
+      expect(apply(before, changes), JSON.stringify([before, after])).toBe(after);
+      for (const { insert } of changes) expect(insert, "no half characters").not.toMatch(/\p{Cs}/u);
+    }
+  });
+
+  it("says where a place in the text went", () => {
+    const changes = changesBetween("one\ntwo\nthree", "zero\none\nTWO!\nthree");
+    const at = (place: number) => placeAfter(changes, place);
+    expect([0, 1, 5, 9].map(at)).toEqual([0, 6, 10, 15]);
+    expect(placeAfter([{ from: 2, to: 9, insert: "ab" }], 8), "the part it was in is shorter now").toBe(4);
   });
 });
 

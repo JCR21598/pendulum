@@ -5,9 +5,9 @@ import type {
   RecentProject,
   Recovery,
   RecoveryWrite,
+  SessionEvent,
   SettingsUpdate,
   TextFile,
-  ToolchainStatus,
   WorkspaceInfo,
   WrittenFile,
 } from "./bindings";
@@ -16,14 +16,46 @@ import type {
 export type DiagnosticsMode = "off" | "smoke" | "measure";
 
 /**
- * Everything the UI may ask of the platform. Components depend on this interface only; the Tauri
- * implementation lives in `tauri.ts`, and tests pass fakes.
+ * Everything the UI may ask of the platform. Components depend on this interface and on
+ * {@link ProjectPlatform} only; the Tauri implementation lives in `tauri.ts`, and tests pass fakes.
  */
 export interface Platform {
   readonly diagnostics: DiagnosticsMode;
   /** The app is a QA build started by `npm run qa`; automated checks drive it (see `src/qa/`). */
   readonly qa: boolean;
+  /** The project open now, whichever it is. */
   openWorkspace(): Promise<WorkspaceInfo>;
+  /** The commands about the project opened as `session`, an id from {@link WorkspaceInfo}. */
+  project(session: number): ProjectPlatform;
+  /** Stop keeping unsaved text. Works for any project, also one that was just left. */
+  discardRecovery(id: string): Promise<void>;
+  /** Show the native folder picker and open the chosen project; `null` if the user cancels. */
+  chooseProject(): Promise<WorkspaceInfo | null>;
+  /** Recently opened projects, most recent first. */
+  recentProjects(): Promise<RecentProject[]>;
+  /** Open a project from the recent list. */
+  openRecentProject(path: string): Promise<WorkspaceInfo>;
+  /** Remove a project from the recent list; returns the list without it. */
+  forgetRecentProject(path: string): Promise<RecentProject[]>;
+  /**
+   * From now on, call `handler` when the user quits the app or closes its window, which then stays
+   * open until `confirmClose`. Doing nothing cancels. Returns a function that stops listening.
+   */
+  onCloseRequested(handler: () => void): () => void;
+  /** Close the app, as last requested. Unsaved changes are lost. */
+  confirmClose(): Promise<void>;
+  reportDiagnostics(event: string, metrics: Record<string, number>): Promise<void>;
+  /** Answer a command from the QA host. Forbidden outside QA mode. */
+  qaReply(reply: QaReply): Promise<void>;
+}
+
+/**
+ * What the UI may ask about one opening of a project. Once another project is open, or the same one
+ * again, every call fails with `sessionEnded` and does nothing.
+ */
+export interface ProjectPlatform {
+  /** The project as it is on disk now. */
+  readInfo(): Promise<WorkspaceInfo>;
   readText(path: string): Promise<TextFile>;
   /**
    * Replace the contents of an existing source file in the project, edited from `version`. Fails
@@ -51,30 +83,30 @@ export interface Platform {
   readRecovery(id: string): Promise<TextFile>;
   /** Keep unsaved text outside the project, in place of what is kept under the same id. */
   writeRecovery(entry: RecoveryWrite): Promise<void>;
-  discardRecovery(id: string): Promise<void>;
-  /** Show the native folder picker and open the chosen project; `null` if the user cancels. */
-  chooseProject(): Promise<WorkspaceInfo | null>;
-  /** Recently opened projects, most recent first. */
-  recentProjects(): Promise<RecentProject[]>;
-  /** Open a project from the recent list. */
-  openRecentProject(path: string): Promise<WorkspaceInfo>;
-  /** Remove a project from the recent list; returns the list without it. */
-  forgetRecentProject(path: string): Promise<RecentProject[]>;
+  /**
+   * Own the project, so that it can be changed here. Fails with `readOnly` while another running app
+   * owns it. Files may have changed since they were read.
+   */
+  claimProject(): Promise<WorkspaceInfo>;
   /** Change the project's shared settings (`pendulum.json`). */
   updateSettings(update: SettingsUpdate): Promise<WorkspaceInfo>;
   /** Trust the open project's own build settings, or stop. Kept on this computer only. */
   setBuildTrust(trusted: boolean): Promise<WorkspaceInfo>;
-  detectToolchain(): Promise<ToolchainStatus>;
   /**
-   * From now on, call `handler` when the user quits the app or closes its window, which then stays
-   * open until `confirmClose`. Doing nothing cancels. Returns a function that stops listening.
+   * Say when files of the project change, as `files.changed` events with this `task` number, a new one
+   * each time. The first comes once the project is watched.
    */
-  onCloseRequested(handler: () => void): () => void;
-  /** Close the app, as last requested. Unsaved changes are lost. */
-  confirmClose(): Promise<void>;
-  reportDiagnostics(event: string, metrics: Record<string, number>): Promise<void>;
-  /** Answer a command from the QA host. Forbidden outside QA mode. */
-  qaReply(reply: QaReply): Promise<void>;
+  watchFiles(task: number): Promise<void>;
+  /**
+   * Start checking the TeX installation, in place of a check still under way. Resolves once it has
+   * started; how it goes comes as `toolchain.*` events with this `task` number, a new one each time.
+   */
+  detectToolchain(task: number): Promise<void>;
+  /**
+   * From now on, call `handler` with what the core says about background work of this session, and
+   * of no other. Returns a function that stops listening.
+   */
+  onEvent(handler: (event: SessionEvent) => void): () => void;
 }
 
 /** Core error codes, plus failures of the transport itself and replies the UI can't use. */

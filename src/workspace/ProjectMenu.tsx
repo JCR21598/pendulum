@@ -14,6 +14,7 @@ function message(error: unknown) {
 export function ProjectMenu({
   platform,
   location,
+  revision,
   switching,
   confirmSwitch,
   onSwitching,
@@ -23,6 +24,8 @@ export function ProjectMenu({
   platform: Platform;
   /** The open project's folder, so it can be marked in the list. */
   location: string | null;
+  /** Another number each time another running app may have changed the list, which is then read again. */
+  revision: number;
   /** A project is opening: the menu is disabled until it is. */
   switching: boolean;
   confirmSwitch(run: () => void): void;
@@ -80,11 +83,13 @@ export function ProjectMenu({
       cancelled = true;
       document.removeEventListener("mousedown", onPointer);
     };
-  }, [open, platform, onError]);
+  }, [open, platform, onError, revision]);
 
-  // Focus the first item once the list has loaded.
+  // Focus the first item once the list has loaded, and when the focused one is gone from it.
   useEffect(() => {
-    if (open && recent) menuRef.current?.querySelector<HTMLButtonElement>("button:not([disabled])")?.focus();
+    if (open && recent && !menuRef.current?.contains(document.activeElement)) {
+      menuRef.current?.querySelector<HTMLButtonElement>("button:not([disabled])")?.focus();
+    }
   }, [open, recent]);
 
   const onMenuKeyDown = (event: KeyboardEvent<HTMLDivElement>) => {

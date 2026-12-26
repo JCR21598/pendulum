@@ -3,7 +3,7 @@
 // That is not keypress-to-photon latency, but it is comparable across runs and platforms.
 import type { EditorState } from "@codemirror/state";
 import type { EditorView } from "@codemirror/view";
-import type { Platform } from "../platform";
+import type { ProjectPlatform } from "../platform";
 import { createEditorState } from "../workspace/EditorPane";
 import { closePdf, openPdf } from "../workspace/pdf/viewer";
 import type { DiagnosticsContext } from "./run";
@@ -129,11 +129,11 @@ async function measureHuge(view: EditorView, project: string): Promise<Metrics> 
   return metrics;
 }
 
-async function measureEditor(platform: Platform, view: EditorView): Promise<Metrics> {
+async function measureEditor(core: ProjectPlatform, view: EditorView): Promise<Metrics> {
   const original = view.state.doc.toString();
   const metrics: Metrics = { ...(await typing(view, Math.floor(original.length / 2), "editor.typing")) };
 
-  const sources = await Promise.all(SAMPLE_SOURCES.map((path) => platform.readText(path)));
+  const sources = await Promise.all(SAMPLE_SOURCES.map((path) => core.readText(path)));
   const project = sources.map((s) => `% ${s.path}\n${s.text}`).join("\n");
   const large = repeated(project, { lines: LARGE_DOC_MIN_LINES });
   metrics["editor.large.lines"] = large.split("\n").length;
@@ -185,7 +185,7 @@ async function measureViewer(ctx: DiagnosticsContext): Promise<Metrics> {
  * The spike's "synced page reload" in isolation: fetch the PDF over IPC, open it, render one page.
  * Run with pdf.js's renderer worker and on the main thread to compare them in this web view.
  */
-async function measureReload(platform: Platform, ctx: DiagnosticsContext, scale: number): Promise<Metrics> {
+async function measureReload(ctx: DiagnosticsContext, scale: number): Promise<Metrics> {
   const metrics: Metrics = {};
   const ipc: number[] = [];
   for (const mode of ["worker", "main"] as const) {
@@ -194,7 +194,7 @@ async function measureReload(platform: Platform, ctx: DiagnosticsContext, scale:
     for (let run = 0; run < RELOAD_RUNS; run++) {
       const started = performance.now();
       const ipcStarted = performance.now();
-      const bytes = await platform.readPdf(ctx.info.pdfFile!);
+      const bytes = await ctx.core.readPdf(ctx.info.pdfFile!);
       ipc.push(performance.now() - ipcStarted);
       const doc = await openPdf(bytes, { workerRendering: mode === "worker" });
       const page = await doc.getPage(Math.min(5, doc.numPages));
@@ -216,12 +216,12 @@ async function measureReload(platform: Platform, ctx: DiagnosticsContext, scale:
   return { ...metrics, ...stats("ipc.readPdf", ipc) };
 }
 
-export async function measureWorkload(platform: Platform, ctx: DiagnosticsContext): Promise<Array<[string, Metrics]>> {
+export async function measureWorkload(ctx: DiagnosticsContext): Promise<Array<[string, Metrics]>> {
   const view = ctx.editorRef.current?.view();
   if (!view) throw new Error("editor is not ready");
-  const editor = await measureEditor(platform, view);
+  const editor = await measureEditor(ctx.core, view);
   const viewer = await measureViewer(ctx);
-  const reload = await measureReload(platform, ctx, viewer["pdf.scale"] ?? 1);
+  const reload = await measureReload(ctx, viewer["pdf.scale"] ?? 1);
   const env: Metrics = {
     "env.devicePixelRatio": devicePixelRatio,
     "env.offscreenCanvas": typeof OffscreenCanvas === "undefined" ? 0 : 1,

@@ -1,33 +1,14 @@
-import type { CloseStep, ErrorCode, Request, Response } from "./bindings";
-import { type DiagnosticsMode, type Platform, PlatformError } from "./platform";
+import type { CloseStep, ProjectEvent, Request, Response, SessionEvent } from "./bindings";
+import { isErrorCode } from "./errors";
+import { type DiagnosticsMode, type Platform, PlatformError, type ProjectPlatform } from "./platform";
 
 /** The shape of `invoke` from `@tauri-apps/api/core`, injected so tests can fake it. */
 export type Invoke = (cmd: string, args?: Record<string, unknown>) => Promise<unknown>;
 
-const ERROR_CODES: ReadonlySet<string> = new Set<ErrorCode>([
-  "invalidRequest",
-  "payloadTooLarge",
-  "pathRejected",
-  "notFound",
-  "fileTooLarge",
-  "changedOnDisk",
-  "alreadyExists",
-  "permissionDenied",
-  "invalidName",
-  "notText",
-  "notPdf",
-  "processRejected",
-  "processFailed",
-  "forbidden",
-  "io",
-]);
-
 function toPlatformError(error: unknown): PlatformError {
   if (typeof error === "object" && error !== null && "code" in error && "message" in error) {
     const { code, message } = error as { code: unknown; message: unknown };
-    if (typeof code === "string" && ERROR_CODES.has(code) && typeof message === "string") {
-      return new PlatformError(code as ErrorCode, message);
-    }
+    if (isErrorCode(code) && typeof message === "string") return new PlatformError(code, message);
   }
   return new PlatformError("transport", typeof error === "string" ? error : "The core could not be reached.");
 }
@@ -64,18 +45,113 @@ function expectPdf(reply: unknown): Uint8Array {
 /** The event the desktop host sends the page when the user quits or closes the window. */
 const CLOSE_REQUESTED = "pendulum:close-requested";
 
-/** The platform over Tauri IPC: every call is one `core_call` carrying a typed {@link Request}. */
+/** The event the desktop host sends the page with a {@link SessionEvent} as its `detail`. */
+const SESSION_EVENT = "pendulum:session-event";
+
+/** Every kind of event the core can send. Doesn't compile while one is missing. */
+const EVENT_KINDS: Record<ProjectEvent["kind"], true> = {
+  "toolchain.progress": true,
+  "toolchain.detected": true,
+  "toolchain.failed": true,
+  "files.changed": true,
+  "files.watchFailed": true,
+};
+
+function isSessionEvent(detail: unknown): detail is SessionEvent {
+  if (typeof detail !== "object" || detail === null) return false;
+  const { session, task, event } = detail as Partial<Record<keyof SessionEvent, unknown>>;
+  if (typeof session !== "number" || typeof task !== "number" || typeof event !== "object" || event === null) return false;
+  const { kind } = event as { kind?: unknown };
+  return typeof kind === "string" && Object.hasOwn(EVENT_KINDS, kind);
+}
+
+/**
+ * The platform over Tauri IPC: every call is one `core_call` carrying a typed {@link Request}, and
+ * the session it is from when it is about the open project.
+ */
 export function createTauriPlatform(invoke: Invoke, diagnostics: DiagnosticsMode, qa = false): Platform {
-  const call = async (request: Request): Promise<unknown> => {
+  const send = async (args: { request: Request; session?: number }): Promise<unknown> => {
     try {
-      return await invoke("core_call", { request });
+      return await invoke("core_call", args);
     } catch (error) {
       throw toPlatformError(error);
     }
   };
+  const call = (request: Request) => send({ request });
 
   const answerClose = async (step: CloseStep) => {
     expectKind(await call({ command: "app.close", args: { step } }), "ack");
+  };
+
+  const project = (session: number): ProjectPlatform => {
+    const call = (request: Request) => send({ session, request });
+    return {
+      async readInfo() {
+        return expectKind(await call({ command: "workspace.open" }), "workspace").data;
+      },
+      async readText(path) {
+        return expectKind(await call({ command: "file.readText", args: { path } }), "text").data;
+      },
+      async writeText(path, text, version) {
+        return expectWritten(await call({ command: "file.writeText", args: { path, text, version } })).version;
+      },
+      async writeCopy(path, text) {
+        return expectWritten(await call({ command: "file.writeCopy", args: { path, text } }));
+      },
+      async readPdf(path) {
+        return expectPdf(await call({ command: "file.readPdf", args: { path } }));
+      },
+      async listFolder(path) {
+        return expectKind(await call({ command: "folder.list", args: { path } }), "folder").data;
+      },
+      async createFile(path) {
+        return expectKind(await call({ command: "file.create", args: { path } }), "workspace").data;
+      },
+      async createFolder(path) {
+        return expectKind(await call({ command: "folder.create", args: { path } }), "workspace").data;
+      },
+      async moveEntry(from, to) {
+        return expectKind(await call({ command: "entry.move", args: { from, to } }), "workspace").data;
+      },
+      async trashEntry(path) {
+        return expectKind(await call({ command: "entry.trash", args: { path } }), "workspace").data;
+      },
+      async putBack(id) {
+        return expectKind(await call({ command: "entry.putBack", args: { id } }), "written").data.path;
+      },
+      async listRecovery() {
+        return expectKind(await call({ command: "recovery.list" }), "recovery").data;
+      },
+      async readRecovery(id) {
+        return expectKind(await call({ command: "recovery.read", args: { id } }), "text").data;
+      },
+      async writeRecovery(entry) {
+        expectKind(await call({ command: "recovery.write", args: entry }), "ack");
+      },
+      async claimProject() {
+        return expectKind(await call({ command: "project.claim" }), "workspace").data;
+      },
+      async updateSettings(update) {
+        return expectKind(await call({ command: "project.updateSettings", args: update }), "workspace").data;
+      },
+      async setBuildTrust(trusted) {
+        return expectKind(await call({ command: "project.setBuildTrust", args: { trusted } }), "workspace").data;
+      },
+      async watchFiles(task) {
+        expectKind(await call({ command: "project.watch", args: { task } }), "ack");
+      },
+      async detectToolchain(task) {
+        expectKind(await call({ command: "toolchain.detect", args: { task } }), "ack");
+      },
+      onEvent(handler) {
+        const listener = ({ detail }: CustomEvent<unknown>) => {
+          if (!isSessionEvent(detail)) console.error("The core sent an event the UI doesn't know:", detail);
+          else if (detail.session === session) handler(detail);
+        };
+        window.addEventListener(SESSION_EVENT, listener as EventListener);
+        return () => window.removeEventListener(SESSION_EVENT, listener as EventListener);
+      },
+    };
   };
 
   return {
@@ -84,45 +160,7 @@ export function createTauriPlatform(invoke: Invoke, diagnostics: DiagnosticsMode
     async openWorkspace() {
       return expectKind(await call({ command: "workspace.open" }), "workspace").data;
     },
-    async readText(path) {
-      return expectKind(await call({ command: "file.readText", args: { path } }), "text").data;
-    },
-    async writeText(path, text, version) {
-      return expectWritten(await call({ command: "file.writeText", args: { path, text, version } })).version;
-    },
-    async writeCopy(path, text) {
-      return expectWritten(await call({ command: "file.writeCopy", args: { path, text } }));
-    },
-    async readPdf(path) {
-      return expectPdf(await call({ command: "file.readPdf", args: { path } }));
-    },
-    async listFolder(path) {
-      return expectKind(await call({ command: "folder.list", args: { path } }), "folder").data;
-    },
-    async createFile(path) {
-      return expectKind(await call({ command: "file.create", args: { path } }), "workspace").data;
-    },
-    async createFolder(path) {
-      return expectKind(await call({ command: "folder.create", args: { path } }), "workspace").data;
-    },
-    async moveEntry(from, to) {
-      return expectKind(await call({ command: "entry.move", args: { from, to } }), "workspace").data;
-    },
-    async trashEntry(path) {
-      return expectKind(await call({ command: "entry.trash", args: { path } }), "workspace").data;
-    },
-    async putBack(id) {
-      return expectKind(await call({ command: "entry.putBack", args: { id } }), "written").data.path;
-    },
-    async listRecovery() {
-      return expectKind(await call({ command: "recovery.list" }), "recovery").data;
-    },
-    async readRecovery(id) {
-      return expectKind(await call({ command: "recovery.read", args: { id } }), "text").data;
-    },
-    async writeRecovery(entry) {
-      expectKind(await call({ command: "recovery.write", args: entry }), "ack");
-    },
+    project,
     async discardRecovery(id) {
       expectKind(await call({ command: "recovery.discard", args: { id } }), "ack");
     },
@@ -139,15 +177,6 @@ export function createTauriPlatform(invoke: Invoke, diagnostics: DiagnosticsMode
     },
     async forgetRecentProject(path) {
       return expectKind(await call({ command: "project.forgetRecent", args: { path } }), "recentProjects").data;
-    },
-    async updateSettings(update) {
-      return expectKind(await call({ command: "project.updateSettings", args: update }), "workspace").data;
-    },
-    async setBuildTrust(trusted) {
-      return expectKind(await call({ command: "project.setBuildTrust", args: { trusted } }), "workspace").data;
-    },
-    async detectToolchain() {
-      return expectKind(await call({ command: "toolchain.detect" }), "toolchain").data;
     },
     onCloseRequested(handler) {
       const report = (error: unknown) => console.error("The app can't ask about unsaved changes:", error);

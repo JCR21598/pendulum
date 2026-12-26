@@ -2,8 +2,7 @@
 import { act, cleanup, fireEvent, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import type { Platform } from "../platform";
-import { versionOf } from "../test/fakePlatform";
+import { type FakePlatform, versionOf } from "../test/fakePlatform";
 import { type FakeProject, fakeProject } from "../test/fakeProject";
 import { editor, editorView, expandPath, item, openWorkspace, typeInEditor } from "../test/workspace";
 
@@ -28,7 +27,7 @@ afterEach(cleanup);
 const FILES = { "main.tex": "Main\n", "chapters/intro.tex": "Intro\n" };
 
 /** An open project whose app can be asked to close, as the desktop host does. */
-async function openApp(overrides: Partial<Platform> = {}) {
+async function openApp(overrides: Partial<FakePlatform> = {}) {
   let handler: (() => void) | null = null;
   const confirmClose = vi.fn(async () => {});
   const project = fakeProject(FILES, {

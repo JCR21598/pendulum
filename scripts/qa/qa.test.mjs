@@ -4,7 +4,7 @@
 // it is not part of `npm test`. Builds the QA app first.
 import assert from "node:assert/strict";
 import { execFileSync, spawnSync } from "node:child_process";
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { chmodSync, cpSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
 import os from "node:os";
 import { join, resolve } from "node:path";
 import { after, before, describe, it } from "node:test";
@@ -98,8 +98,8 @@ function windowTitles(pid) {
 }
 
 /** Wait until `check` returns something truthy, and return it. */
-async function until(what, check) {
-  for (let i = 0; i < 100; i++) {
+async function until(what, check, seconds = 10) {
+  for (let i = 0; i < seconds * 10; i++) {
     const result = await check();
     if (result) return result;
     await new Promise((r) => setTimeout(r, 100));
@@ -110,7 +110,7 @@ async function until(what, check) {
 before(() => build({ quiet: true }));
 
 after(async () => {
-  for (const home of [undefined, ...["close-window", "close-quit", "clean-window", "clean-quit", "crash"].map((n) => join(scratch, n)), join(scratch, "other"), join(scratch, "idle"), join(scratch, "offscreen")]) {
+  for (const home of [undefined, ...["close-window", "close-quit", "clean-window", "clean-quit", "crash", "sessions", "disk", "owner", "second"].map((n) => join(scratch, n)), join(scratch, "other"), join(scratch, "idle"), join(scratch, "offscreen")]) {
     await as(home ?? join(ROOT, "target", "qa"), "cleanup", () => stop()).catch(() => {});
   }
   rmSync(scratch, { recursive: true, force: true });
@@ -161,6 +161,96 @@ describe("QA mode", () => {
     assert.equal(alive(started.pid), false);
     assert.equal(existsSync(started.runDir), false, "qa:stop deletes the run folder");
     assert.deepEqual(snapshot(dataDirs), before, "the user's app data is unchanged");
+  });
+
+  // The one check that events from the core's background work reach the page of a real window.
+  it("finishes looking for LaTeX for each project it opens, also when that is the same one again", async () => {
+    const project = join(scratch, "small-project");
+    cpSync(join(ROOT, "fixtures/test-projects/small"), project, { recursive: true });
+    await as(join(scratch, "sessions"), "qa-test/sessions", async () => {
+      const searched = async (session) => {
+        const state = await until(`the search for LaTeX of session ${session} is over`, async () => {
+          const state = await command("state", { text: false });
+          return state.toolchain.status !== "checking" && state;
+        }, 120); // the first search on Windows has Biber unpack itself
+        assert.equal(state.toolchain.status, "checked");
+        assert.equal(state.workspace.session, session);
+      };
+      const { state } = await start({ build: false, project });
+      try {
+        assert.equal(state.workspace.session, 1);
+        await searched(1);
+        for (const session of [2, 3]) {
+          await command("open", { dir: project, main: null });
+          await searched(session);
+        }
+      } finally {
+        await stop();
+      }
+    });
+  });
+
+  it("follows files changed by other programs, and never loses unsaved edits to them", async () => {
+    const project = join(scratch, "disk-project");
+    mkdirSync(join(project, "chapters"), { recursive: true });
+    const main = join(project, "main.tex");
+    writeFileSync(main, "one\ntwo\n");
+    await as(join(scratch, "disk"), "qa-test/disk", async () => {
+      await start({ build: false, project });
+      const file = async () => (await command("state", { text: true })).openFiles.find(({ path }) => path === "main.tex");
+      const shows = (text) => until(`the editor shows ${JSON.stringify(text)}`, async () => (await file()).text === text);
+      try {
+        writeFileSync(main, "zero\none\ntwo\n");
+        await shows("zero\none\ntwo\n");
+        // The way many editors save: a new file takes the place of the old one.
+        writeFileSync(join(project, "main.tex~"), "zero\none\ntwo\nthree\n");
+        renameSync(join(project, "main.tex~"), main);
+        await shows("zero\none\ntwo\nthree\n");
+        assert.deepEqual([(await file()).dirty, (await file()).conflict], [false, false]);
+
+        await command("edit", { path: "main.tex", line: 1, text: "% mine" });
+        await until("the app's own save is on disk", () => readFileSync(main, "utf8") === "% mine\none\ntwo\nthree\n");
+        await new Promise((r) => setTimeout(r, 1500)); // its own save is noticed too, and is no change
+        assert.deepEqual([(await file()).dirty, (await file()).conflict], [false, false]);
+
+        await command("edit", { path: "main.tex", line: 1, text: "% mine, unsaved" });
+        writeFileSync(main, "theirs\n");
+        await until("the conflict is noticed", async () => (await file()).conflict);
+        assert.equal((await file()).text, "% mine, unsaved\none\ntwo\nthree\n");
+        assert.equal(readFileSync(main, "utf8"), "theirs\n");
+      } finally {
+        await stop();
+      }
+    });
+  });
+
+  it("lets only one of two running apps change a project, until that one is gone", async () => {
+    const project = join(scratch, "shared-project");
+    mkdirSync(project);
+    const main = join(project, "main.tex");
+    writeFileSync(main, "one\n");
+    const owner = (work) => as(join(scratch, "owner"), "qa-test/owner", work);
+    const second = (work) => as(join(scratch, "second"), "qa-test/second", work);
+    const { appDataDir, state } = await owner(() => start({ build: false, project }));
+    try {
+      assert.equal(state.workspace.readOnly, false);
+      const other = await second(() => start({ build: false, project, sharedAppData: appDataDir }));
+      assert.equal(other.state.workspace.readOnly, true);
+      await second(() => assert.rejects(command("edit", { path: "main.tex", line: 1, text: "% second" }), /readOnly|another window/));
+
+      await owner(() => command("edit", { path: "main.tex", line: 1, text: "% owner" }));
+      await until("the second app shows what the first one saved", () =>
+        second(async () => (await command("state", { text: true })).openFiles[0].text === "% owner\n"));
+
+      await owner(() => kill());
+      const reopened = await second(() => command("open", { dir: project, main: null }));
+      assert.equal(reopened.workspace.readOnly, false);
+      await second(() => command("edit", { path: "main.tex", line: 1, text: "% second" }));
+      await until("the second app saves", () => readFileSync(main, "utf8") === "% second\n");
+    } finally {
+      await second(() => stop());
+      await owner(() => stop());
+    }
   });
 
   it("asks before a quit or a closed window drops unsaved changes, and closes when nothing is unsaved", async () => {
@@ -216,9 +306,9 @@ describe("QA mode", () => {
         assert.equal(read("main.tex"), "main\n% autosaved\n");
 
         // Three files that can't be autosaved: one changed on disk, two in a read-only folder.
-        writeFileSync(join(project, "main.tex"), "changed by something else\n");
         chmodSync(chapters, 0o555);
         await command("edit", { path: "main.tex", line: 1, text: mine("main") });
+        writeFileSync(join(project, "main.tex"), "changed by something else\n");
         for (const name of ["one", "two"]) await command("edit", { path: `chapters/${name}.tex`, line: 1, text: mine(name) });
         await until("every edit is kept for recovery", () => ["main", "one", "two"].every((name) => kept().some((entry) => entry.includes(mine(name).slice(0, 25)))));
         await until("the changed file is noticed", async () =>

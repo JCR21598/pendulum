@@ -1,12 +1,14 @@
 // Measurement and smoke runs (PENDULUM_DIAGNOSTICS=smoke|measure). Timings go to the core, which
 // prints them for scripts/measure/run.mjs; the host exits on "done". Never runs in normal sessions.
 import type { RefObject } from "react";
-import type { Platform, TextFile, WorkspaceInfo } from "../platform";
+import type { Platform, ProjectPlatform, TextFile, WorkspaceInfo } from "../platform";
 import type { EditorHandle } from "../workspace/EditorPane";
 import type { PdfHandle, PdfTimings } from "../workspace/PdfPane";
 import type { LoadTimings } from "../workspace/Workspace";
 
 export interface DiagnosticsContext {
+  /** The open project's commands. */
+  core: ProjectPlatform;
   load: LoadTimings;
   pdf: PdfTimings;
   source: TextFile;
@@ -31,7 +33,7 @@ export async function runDiagnostics(platform: Platform, ctx: DiagnosticsContext
     });
     if (platform.diagnostics === "measure") {
       const { measureWorkload } = await import("./measure");
-      for (const [event, metrics] of await measureWorkload(platform, ctx)) {
+      for (const [event, metrics] of await measureWorkload(ctx)) {
         await platform.reportDiagnostics(event, metrics);
       }
     }

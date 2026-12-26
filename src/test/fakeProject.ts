@@ -1,13 +1,13 @@
 import type { FolderEntry, RecentProject, RecoveryEdit, RecoveryWrite, StrandedEntry, WorkspaceInfo } from "../platform/bindings";
-import { type Platform, PlatformError } from "../platform/platform";
+import { PlatformError } from "../platform/platform";
 import { isWithin, nameOf, parentOf, rebase } from "../workspace/tree/paths";
-import { fakePlatform, sampleWorkspace, versionOf } from "./fakePlatform";
+import { type FakePlatform, fakePlatform, sampleWorkspace, versionOf } from "./fakePlatform";
 
 /** File contents, or `null` for a folder. */
 type Entries = Map<string, string | null>;
 
 export interface FakeProject {
-  platform: Platform;
+  platform: FakePlatform;
   entries: Entries;
   /** Paths moved to the Trash, in order. */
   trashed: string[];
@@ -27,7 +27,7 @@ export interface FakeProject {
  */
 export function fakeProject(
   files: Record<string, string>,
-  overrides: Partial<Platform> = {},
+  overrides: Partial<FakePlatform> = {},
   { journal = new Map(), stranded = [] }: Partial<Pick<FakeProject, "journal" | "stranded">> = {},
 ): FakeProject {
   const entries: Entries = new Map();

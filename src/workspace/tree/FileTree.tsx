@@ -31,6 +31,9 @@ const LABELS: Record<TreeCommand, string> = {
   refresh: "Refresh",
 };
 
+/** What there is to do in a project that can only be read. */
+const READING: ReadonlySet<TreeCommand> = new Set<TreeCommand>(["open", "refresh"]);
+
 function commandsFor(row: EntryRow | null, mainFile: string | null): TreeCommand[] {
   if (!row) return ["newFile", "newFolder", "refresh"];
   if (row.kind === "folder") return ["newFile", "newFolder", "rename", "trash"];
@@ -59,6 +62,7 @@ export function FileTree({
   activePath,
   mainFile,
   dirty,
+  readOnly,
   onCommand,
   ref,
 }: {
@@ -69,6 +73,8 @@ export function FileTree({
   activePath: string | null;
   mainFile: string | null;
   dirty: ReadonlySet<string>;
+  /** Nothing in the project can be changed here. */
+  readOnly: boolean;
   onCommand(command: TreeCommand, path: string | null, kind?: EntryKind): void;
   ref?: Ref<TreeHandle>;
 }) {
@@ -103,7 +109,10 @@ export function FileTree({
     else if (row.kind === "file") onCommand("open", row.path, row.kind);
   };
 
-  const openMenu = (row: EntryRow | null, x: number, y: number) => setMenu({ row, x, y });
+  const menuCommands = (row: EntryRow | null) => commandsFor(row, mainFile).filter((command) => !readOnly || READING.has(command));
+  const openMenu = (row: EntryRow | null, x: number, y: number) => {
+    if (menuCommands(row).length > 0) setMenu({ row, x, y });
+  };
 
   const onKeyDown = (event: KeyboardEvent<HTMLUListElement>) => {
     if (!current) {
@@ -145,14 +154,16 @@ export function FileTree({
         return activate(current);
       case "F2":
         event.preventDefault();
-        return onCommand("rename", current.path, current.kind);
+        if (!readOnly) onCommand("rename", current.path, current.kind);
+        return;
       case "Delete":
         event.preventDefault();
-        return onCommand("trash", current.path, current.kind);
+        if (!readOnly) onCommand("trash", current.path, current.kind);
+        return;
       case "Backspace":
         if (mod) {
           event.preventDefault();
-          onCommand("trash", current.path, current.kind);
+          if (!readOnly) onCommand("trash", current.path, current.kind);
         }
         return;
       case "ContextMenu":
@@ -174,10 +185,10 @@ export function FileTree({
           Files
         </h2>
         <div className="tree-toolbar">
-          <button type="button" className="icon-button" title="New file" aria-label="New file" onClick={() => onCommand("newFile", folderFor(current))}>
+          <button type="button" className="icon-button" title="New file" aria-label="New file" disabled={readOnly} onClick={() => onCommand("newFile", folderFor(current))}>
             <span aria-hidden="true">＋</span>
           </button>
-          <button type="button" className="icon-button" title="New folder" aria-label="New folder" onClick={() => onCommand("newFolder", folderFor(current))}>
+          <button type="button" className="icon-button" title="New folder" aria-label="New folder" disabled={readOnly} onClick={() => onCommand("newFolder", folderFor(current))}>
             <span aria-hidden="true">⊞</span>
           </button>
           <button type="button" className="icon-button" title="Refresh" aria-label="Refresh files" onClick={() => onCommand("refresh", null)}>
@@ -256,7 +267,7 @@ export function FileTree({
       {menu && (
         <ContextMenu
           menu={menu}
-          commands={commandsFor(menu.row, mainFile)}
+          commands={menuCommands(menu.row)}
           onClose={() => {
             setMenu(null);
             if (menu.row) items.current.get(menu.row.path)?.focus();
@@ -269,7 +280,13 @@ export function FileTree({
       )}
       <p className="pane-footer" aria-hidden="true">
         <kbd>{modLabel}</kbd>
-        <kbd>0</kbd> files · <kbd>F2</kbd> rename · <kbd>Del</kbd> trash
+        <kbd>0</kbd> files
+        {!readOnly && (
+          <>
+            {" "}
+            · <kbd>F2</kbd> rename · <kbd>Del</kbd> trash
+          </>
+        )}
       </p>
     </section>
   );

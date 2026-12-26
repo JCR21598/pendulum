@@ -107,7 +107,7 @@ describe("Workspace", () => {
 
   it("says when the TeX installation has problems", async () => {
     const issues = [{ severity: "error" as const, setting: null, program: "latexmk" as const, message: "latexmk isn't installed." }];
-    renderWorkspace(fakePlatform({ detectToolchain: async () => sampleToolchain(["latexmk"], { issues }) }));
+    renderWorkspace(fakePlatform({ checkToolchain: async () => sampleToolchain(["latexmk"], { issues }) }));
     expect(await screen.findByRole("button", { name: "LaTeX: 1 problem" })).toBeTruthy();
   });
 

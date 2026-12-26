@@ -20,7 +20,7 @@
 // app data or the fixtures. See README.md, "QA mode".
 import { execFileSync, spawn, spawnSync } from "node:child_process";
 import { randomBytes } from "node:crypto";
-import { cpSync, existsSync, mkdirSync, mkdtempSync, openSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { cpSync, existsSync, mkdirSync, mkdtempSync, openSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import net from "node:net";
 import os from "node:os";
 import { basename, dirname, isAbsolute, join, resolve } from "node:path";
@@ -94,9 +94,16 @@ function send(run, name, args) {
       reject(new QaError("timeout", `The QA app did not answer \`${name}\` within ${COMMAND_TIMEOUT_MS / 1000} s.`));
     });
     socket.on("connect", () => socket.write(JSON.stringify(request) + "\n"));
-    socket.on("data", (chunk) => (buffered += chunk));
+    // A reply is one line. Don't wait for the connection to close: on Windows, a program the app starts
+    // meanwhile inherits it, which keeps it open, and resets it once that program is stopped.
+    socket.on("data", (chunk) => {
+      buffered += chunk;
+      if (buffered.endsWith("\n")) finish();
+    });
     socket.on("error", (error) => reject(new QaError("unreachable", `The QA app is not reachable: ${error.message}`)));
-    socket.on("end", () => {
+    socket.on("end", finish);
+    function finish() {
+      socket.destroy();
       let reply;
       try {
         reply = JSON.parse(buffered);
@@ -105,7 +112,7 @@ function send(run, name, args) {
       }
       if (reply.ok) resolvePromise(reply.result);
       else reject(new QaError(reply.error.code, reply.error.message));
-    });
+    }
   });
 }
 
@@ -157,6 +164,8 @@ export async function start(options = {}) {
   // The app writes its port to the control file, so one from an earlier start must go first.
   rmSync(join(runDir, "control.json"), { force: true });
   writeFileSync(join(runDir, RUN_MARKER), token, { mode: 0o600 });
+  // Only for tests: as if both apps were started by the same user.
+  if (options.sharedAppData) symlinkSync(options.sharedAppData, join(runDir, "app-data"), "junction");
   let project = options.resume ? existing.project : options.project ? resolve(options.project) : null;
   if (!project) {
     project = join(runDir, "sample");

@@ -2,8 +2,8 @@
 import { act, cleanup, fireEvent, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { type Platform, PlatformError } from "../platform";
-import { versionOf } from "../test/fakePlatform";
+import { PlatformError } from "../platform";
+import { type FakePlatform, versionOf } from "../test/fakePlatform";
 import { type FakeProject, fakeProject } from "../test/fakeProject";
 import { contextMenu, editor, editorView, expandPath, item, openWorkspace, typeInEditor } from "../test/workspace";
 
@@ -47,7 +47,7 @@ async function openFile(path: string) {
 }
 
 /** The app dies, and starts again with the project as `files` has it. */
-async function restart(p: FakeProject, changes: Record<string, string | null> = {}, overrides: Partial<Platform> = {}) {
+async function restart(p: FakeProject, changes: Record<string, string | null> = {}, overrides: Partial<FakePlatform> = {}) {
   cleanup();
   const files: Record<string, string> = {};
   for (const [path, contents] of p.entries) if (contents !== null) files[path] = contents;
@@ -299,10 +299,14 @@ describe("a file changed on disk under unsaved edits", () => {
     const use = await within(box).findByRole("button", { name: "Use My Version" });
     p.entries.set("main.tex", "Newer still\n");
     await userEvent.click(use);
-    await noDialog();
+    expect((await within(box).findByRole("alert")).textContent).toContain("changed on disk by something else");
+    await within(box).findByText("Newer still");
     expect(p.entries.get("main.tex")).toBe("Newer still\n");
-    expect(await screen.findByRole("alert", { name: "Files changed outside Pendulum" })).toBeTruthy();
     expect(await text("main.tex")).toBe("% mine\nMain\n");
+    await userEvent.click(use);
+    await noDialog();
+    expect(p.entries.get("main.tex")).toBe("% mine\nMain\n");
+    expect(screen.queryByRole("alert")).toBeNull();
   });
 
   it("Use Version on Disk takes it, and undo brings the edits back", async () => {
@@ -679,7 +683,7 @@ describe("recovery after a crash", () => {
 
   describe("while it is under way", () => {
     /** A crash with a newer main.tex on disk, whose copy waits to be written until `finish`. */
-    async function midway(overrides: Partial<Platform> = {}) {
+    async function midway(overrides: Partial<FakePlatform> = {}) {
       const p = await crashed();
       cleanup();
       const next = fakeProject({ ...FILES, "main.tex": "Newer\n" }, overrides, p);

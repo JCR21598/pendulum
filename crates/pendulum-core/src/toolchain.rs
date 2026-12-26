@@ -14,6 +14,7 @@ use crate::settings::{Bibliography, Engine, ProjectSettings};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
+use std::sync::Mutex;
 use ts_rs::TS;
 
 /// Oldest TeX Live release supported (the year in its banner, e.g. `TeX Live 2026`).
@@ -134,6 +135,12 @@ impl DetectedTool {
 /// Programs are looked for first in the folder of the install's latexmk (or, without one, its
 /// first engine), so the tools come from one installation even when several are on `PATH`.
 pub fn detect(search: &ToolchainSearch) -> Toolchain {
+    detect_with(search, &|_, _| {})
+}
+
+/// [`detect`], calling `progress` with how many of the programs found have been probed, and how many
+/// there are: first with none, then once for each, in order.
+pub fn detect_with(search: &ToolchainSearch, progress: &(dyn Fn(u32, u32) + Sync)) -> Toolchain {
     let home = [Program::Latexmk, Program::Pdflatex, Program::Xelatex, Program::Lualatex]
         .into_iter()
         .find_map(|p| find_program(p, &search.dirs))
@@ -141,12 +148,28 @@ pub fn detect(search: &ToolchainSearch) -> Toolchain {
     let mut dirs: Vec<PathBuf> = home.iter().cloned().collect();
     dirs.extend(search.dirs.iter().filter(|d| Some(*d) != home.as_ref()).cloned());
 
+    let found = Program::ALL.map(|program| (program, find_program(program, &dirs)));
+    let total = found.iter().filter(|(_, path)| path.is_some()).count() as u32;
+    let checked = Mutex::new(0);
+    progress(0, total);
+    let one_more = || {
+        let mut checked = checked.lock().unwrap_or_else(|e| e.into_inner());
+        *checked += 1;
+        progress(*checked, total);
+    };
+    let one_more = &one_more;
+
     let tools = std::thread::scope(|threads| {
-        let probes: Vec<_> = Program::ALL
+        let probes: Vec<_> = found
             .into_iter()
-            .map(|program| {
-                let path = find_program(program, &dirs);
-                let handle = path.clone().map(|exe| threads.spawn(move || probe(program, &exe, search)));
+            .map(|(program, path)| {
+                let handle = path.clone().map(|exe| {
+                    threads.spawn(move || {
+                        let result = probe(program, &exe, search);
+                        one_more();
+                        result
+                    })
+                });
                 (program, path, handle)
             })
             .collect();
@@ -250,7 +273,7 @@ impl Toolchain {
     /// Check that builds with this installation can be isolated, by trying the sandbox and finding
     /// the folders to open to it.
     pub fn check_isolation(&self, search: &ToolchainSearch) -> Result<(), CoreError> {
-        sandbox::check()?;
+        sandbox::check_until(search.cancel.flag())?;
         if self.ready(Program::Latexmk) {
             let tex = TexInstallation::locate(self, search)?;
             sandbox::check_programs(&tex.folders)?;

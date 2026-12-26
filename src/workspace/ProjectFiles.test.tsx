@@ -3,8 +3,8 @@ import { act, cleanup, render, screen, waitFor, within } from "@testing-library/
 import userEvent from "@testing-library/user-event";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { TextFile, WorkspaceInfo } from "../platform";
-import { type Platform, PlatformError } from "../platform/platform";
-import { versionOf } from "../test/fakePlatform";
+import { PlatformError } from "../platform/platform";
+import { type FakePlatform, versionOf } from "../test/fakePlatform";
 import { type FakeProject, fakeProject } from "../test/fakeProject";
 import { PlatformProvider } from "../platform/context";
 import { Workspace } from "./Workspace";
@@ -36,7 +36,7 @@ afterEach(() => {
 /** Nested deeper than four levels, with spaces and Unicode on the way. */
 const DEEP = "Thèse finale/第 1 章/part a/section b/sub c";
 
-function project(overrides: Partial<Platform> = {}): FakeProject {
+function project(overrides: Partial<FakePlatform> = {}): FakeProject {
   return fakeProject(
     {
       "main.tex": "\\documentclass{book}\n\\input{chapters/intro}\n",
@@ -293,7 +293,7 @@ function deferred<T>() {
 describe("late replies", () => {
   it("never lets an old project's listing replace the new project's tree", async () => {
     const p = project();
-    const oldListing = deferred<Awaited<ReturnType<Platform["listFolder"]>>>();
+    const oldListing = deferred<Awaited<ReturnType<FakePlatform["listFolder"]>>>();
     const real = p.platform.listFolder;
     let rootCalls = 0;
     p.platform.listFolder = (path) => (path === "" && ++rootCalls === 1 ? oldListing.promise : real(path));

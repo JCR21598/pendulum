@@ -3,8 +3,8 @@
 import { type KeyboardEvent, type ReactNode, useEffect, useId, useRef, useState } from "react";
 import { flushSync } from "react-dom";
 import {
-  type Platform,
-  PlatformError,
+  fileProblem,
+  type ProjectPlatform,
   type QaRecoverAction,
   type Recovery,
   type RecoveryEdit,
@@ -249,20 +249,20 @@ function explain(item: Item, outcome: Outcome): ReactNode {
 }
 
 /** Reads an edit's text, and the one on disk where there is one to compare with. */
-function EditText({ platform, edit, losing, now }: { platform: Platform; edit: RecoveryEdit; losing: Losing; now: number }) {
+function EditText({ core, edit, losing, now }: { core: ProjectPlatform; edit: RecoveryEdit; losing: Losing; now: number }) {
   const [texts, setTexts] = useState<{ mine: string; disk: string | null } | { error: string } | null>(null);
   const { id, path } = edit;
   const compare = edit.disk === "unchanged" || edit.disk === "changed";
   useEffect(() => {
     let cancelled = false;
-    Promise.all([platform.readRecovery(id), compare ? platform.readText(path).catch(() => null) : null]).then(
+    Promise.all([core.readRecovery(id), compare ? core.readText(path).catch(() => null) : null]).then(
       ([mine, disk]) => !cancelled && setTexts({ mine: mine.text, disk: disk?.text ?? null }),
       (error: unknown) => !cancelled && setTexts({ error: message(error) }),
     );
     return () => {
       cancelled = true;
     };
-  }, [platform, id, path, compare, edit.diskVersion]);
+  }, [core, id, path, compare, edit.diskVersion]);
   if (texts === null) return <p className="diff-note" role="status">Reading your edits…</p>;
   if ("error" in texts) return <p className="dialog-error">Your edits can't be shown: {texts.error}</p>;
   return (
@@ -278,7 +278,7 @@ function EditText({ platform, edit, losing, now }: { platform: Platform; edit: R
 }
 
 function ItemDetail({
-  platform,
+  core,
   item,
   outcome,
   alone,
@@ -287,7 +287,7 @@ function ItemDetail({
   now,
   onChoose,
 }: {
-  platform: Platform;
+  core: ProjectPlatform;
   item: Item;
   outcome: Outcome;
   /** The only item: the dialog's own buttons leave it for later, or discard it. */
@@ -333,7 +333,7 @@ function ItemDetail({
           That didn&apos;t work: {error}. {item.edit ? "Your edits are still kept." : "It is still safe."}
         </p>
       )}
-      {item.edit && <EditText key={item.id} platform={platform} edit={item.edit} losing={losing} now={now} />}
+      {item.edit && <EditText key={item.id} core={core} edit={item.edit} losing={losing} now={now} />}
     </section>
   );
 }
@@ -367,13 +367,13 @@ export interface RecoverStep {
  * stay as they are.
  */
 export function RecoveryDialog({
-  platform,
+  core,
   recovery,
   busy,
   onRecover,
   onLater,
 }: {
-  platform: Platform;
+  core: ProjectPlatform;
   recovery: Recovery;
   busy: boolean;
   /** Does the steps in order. Resolves to why steps failed, by id. */
@@ -531,7 +531,7 @@ export function RecoveryDialog({
           </div>
         )}
         <ItemDetail
-          platform={platform}
+          core={core}
           item={selected}
           outcome={outcomeOf(selected)}
           alone={alone}
@@ -591,18 +591,33 @@ export function RecoveryDialog({
 }
 
 /** Open files that can't be saved until the user chooses a version. */
-export function Conflicts({ conflicts, onResolve }: { conflicts: ReadonlyMap<string, Conflict>; onResolve(path: string): void }) {
+export function Conflicts({
+  conflicts,
+  dirty,
+  disabled,
+  onResolve,
+}: {
+  conflicts: ReadonlyMap<string, Conflict>;
+  dirty: ReadonlySet<string>;
+  disabled: boolean;
+  /** `null`: nothing can be done about them here. */
+  onResolve: ((path: string) => void) | null;
+}) {
   if (conflicts.size === 0) return null;
   return (
     <section className="settings-issues" role="alert" aria-label="Files changed outside Pendulum">
       <ul>
         {[...conflicts].map(([path, conflict]) => (
           <li key={path}>
-            {conflict === "missing" ? `${path} was deleted or moved` : `${path} was changed`} outside Pendulum. Your edits
-            are in the editor, but not saved.{" "}
-            <button type="button" className="link-button" onClick={() => onResolve(path)}>
-              Resolve {nameOf(path)}…
-            </button>
+            {conflict === "missing" ? `${path} was deleted or moved` : `${path} was changed`} outside Pendulum
+            {dirty.has(path)
+              ? ". Your edits are in the editor, but not saved."
+              : `${conflict === "missing" ? "" : ", and can't be shown any more"}. The editor still has its text from before.`}{" "}
+            {onResolve && (
+              <button type="button" className="link-button" disabled={disabled} onClick={() => onResolve(path)}>
+                Resolve {nameOf(path)}…
+              </button>
+            )}
           </li>
         ))}
       </ul>
@@ -610,22 +625,28 @@ export function Conflicts({ conflicts, onResolve }: { conflicts: ReadonlyMap<str
   );
 }
 
-/** What to do about a file changed on disk (`null`: gone, or unreadable) while it has unsaved changes. */
+/** What to do about a file that is no longer on disk as the editor has it (`null`: gone, or unreadable). */
 export type Resolution = "keepBoth" | "mine" | "disk";
 
 export function ConflictDialog({
-  platform,
+  core,
   path,
   mine,
+  dirty,
+  revision,
   busy,
   error,
   onResolve,
   onCancel,
 }: {
-  platform: Platform;
+  core: ProjectPlatform;
   path: string;
   /** The text in the editor. */
   mine: string;
+  /** Whether it has unsaved changes. */
+  dirty: boolean;
+  /** Another number each time the file may have changed on disk again, which is then read again. */
+  revision: number;
   busy: boolean;
   error: string | null;
   onResolve(resolution: Resolution, disk: TextFile | null): void;
@@ -634,18 +655,21 @@ export function ConflictDialog({
   const [disk, setDisk] = useState<{ file: TextFile | null } | { error: string } | null>(null);
   useEffect(() => {
     let cancelled = false;
-    platform.readText(path).then(
-      (file) => !cancelled && setDisk({ file }),
+    core.readText(path).then(
+      (file) => {
+        // The same as before stays as it is, with what the user has unfolded of it.
+        if (!cancelled) setDisk((shown) => (shown && "file" in shown && shown.file?.version === file.version ? shown : { file }));
+      },
       (error: unknown) => {
         if (cancelled) return;
-        const gone = error instanceof PlatformError && error.code === "notFound";
+        const gone = fileProblem(error) === "missing";
         setDisk(gone ? { file: null } : { error: message(error) });
       },
     );
     return () => {
       cancelled = true;
     };
-  }, [platform, path]);
+  }, [core, path, revision]);
 
   const name = nameOf(path);
   const action = (text: string, resolution: Resolution, file: TextFile | null, className?: string) => (
@@ -670,7 +694,7 @@ export function ConflictDialog({
     body = <p>{path} was deleted or moved outside Pendulum. Your version is only in the editor.</p>;
     actions = (
       <>
-        {action("Discard Mine and Close", "disk", null, "dialog-action-start")}
+        {action(dirty ? "Discard Mine and Close" : "Close File", "disk", null, "dialog-action-start")}
         {action("Restore File", "keepBoth", null, "primary")}
       </>
     );
