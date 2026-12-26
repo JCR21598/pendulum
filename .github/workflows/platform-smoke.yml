@@ -22,14 +22,14 @@ on:
           - all
           - sandbox
   schedule:
-    # Full Windows smoke twice a month. Scheduled runs have no dispatch inputs.
-    - cron: "17 6 1,15 * *"
+    # Full builds on all three platforms every Monday. Only manual runs have inputs.
+    - cron: "0 6 * * 1"
 
 permissions:
   contents: read
 
 concurrency:
-  group: ${{ github.workflow }}-${{ github.ref }}-${{ inputs.platform || 'windows' }}-${{ inputs.scope || 'all' }}
+  group: ${{ github.workflow }}-${{ github.ref }}-${{ inputs.platform || 'all' }}-${{ inputs.scope || 'all' }}
   cancel-in-progress: true
 
 env:
@@ -42,7 +42,7 @@ env:
 jobs:
   linux:
     name: Linux build smoke
-    if: inputs.platform == 'all' || inputs.platform == 'linux'
+    if: github.event_name == 'schedule' || inputs.platform == 'all' || inputs.platform == 'linux'
     runs-on: ubuntu-latest
     timeout-minutes: 30
     steps:
@@ -144,7 +144,7 @@ jobs:
 
   macos:
     name: macOS build smoke
-    if: inputs.platform == 'all' || inputs.platform == 'macos'
+    if: github.event_name == 'schedule' || inputs.platform == 'all' || inputs.platform == 'macos'
     runs-on: macos-latest
     timeout-minutes: 30
     steps:

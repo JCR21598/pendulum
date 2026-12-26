@@ -37,6 +37,7 @@ jobs:
       tex: ${{ steps.coverage.outputs.tex }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        if: github.event_name == 'pull_request'
         with:
           fetch-depth: 2
           persist-credentials: false
@@ -153,6 +154,7 @@ jobs:
 
       # latexmk, pdfTeX and natbib: latex-base. fontspec, microtype, booktabs: latex-recommended.
       # TikZ and PGFPlots: pictures. siunitx: science. cleveref: latex-extra. biblatex: bibtex-extra.
+      # The sandbox security tests also exercise LuaLaTeX and XeLaTeX.
       - name: Install TeX Live, Biber and Poppler
         run: |
           sudo apt-get update

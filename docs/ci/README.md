@@ -20,10 +20,14 @@ check any branch in full, for example when two merges may interact.
 - **Check** requires successful change detection and app checks. It accepts a skipped TeX job
   only when detection explicitly requested a skip. Both lightweight jobs use `ubuntu-slim`.
 
+The [main branch ruleset](https://github.com/JCR21598/pendulum/rules/30589423) requires
+`Check` from GitHub Actions before merging. It does not require reviewer approval or an
+up-to-date branch. Scheduled platform checks run independently of this rule.
+
 ## Platform Build Smoke
 
-[Platform Build Smoke](../../.github/workflows/platform-smoke.yml) runs the full Windows suite
-on the 1st and 15th of each month at 06:17 UTC. Manual runs default to the Windows sandbox
+[Platform Build Smoke](../../.github/workflows/platform-smoke.yml) runs full builds on Linux,
+macOS and Windows every Monday at 06:00 UTC. Manual runs default to the Windows sandbox
 and security tests. Every selected platform uses pinned, checksummed TinyTeX with upstream Biber.
 
 | What to check | Platform | Scope |
@@ -45,9 +49,8 @@ gh workflow run platform-smoke.yml -f platform=all -f scope=all
 
 ### Coverage trade-offs
 
-An ordinary merge gets no second integration check. A Windows regression can wait until the
-next scheduled run. Linux packaging and clean-machine macOS regressions can wait until a full
-manual run. Before merging platform-sensitive changes, check the affected platform. On macOS,
+An ordinary merge gets no second integration check. Packaging and platform-specific
+regressions can wait until Monday unless someone starts a full run earlier. Before merging platform-sensitive changes, check the affected platform. On macOS,
 follow the [local checks](../../AGENTS.md#before-opening-a-pr) with an unlocked display.
 Screenshots, window titles and detecting a window that fails to draw are macOS-only QA checks.
 
@@ -79,8 +82,8 @@ The TeX packages are listed in the job, with the reason for each. A new fixture 
 
 ## Estimating private repository usage
 
-[GitHub Free](https://docs.github.com/en/billing/concepts/product-billing/github-actions)
-includes $12 of shared monthly compute and 500 MB of artifact storage. At the December 2026
+[GitHub Pro](https://docs.github.com/en/billing/concepts/product-billing/github-actions)
+includes $18 of shared monthly compute and 1 GB of artifact storage. At the December 2026
 [runner rates](https://docs.github.com/en/billing/reference/actions-runner-pricing), round
 each job up to a minute and multiply by $0.002 for Linux slim, $0.006 for Linux, $0.010 for
 Windows or $0.062 for macOS. Include retries and cancelled jobs that started.
@@ -96,9 +99,11 @@ removing packaging and adding the two slim jobs gives these estimates from the s
 | Cargo.lock | 8¢ + 8¢ | 6¢ + 6¢ |
 
 Cache misses can make dependency changes more expensive. Budget separately for manual runs
-and the two scheduled Windows runs. The Windows job took 12m 28s with a warm cache and
-28m 03s cold in December 2026, or 13–29¢ each. Check the account billing page for remaining
-usage. Other repositories and services can draw from the same allowance.
+and four or five full Monday runs each month. For example, 11 Linux minutes, 29 Windows
+minutes and 8 macOS minutes cost about 85¢ together. Check the
+[account billing dashboard](https://github.com/settings/billing/usage) for actual usage.
+Filter by repository and Actions to isolate this project, then check the account total.
+Other repositories and services can draw from the same allowance.
 
 ## Verification record (2026-12-22): build sandbox
 
@@ -150,4 +155,4 @@ Verified via `gh api` against `JCR21598/pendulum` on 2026-12-11:
   - Actions permissions (`actions/permissions`): `enabled: true`, `allowed_actions: "all"`, `sha_pinning_required: false`.
   - Default workflow token (`actions/permissions/workflow`): `default_workflow_permissions: "read"`, `can_approve_pull_request_reviews: false`.
   - General merge settings (`repos/JCR21598/pendulum`): `default_branch: "main"`, `allow_squash_merge: true`, `allow_merge_commit: true`, `allow_rebase_merge: true`, `delete_branch_on_merge: false`, `allow_auto_merge: false`.
-- **When made public (or upgraded to Pro)**: add a branch protection rule or repository ruleset on `main` requiring the `Check` status check to enforce the merge gate.
+- **Update (2026-12-26)**: the repository now uses the required `Check` ruleset described [above](#regular-ci).
