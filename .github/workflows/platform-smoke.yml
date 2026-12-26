@@ -6,7 +6,7 @@ on:
       platform:
         description: "Target platform to build and smoke-test"
         required: false
-        default: all
+        default: windows
         type: choice
         options:
           - all
@@ -16,20 +16,20 @@ on:
       scope:
         description: "What to run: everything, or only the build sandbox checks with real TeX"
         required: false
-        default: all
+        default: sandbox
         type: choice
         options:
           - all
           - sandbox
   schedule:
-    # Weekly on Monday at 06:00 UTC (~4 runs/month to stay well within the GitHub Free allowance).
+    # Full builds on all three platforms every Monday. Only manual runs have inputs.
     - cron: "0 6 * * 1"
 
 permissions:
   contents: read
 
 concurrency:
-  group: ${{ github.workflow }}-${{ github.ref }}-${{ inputs.platform || 'all' }}
+  group: ${{ github.workflow }}-${{ github.ref }}-${{ inputs.platform || 'all' }}-${{ inputs.scope || 'all' }}
   cancel-in-progress: true
 
 env:
@@ -42,7 +42,7 @@ env:
 jobs:
   linux:
     name: Linux build smoke
-    if: github.event_name != 'workflow_dispatch' || inputs.platform == 'all' || inputs.platform == 'linux'
+    if: github.event_name == 'schedule' || inputs.platform == 'all' || inputs.platform == 'linux'
     runs-on: ubuntu-latest
     timeout-minutes: 30
     steps:
@@ -144,7 +144,7 @@ jobs:
 
   macos:
     name: macOS build smoke
-    if: github.event_name != 'workflow_dispatch' || inputs.platform == 'all' || inputs.platform == 'macos'
+    if: github.event_name == 'schedule' || inputs.platform == 'all' || inputs.platform == 'macos'
     runs-on: macos-latest
     timeout-minutes: 30
     steps:
@@ -252,7 +252,7 @@ jobs:
 
   windows:
     name: Windows build smoke
-    if: github.event_name != 'workflow_dispatch' || inputs.platform == 'all' || inputs.platform == 'windows'
+    if: github.event_name == 'schedule' || inputs.platform == 'all' || inputs.platform == 'windows'
     runs-on: windows-latest
     timeout-minutes: 45
     steps:

@@ -1,59 +1,62 @@
 # GitHub CI and Platform Build Smoke
 
-Pendulum uses two GitHub Actions workflows designed to give fast feedback on every change while staying well inside the GitHub Free private-repository allowance.
+## Regular CI
 
-## Workflows
+[CI](../../.github/workflows/ci.yml) runs on every pull request. On `main` it runs again only for
+changes to GitHub configuration, Cargo or npm manifests, lockfiles or toolchain configuration.
+This refreshes shared caches when dependencies change. Use **Actions → CI → Run workflow** to
+check any branch in full, for example when two merges may interact.
 
-### 1. Regular CI ([`.github/workflows/ci.yml`](../../.github/workflows/ci.yml))
+- **Web, Rust and desktop QA** shares one Linux machine and one npm install. It runs ESLint,
+  web and script tests, type checking as part of `build:web`, Rust formatting, Clippy
+  (including the core's Windows target), workspace tests and [desktop QA](#desktop-qa-smoke).
+- **Determine TeX coverage** compares the PR merge commit against its base. Only changes confined
+  to `src/`, `docs/`, the root README and AGENTS files can skip real TeX. Moves out of other
+  directories count as deletions. An unknown base or failed diff requests both suites.
+- **Real TeX security and correctness** installs TeX Live, Biber and Poppler once. It runs the
+  [security projects](../../fixtures/test-projects/README.md#security-projects) in the app's
+  sandbox with `PENDULUM_REQUIRE_TEX=1`, then [verifies the other projects](#real-tex-correctness).
+  The sandbox probes that need no TeX still run in the Rust tests on every PR.
+- **Check** requires successful change detection and app checks. It accepts a skipped TeX job
+  only when detection explicitly requested a skip. Both lightweight jobs use `ubuntu-slim`.
 
-Runs on every pull request and every push to `main` on `ubuntu-latest`:
+The [main branch ruleset](https://github.com/JCR21598/pendulum/rules/30589423) requires
+`Check` from GitHub Actions before merging. It does not require reviewer approval or an
+up-to-date branch. Scheduled platform checks run independently of this rule.
 
-- **`web`**: `npm ci`, `eslint .`, `tsc --noEmit`, `npm run test:web`, `npm run test:scripts`, `npm run build:web`.
-- **`rust`**: installs Tauri's Linux GTK/WebKit dev packages and Xvfb, `npm ci`, `cargo fmt --all --check`, `cargo clippy --workspace --all-targets --locked -- -D warnings`, `cargo test --workspace --locked`, the desktop QA smoke (`xvfb-run -a npm run test:qa`, see [below](#desktop-qa-smoke)), `npx tauri build --bundles deb -- --locked`, and uploads `pendulum-linux-deb` (7-day retention).
-- **`tex-security`**: installs `latexmk`, `texlive-latex-base` and `poppler-utils`, then runs the LaTeX build security tests (`cargo test -p fake-latexmk --test security --locked`) with `PENDULUM_REQUIRE_TEX=1`, so a missing TeX install fails the job instead of skipping. The builds run in the app's own sandbox (see [`fixtures/test-projects/README.md`](../../fixtures/test-projects/README.md#security-projects)).
-- **`tex-correctness`**: installs TeX Live, Biber and Poppler, then runs `npm run test:tex:required` (see [below](#real-tex-correctness)).
-- **`check`**: final aggregator (`needs: [web, rust, tex-security, tex-correctness]`, `if: always()`) that succeeds only when all dependencies report `success`.
+## Platform Build Smoke
 
-### 2. Platform Build Smoke ([`.github/workflows/platform-smoke.yml`](../../.github/workflows/platform-smoke.yml))
+[Platform Build Smoke](../../.github/workflows/platform-smoke.yml) runs full builds on Linux,
+macOS and Windows every Monday at 06:00 UTC. Manual runs default to the Windows sandbox
+and security tests. Every selected platform uses pinned, checksummed TinyTeX with upstream Biber.
 
-Runs on a **weekly schedule** (Mondays at `06:00 UTC`) and on demand via **manual trigger (`workflow_dispatch`)**, with an optional `platform` input (`all`, `linux`, `macos`, `windows`). Every platform also installs a pinned, checksummed TinyTeX and runs the security suite, because the build sandbox is different code on each. The `scope` input (`all`, `sandbox`) limits a run to the sandbox and security tests, for changes to the sandbox:
+| What to check | Platform | Scope |
+|---|---|---|
+| Sandbox and security tests only | `windows`, `linux`, `macos` or `all` | `sandbox` |
+| Linux release build, launch under Xvfb and .deb | `linux` | `all` |
+| macOS release build, launch, desktop QA and .app | `macos` | `all` |
+| Windows release build, launch, desktop QA and NSIS installer | `windows` | `all` |
+| All three before a release | `all` | `all` |
 
-- **`linux`** (`ubuntu-latest`): `npm ci`, `cargo test --workspace --locked`, `npx tauri build --bundles deb -- --locked`, `xvfb-run -a npm run smoke`, uploads `pendulum-smoke-linux-deb` (7-day retention).
-- **`macos`** (`macos-latest`): `npm ci`, `cargo test --workspace --locked`, `npx tauri build --bundles app -- --locked`, `npm run smoke`, `npm run test:qa`, archives `Pendulum.app` as `.tar.gz` (preserving executable permissions), and uploads `pendulum-smoke-macos-app` (7-day retention).
-- **`windows`** (`windows-latest`): `npm ci`, `cargo test --workspace --locked`, `npx tauri build --bundles nsis -- --locked`, `npm run smoke`, `npm run test:qa`, uploads `pendulum-smoke-windows-nsis` (7-day retention).
-
-Manual trigger example (once on `main`):
+Full runs include Rust tests and keep the native packages for seven days. Regular CI builds
+the QA app and publishes no installer. To get a package, choose both inputs explicitly.
 
 ```sh
-gh workflow run platform-smoke.yml -f platform=all
-# or target one platform: linux | macos | windows
-gh workflow run platform-smoke.yml -f platform=windows
-# only the build sandbox, on a branch
+gh workflow run platform-smoke.yml --ref <branch> -f platform=linux -f scope=all
 gh workflow run platform-smoke.yml --ref <branch> -f platform=windows -f scope=sandbox
+gh workflow run platform-smoke.yml -f platform=all -f scope=all
 ```
 
-## What each check covers
+### Coverage trade-offs
 
-`Check` is the one required check. It fails unless `web`, `rust`, `tex-security` and `tex-correctness` all succeed.
-
-| Check | Linux | macOS | Windows |
-|---|---|---|---|
-| Rust tests | every PR and push to `main` | weekly | weekly |
-| Release build and `npm run smoke` | build on every PR, launch weekly | weekly | weekly |
-| Desktop QA smoke (`npm run test:qa`) | every PR and push to `main` | weekly | weekly |
-| Build sandbox tests, without TeX (`--test sandbox`) | every PR and push to `main` | weekly | weekly |
-| Real TeX security suite | every PR and push to `main` | weekly | weekly |
-| Real TeX correctness suite | every PR and push to `main` | not in CI | not in CI |
-
-Deliberate limits:
-
-- **macOS and Windows run weekly, not per PR.** They bill at 10× and 2×, so a platform-only regression can sit on `main` for up to a week. Before merging a change that is likely to behave differently per platform (windows, files, processes), run `gh workflow run platform-smoke.yml --ref <branch>`.
-- **The real TeX correctness suite runs on Linux only.** It checks TeX output and our fixtures, which don't depend on the OS. Run `npm run test:tex` locally on macOS.
-- **Screenshots, window titles and the "window isn't drawing" case are macOS-only QA checks**, because QA mode supports them only there.
+An ordinary merge gets no second integration check. Packaging and platform-specific
+regressions can wait until Monday unless someone starts a full run earlier. Before merging platform-sensitive changes, check the affected platform. On macOS,
+follow the [local checks](../../AGENTS.md#before-opening-a-pr) with an unlocked display.
+Screenshots, window titles and detecting a window that fails to draw are macOS-only QA checks.
 
 ### Desktop QA smoke
 
-`npm run test:qa` builds the app with the `qa` feature and drives the real window: startup, the QA bridge, editing, saving to disk, compiling (with a stand-in for LaTeX), two apps side by side, stopping and idle exit. It exits non-zero when the app exits or hangs during startup, when the bridge doesn't answer, or when any assertion fails. On Linux it runs in the `rust` job, not its own, to reuse that job's setup and cache and save billed minutes.
+`npm run test:qa` builds the app with the `qa` feature and drives the real window: startup, the QA bridge, editing, saving to disk, compiling (with a stand-in for LaTeX), two apps side by side, stopping and idle exit. It exits non-zero when the app exits or hangs during startup, when the bridge doesn't answer, or when any assertion fails. On Linux it shares the Rust setup and cache.
 
 ### Real TeX correctness
 
@@ -77,40 +80,30 @@ The TeX packages are listed in the job, with the reason for each. A new fixture 
   - On `pull_request` events, cache writes are gated on `github.event.pull_request.head.repo.full_name == github.repository` (`save-if` / `if`), so untrusted/fork PRs never get write-capable cache access.
 - **Line endings**: `.gitattributes` sets `* text=auto eol=lf` so Windows runners check out LF files and pass `artifacts.rs` byte-for-byte contract checks.
 
-## Monthly CI usage estimate (GitHub Free private repo)
+## Estimating private repository usage
 
-GitHub Free for private repositories includes **2,000 Linux-equivalent minutes/month** and **500 MB** of artifact storage. Standard runner minute multipliers are **1×** (Linux), **2×** (Windows), and **10×** (macOS), with each job rounded up to whole minutes.
+[GitHub Pro](https://docs.github.com/en/billing/concepts/product-billing/github-actions)
+includes $18 of shared monthly compute and 1 GB of artifact storage. At the December 2026
+[runner rates](https://docs.github.com/en/billing/reference/actions-runner-pricing), round
+each job up to a minute and multiply by $0.002 for Linux slim, $0.006 for Linux, $0.010 for
+Windows or $0.062 for macOS. Include retries and cancelled jobs that started.
 
-### Measured run durations (CI: PR #21, 2026-12-21. Platform smoke: PR #24, 2026-12-22)
+For example, assume one successful PR update followed by one merge. The old workflow
+averaged about 8¢ per run across 17 successful PR runs with both TeX suites. Reusing setup,
+removing packaging and adding the two slim jobs gives these estimates from the same step times.
 
-Cold means the branch's first run, without a cache for what changed. Warm means the Rust cache already holds the QA build. With no Rust cache at all, as after a new cache key or a `Cargo.lock` change, `rust` took 13m 55s ([run 50886417366](https://github.com/JCR21598/pendulum/actions/runs/50886417366), first attempt).
-
-| Workflow / Job | Runner | Cold duration | Warm duration | Billed min (cold / warm) | Artifact size |
-|---|---|---:|---:|---:|---:|
-| `CI` / `web` | `ubuntu-latest` (1×) | 1m 02s | 46s | 2 / 1 | — |
-| `CI` / `rust` (desktop QA: 3m 10s cold, 26s warm) | `ubuntu-latest` (1×) | 6m 23s | 3m 28s | 7 / 4 | `pendulum-linux-deb` (8.26 MB) |
-| `CI` / `tex-security` | `ubuntu-latest` (1×) | 1m 04s | 51s | 2 / 1 | — |
-| `CI` / `tex-correctness` (1m 42s is installing TeX) | `ubuntu-latest` (1×) | 3m 25s | 2m 44s | 4 / 3 | — |
-| `CI` / `check` | `ubuntu-latest` (1×) | 3s | 3s | 1 / 1 | — |
-| **CI total per run** | | | | **16 / 10** | **8.26 MB** |
-| `Platform Build Smoke` / `linux` | `ubuntu-latest` (1×) | 10m 24s | — | 11 | `pendulum-smoke-linux-deb` (8.26 MB) |
-| `Platform Build Smoke` / `windows` (TeX and sandbox checks: 4m 50s, desktop QA: 5m 43s) | `windows-latest` (2×) | 28m 03s | 12m 28s | 58 / 26 | `pendulum-smoke-windows-nsis` (4.97 MB) |
-| `Platform Build Smoke` / `macos` (TeX and sandbox checks: 2m 47s, desktop QA: 1m 17s) | `macos-latest` (10×) | 7m 06s | — | 80 | `pendulum-smoke-macos-app` (8.16 MB) |
-| **Platform Smoke total per run** | | | | **149** | **21.39 MB** |
-
-### Monthly projection
-
-The projection depends mostly on how often CI runs. The first estimate assumed 60 runs a month, but there were 45 from 2026-12-11 to 2026-12-21, a pace of about 125 a month.
-
-| | 60 CI runs/month | 125 CI runs/month |
+| Change | Previous PR + merge | Estimated PR + merge |
 |---|---:|---:|
-| Regular CI (warm, with about 1 in 12 cold) | 630 | 1,315 |
-| Platform Build Smoke (4.3 weekly runs + 2 manual × 149) | ~940 | ~940 |
-| **Total billed minutes** | **~1,570 (79%)** | **~2,255 (113%)** |
+| Frontend only | 8¢ + 8¢ | 4¢ + 0¢ |
+| Rust source | 8¢ + 8¢ | 6¢ + 0¢ |
+| Cargo.lock | 8¢ + 8¢ | 6¢ + 6¢ |
 
-The smoke figures are cold runs. A warm Rust cache lowers them: a warm Windows run billed 26 minutes instead of 58. At the busier pace they still may not fit the 2,000-minute allowance. If usage gets close, start manual runs for one platform with `scope=sandbox`, run the weekly macOS job every other week (saves about 170 minutes a month), run the two TeX suites in one job (saves 1–2 minutes per run) or drop the CI run on pushes to `main` when the PR was already up to date. Standard runners are free for public repositories, so the limit goes away once the repository is public.
-
-- **Artifact storage**: with 7-day retention, ~29 CI runs/week at the busier pace (~240 MB) plus 1–2 platform smoke runs/week (~21–43 MB) uses up to **~285 MB**, within the **500 MB** Free storage limit.
+Cache misses can make dependency changes more expensive. Budget separately for manual runs
+and four or five full Monday runs each month. For example, 11 Linux minutes, 29 Windows
+minutes and 8 macOS minutes cost about 85¢ together. Check the
+[account billing dashboard](https://github.com/settings/billing/usage) for actual usage.
+Filter by repository and Actions to isolate this project, then check the account total.
+Other repositories and services can draw from the same allowance.
 
 ## Verification record (2026-12-22): build sandbox
 
@@ -162,4 +155,4 @@ Verified via `gh api` against `JCR21598/pendulum` on 2026-12-11:
   - Actions permissions (`actions/permissions`): `enabled: true`, `allowed_actions: "all"`, `sha_pinning_required: false`.
   - Default workflow token (`actions/permissions/workflow`): `default_workflow_permissions: "read"`, `can_approve_pull_request_reviews: false`.
   - General merge settings (`repos/JCR21598/pendulum`): `default_branch: "main"`, `allow_squash_merge: true`, `allow_merge_commit: true`, `allow_rebase_merge: true`, `delete_branch_on_merge: false`, `allow_auto_merge: false`.
-- **When made public (or upgraded to Pro)**: add a branch protection rule or repository ruleset on `main` requiring the `Check` status check to enforce the merge gate.
+- **Update (2026-12-26)**: the repository now uses the required `Check` ruleset described [above](#regular-ci).
