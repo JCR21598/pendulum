@@ -511,7 +511,9 @@ fn verify_synctex(synctex: &Path, work: &Path, build_dir: &Path, pdf: &Path, rel
         .output()
         .expect("run synctex edit");
     assert!(edit.status.success(), "synctex edit failed for {rel_file}:{expected_line}");
-    let edit_out = String::from_utf8_lossy(&edit.stdout);
+    // SyncTeX prints paths in Windows' own code page there, whose accented letters are those of Latin-1.
+    let edit_out =
+        String::from_utf8(edit.stdout).unwrap_or_else(|e| e.into_bytes().into_iter().map(char::from).collect());
     let input = extract_field(&edit_out, "Input:").unwrap_or_else(|| panic!("no Input in synctex edit:\n{edit_out}"));
     let line: u32 = extract_field(&edit_out, "Line:")
         .and_then(|s| s.parse().ok())
