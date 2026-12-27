@@ -68,7 +68,7 @@ export type BuildTrigger = "manual" | "automatic";
 
 export type LogArgs = { 
 /**
- * The log that `offset` is in: `log` of the part before, or `null` for the first part.
+ * The log that `offset` is in: `log` of a [`BuildReport`] or of the part before, or `null` for the latest.
  */
 log: number | null, 
 /**
@@ -355,7 +355,11 @@ message: string | null, diagnostics: Array<Diagnostic>,
 /**
  * The PDF it made, if it succeeded: the same as before if nothing in it changed.
  */
-built: BuiltPdf | null, elapsedMs: number, };
+built: BuiltPdf | null, 
+/**
+ * The number of its log, which is kept until a later build finishes.
+ */
+log: number, elapsedMs: number, };
 
 export type BuildOutcome = "succeeded" | "failed" | "timedOut";
 
@@ -373,7 +377,7 @@ line: number | null, };
 export type BuildLog = { 
 /**
  * Which build's log it is. When that isn't the one asked for, a newer build has replaced it, and this
- * is the first part of the new one.
+ * is the first part of the latest one.
  */
 log: number, text: string, 
 /**

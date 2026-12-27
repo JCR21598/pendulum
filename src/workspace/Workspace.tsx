@@ -93,7 +93,7 @@ type Dialog =
   | { kind: "trash"; path: string; entry: EntryKind; unsaved: string[] }
   | { kind: "discard"; unsaved: string[]; run: () => void }
   | { kind: "compile" }
-  | { kind: "log" }
+  | { kind: "log"; log: number | null }
   | { kind: "conflict"; path: string }
   | { kind: "close"; path: string };
 
@@ -501,6 +501,15 @@ export function Workspace({ timings = AUTOSAVE_TIMINGS }: { timings?: AutosaveTi
     live.current.activePath = path;
     setActivePath(path);
   }, []);
+
+  /** Show an open file because the user chose it: one still being read no longer comes up. */
+  const choose = useCallback(
+    (path: string) => {
+      opening.current++;
+      activate(path);
+    },
+    [activate],
+  );
 
   /** Replace the loaded workspace in place (same documents), keeping QA's view in step. */
   const patchLoaded = useCallback((patch: (loaded: Loaded) => Loaded) => {
@@ -960,7 +969,7 @@ export function Workspace({ timings = AUTOSAVE_TIMINGS }: { timings?: AutosaveTi
         toolchain: latestToolchain,
         editor: editorRef,
         pdf: pdfRef,
-        activate,
+        activate: choose,
         save: async (path) => {
           const documents = openDocuments();
           return !!documents && saveDocument(documents, path, projectWriter());
@@ -974,7 +983,7 @@ export function Workspace({ timings = AUTOSAVE_TIMINGS }: { timings?: AutosaveTi
           void Promise.resolve(autosave.current?.dropAll()).then(() => setGeneration((g) => g + 1));
         },
       }),
-    [openDocuments, saveDocument, projectWriter, activate, leaveSession],
+    [openDocuments, saveDocument, projectWriter, choose, leaveSession],
   );
   useQaBridge(platform, qaTarget);
 
@@ -1281,7 +1290,8 @@ export function Workspace({ timings = AUTOSAVE_TIMINGS }: { timings?: AutosaveTi
 
   const showLog = () => {
     setDialogError(null);
-    setDialog({ kind: "log" });
+    // Of the build whose problems are shown. One started since has a log of its own.
+    setDialog({ kind: "log", log: loaded?.builds.state().report?.log ?? null });
   };
 
   const openCompileSettings = () => {
@@ -1655,7 +1665,7 @@ export function Workspace({ timings = AUTOSAVE_TIMINGS }: { timings?: AutosaveTi
       cycleTab: (step) => {
         if (shownPath === null || openPaths.length < 2) return;
         const i = openPaths.indexOf(shownPath);
-        activate(openPaths[(i + step + openPaths.length) % openPaths.length]!);
+        choose(openPaths[(i + step + openPaths.length) % openPaths.length]!);
       },
     };
   });
@@ -1742,7 +1752,7 @@ export function Workspace({ timings = AUTOSAVE_TIMINGS }: { timings?: AutosaveTi
                           paths={openPaths}
                           active={shownPath}
                           dirty={dirty}
-                          onSelect={activate}
+                          onSelect={choose}
                           onClose={closeTab}
                         />
                       }
@@ -1930,7 +1940,9 @@ export function Workspace({ timings = AUTOSAVE_TIMINGS }: { timings?: AutosaveTi
           onCancel={closeDialog}
         />
       )}
-      {dialog?.kind === "log" && loaded && <BuildLogDialog key={loaded.session.id} core={loaded.session.core} onClose={closeDialog} />}
+      {dialog?.kind === "log" && loaded && (
+        <BuildLogDialog key={loaded.session.id} core={loaded.session.core} log={dialog.log} onClose={closeDialog} />
+      )}
       {dialog?.kind === "close" && (
         <SaveChangesDialog
           title={`Save changes to ${nameOf(dialog.path)}?`}

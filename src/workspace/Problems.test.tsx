@@ -75,7 +75,7 @@ it("lists what each kind of failure is about, and goes there with the keyboard a
     "✕Error: LaTeX Error: File `doesnotexist.sty' not found. main.tex, line 2",
     "✕Error: Undefined control sequence. chapters/deep/one.tex, line 12",
     "✕Error: I was expecting a `,' or a `}' bib/refs.bib, line 3",
-    "!Warning: Citation `nope' undefined. main.tex, line 6Also inCitation `nope' undefined. Also in chapters/deep/one.tex, line 30",
+    "!Warning: Citation `nope' undefined. main.tex, line 6Also inWarning: Citation `nope' undefined. Also in chapters/deep/one.tex, line 30",
     "!Warning: nope.bib was not found, so there is no bibliography. Show Log",
   ]);
   expect(document.activeElement).toBe(screen.getByRole("button", { name: /^Error: LaTeX Error/ }));
@@ -93,7 +93,7 @@ it("lists what each kind of failure is about, and goes there with the keyboard a
   expect(await lineIn("bib/refs.bib")).toBe(3);
   await press("3");
   await userEvent.keyboard("{ArrowDown}{ArrowDown}");
-  expect(document.activeElement).toBe(screen.getByRole("button", { name: "Citation `nope' undefined. Also in chapters/deep/one.tex, line 30" }));
+  expect(document.activeElement).toBe(screen.getByRole("button", { name: "Warning: Citation `nope' undefined. Also in chapters/deep/one.tex, line 30" }));
   await userEvent.keyboard("{Enter}");
   expect(await lineIn("chapters/deep/one.tex")).toBe(30);
 
@@ -144,8 +144,52 @@ it("says which build the problems are of, and replaces them when a newer one fin
   await act(async () => finish(sampleBuild()));
   await within(await pane()).findByText("No problems found.");
   expect(await headline()).toMatch(/^main\.tex · Compiled in 1\.2 s · /);
-  // What had the focus is gone, but the pane still has it.
+  // What had the focus is gone, but the pane still has it, and hands it to what comes next.
   expect((await pane()).contains(document.activeElement)).toBe(true);
+  p.platform.build = async () => failed(FOUND.syntax, FOUND.bibliography);
+  await press("{Enter}");
+  await waitFor(async () => expect(await listed()).toHaveLength(2));
+  await userEvent.keyboard("{ArrowDown}{Enter}");
+  expect(await lineIn("bib/refs.bib")).toBe(3);
+});
+
+it("can be waited in with the keyboard for the first problems to come", async () => {
+  await openWorkspace(fakeProject(FILES, { build: async () => failed(FOUND.syntax) }));
+  await press("3");
+  await press("{Enter}");
+  await waitFor(async () => expect(await listed()).toHaveLength(1));
+  await userEvent.keyboard("{Enter}");
+  expect(await lineIn("chapters/deep/one.tex")).toBe(12);
+});
+
+it("doesn't come back to a file chosen before another tab was", async () => {
+  const p = await compiled(failed(FOUND.syntax, FOUND.bibliography));
+  await press("3");
+  await userEvent.click(screen.getByRole("button", { name: /^Error: I was expecting/ }));
+  await editor("bib/refs.bib");
+  const read = p.platform.readText;
+  let arrive!: () => void;
+  p.platform.readText = async (path) => {
+    await new Promise<void>((resolve) => (arrive = resolve));
+    return read(path);
+  };
+  await userEvent.click(screen.getByRole("button", { name: /^Error: Undefined control/ }));
+  await userEvent.click(screen.getByRole("tab", { name: /main\.tex/ }));
+  await act(async () => arrive());
+  await act(() => new Promise((resolve) => setTimeout(resolve, 60)));
+  await editor("main.tex");
+  expect(screen.queryByRole("tab", { name: /one\.tex/ })).toBeNull();
+});
+
+it("shows the log of the build it lists, also after a later one was cancelled", async () => {
+  const p = await compiled({ ...failed(FOUND.warnings[2]!), log: 7 });
+  p.platform.readBuildLog = async (log) => ({ log: log ?? 8, text: `log ${log ?? "of the cancelled build"}`, next: null });
+  p.platform.build = () => new Promise(() => {});
+  await compile();
+  await userEvent.click(await screen.findByRole("button", { name: "Cancel" }));
+  await press("3");
+  await userEvent.keyboard("{Enter}");
+  await within(await screen.findByRole("dialog", { name: "Build Log" })).findByText("log 7");
 });
 
 it("says why a build was stopped, and is still open the next time", async () => {

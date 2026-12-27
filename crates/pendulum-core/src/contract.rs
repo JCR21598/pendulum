@@ -146,7 +146,7 @@ pub enum Request {
     /// bytes. Fails with `notFound` once a newer build has replaced it.
     #[serde(rename = "build.readPdf")]
     BuildReadPdf(BuiltPdf),
-    /// Read part of everything the last build had to say.
+    /// Read part of everything a build had to say: the last one that finished, or a later one.
     #[serde(rename = "build.readLog")]
     BuildReadLog(LogArgs),
     /// Take part in closing the app: the host asks the UI before it closes, so unsaved changes can
@@ -233,7 +233,7 @@ pub enum BuildTrigger {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct LogArgs {
-    /// The log that `offset` is in: `log` of the part before, or `null` for the first part.
+    /// The log that `offset` is in: `log` of a [`BuildReport`] or of the part before, or `null` for the latest.
     pub log: Option<u32>,
     /// Where to start: 0, or `next` of the part before.
     pub offset: u32,
@@ -425,6 +425,8 @@ pub struct BuildReport {
     pub diagnostics: Vec<Diagnostic>,
     /// The PDF it made, if it succeeded: the same as before if nothing in it changed.
     pub built: Option<BuiltPdf>,
+    /// The number of its log, which is kept until a later build finishes.
+    pub log: u32,
     pub elapsed_ms: u32,
 }
 
@@ -441,7 +443,7 @@ pub enum BuildOutcome {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS, JsonSchema)]
 pub struct BuildLog {
     /// Which build's log it is. When that isn't the one asked for, a newer build has replaced it, and this
-    /// is the first part of the new one.
+    /// is the first part of the latest one.
     pub log: u32,
     pub text: String,
     /// The offset of the next part; `null` when this is the last one.

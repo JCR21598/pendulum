@@ -117,14 +117,14 @@ export function BuildMessage({
   );
 }
 
-/** Everything the last build printed. It can be very long, so it comes in parts. */
-export function BuildLogDialog({ core, onClose }: { core: ProjectPlatform; onClose(): void }) {
+/** Everything a build printed: the one with this log, or the latest. It can be very long, so it comes in parts. */
+export function BuildLogDialog({ core, log, onClose }: { core: ProjectPlatform; log: number | null; onClose(): void }) {
   const [text, setText] = useState("");
   /** Where the next part starts; `null` at the end. */
   const [next, setNext] = useState<number | null>(0);
   const [error, setError] = useState<string | null>(null);
   const [asked, setAsked] = useState(0);
-  const from = useRef<{ log: number | null; offset: number }>({ log: null, offset: 0 });
+  const from = useRef<{ log: number | null; offset: number }>({ log, offset: 0 });
 
   useEffect(() => {
     let current = true;

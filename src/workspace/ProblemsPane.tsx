@@ -82,9 +82,10 @@ export function ProblemsPane({
     hasFocus: () => !!bodyRef.current?.closest("section")?.contains(document.activeElement),
   }));
 
-  // A newer build can have fewer problems than the one whose list had the focus.
+  // A newer build can have fewer problems than the one whose list had the focus, or the first ones.
   useEffect(() => {
-    if (focused.current && document.activeElement === document.body) focusIn(bodyRef.current);
+    const now = document.activeElement;
+    if (focused.current && (now === document.body || now === bodyRef.current)) focusIn(bodyRef.current);
   }, [problems]);
 
   const onKeyDown = (event: KeyboardEvent) => {
@@ -117,7 +118,7 @@ export function ProblemsPane({
         </span>
         <div className="pane-actions">
           {(report !== null || (status !== "idle" && status !== "notRun")) && (
-            <button type="button" className="icon-button" title="Everything the last build printed" onClick={onShowLog}>
+            <button type="button" className="icon-button" title="Everything the build printed" onClick={onShowLog}>
               Show Log
             </button>
           )}
@@ -159,13 +160,14 @@ function ProblemItem({
   onShowLog(): void;
 }) {
   const [first, ...others] = places;
+  const kind = severity === "error" ? "Error:" : "Warning:";
   return (
     <li className={`problem problem-${severity}`}>
       <button type="button" className="problem-main" tabIndex={stop === 0 ? 0 : -1} onClick={() => (first ? onGoTo(first) : onShowLog())}>
         <span className="problem-icon" aria-hidden="true">
           {severity === "error" ? "✕" : "!"}
         </span>
-        <span className="visually-hidden">{severity === "error" ? "Error:" : "Warning:"}</span>{" "}
+        <span className="visually-hidden">{kind}</span>{" "}
         <span className="problem-message">{message}</span>{" "}
         <span className="problem-place">{first ? placeOf(first) : "Show Log"}</span>
       </button>
@@ -174,7 +176,9 @@ function ProblemItem({
           <span>Also in</span>
           {others.map((place, i) => (
             <button key={i} type="button" className="link-button" tabIndex={stop === i + 1 ? 0 : -1} onClick={() => onGoTo(place)}>
-              <span className="visually-hidden">{message} Also in</span>{" "}
+              <span className="visually-hidden">
+                {kind} {message} Also in
+              </span>{" "}
               {placeOf(place)}
             </button>
           ))}

@@ -115,8 +115,8 @@ export interface ProjectPlatform {
   /** The PDF of the build with this number. Fails with `notFound` once a newer one has replaced it. */
   readBuiltPdf(build: number): Promise<Uint8Array>;
   /**
-   * Everything the last build printed, in parts: the one that starts at `offset` of log number `log`, or the
-   * first one for `null`. When a newer build has replaced that log, it is the first part of the new one.
+   * Everything a build printed, in parts: the one that starts at `offset` of log number `log`, as its report
+   * names it. For `null`, or when a newer build has replaced that log, it is the first part of the latest one.
    */
   readBuildLog(log: number | null, offset: number): Promise<BuildLog>;
   /**

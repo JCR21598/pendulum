@@ -4,7 +4,7 @@
 use fake_latexmk::FakeLatexmk;
 use fake_latexmk::runner::is_pid_alive;
 use fake_latexmk::scenario::{FakeScenario, fake_pdf};
-use pendulum_core::contract::{BuildOutcome, BuildReport, ProjectEvent, Reply};
+use pendulum_core::contract::{BuildOutcome, BuildReport, ProjectEvent, Reply, Response};
 use pendulum_core::error::{CoreError, ErrorCode};
 use pendulum_core::process::ToolchainSearch;
 use pendulum_core::sandbox::Limits;
@@ -189,6 +189,36 @@ fn a_cancelled_build_ends_with_all_it_started_and_the_next_one_works() {
     tex.update_scenario(&leftovers).unwrap();
     let report = app.build("manual");
     published(&app, &report);
+}
+
+#[test]
+fn a_finished_builds_log_stays_while_later_ones_are_cancelled() {
+    let tex = install(&FakeScenario::typo_command());
+    let (_temp, dir) = project(&[("main.tex", MAIN)]);
+    let app = App::open(&dir, &tex.bin_dir(), Limits::default());
+    let failed = app.build("manual");
+    assert_eq!(failed.outcome, BuildOutcome::Failed);
+    let log = |number: u32| {
+        let args = json!({ "log": number, "offset": 0 });
+        match app.call(json!({ "command": "build.readLog", "args": args })) {
+            Ok(Reply::Json(Response::BuildLog(part))) => (part.log, part.text),
+            other => panic!("expected the build log, got {other:?}"),
+        }
+    };
+    let (number, text) = log(failed.log);
+    assert!(number == failed.log && text.contains("Undefined control sequence"), "{text}");
+
+    tex.update_scenario(&never_ends()).unwrap();
+    for _ in 0..2 {
+        let task = app.start("manual").unwrap();
+        assert!(matches!(app.next(task), ProjectEvent::BuildStarted(_)));
+        app.cancel(task);
+        app.idle();
+        assert_eq!(log(failed.log), (failed.log, text.clone()));
+    }
+    tex.update_scenario(&FakeScenario::document()).unwrap();
+    let next = app.build("manual");
+    assert_eq!(log(failed.log).0, next.log, "a later build has finished");
 }
 
 #[test]

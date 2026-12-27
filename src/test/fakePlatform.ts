@@ -60,7 +60,7 @@ export function sampleToolchain(missing: Program[] = [], overrides: Partial<Tool
 
 /** What the core reports about a build that worked, with any fields replaced. */
 export function sampleBuild(overrides: Partial<BuildReport> = {}): BuildReport {
-  return { outcome: "succeeded", mainFile: "main.tex", message: null, diagnostics: [], built: { build: 1 }, elapsedMs: 1200, ...overrides };
+  return { outcome: "succeeded", mainFile: "main.tex", message: null, diagnostics: [], built: { build: 1 }, log: 1, elapsedMs: 1200, ...overrides };
 }
 
 const unsupported = async (): Promise<never> => {
