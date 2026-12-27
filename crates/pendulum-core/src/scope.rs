@@ -24,6 +24,11 @@ pub struct Scope {
 }
 
 impl Scope {
+    /// Another handle on the same folder, for work that goes on without what this one is part of.
+    pub(crate) fn try_clone(&self) -> std::io::Result<Self> {
+        Ok(Self { root: self.root.clone(), dir: self.dir.try_clone()? })
+    }
+
     /// Create a scope rooted at an existing folder.
     pub fn new(root: impl AsRef<Path>) -> Result<Self, CoreError> {
         let root = root

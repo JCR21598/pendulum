@@ -15,7 +15,7 @@ use crate::recovery::RecoveryStore;
 use crate::scope::Scope;
 use crate::session::{Background, EventSink, Session, Task, TaskKind};
 use crate::settings::{self, ProjectSettings, SETTINGS_FILE, SettingsUpdate};
-use crate::synctex;
+use crate::synctex::{self, SyncTex};
 use crate::toolchain;
 use crate::trust::TrustStore;
 use crate::watch::{Folders, watch};
@@ -500,17 +500,18 @@ impl Core {
                 json(Response::BuildLog(self.build_store()?.project(&project.sources).read_log(args.log, args.offset)?))
             }
             Request::SynctexForward(args) => {
-                let project = self.project_in(session)?;
-                let synctex = self.build_store()?.project(&project.sources).synctex(args.build)?;
-                let path = project.sources.canonical_path(&args.path)?;
-                let is_file = |name: &str| synctex::project_file(&project.sources, name).as_ref() == Some(&path);
-                json(Response::PdfPlace(synctex.find_source(is_file, args.line)))
+                let path = self.project_in(session)?.sources.canonical_path(&args.path)?;
+                let place = self.look_up(session, args.build, |synctex, sources| {
+                    let is_file = |name: &str| synctex::project_file(sources, name).as_ref() == Some(&path);
+                    synctex.find_source(is_file, args.line)
+                })?;
+                json(Response::PdfPlace(place))
             }
             Request::SynctexReverse(args) => {
-                let project = self.project_in(session)?;
-                let synctex = self.build_store()?.project(&project.sources).synctex(args.build)?;
-                let source = |name: &str| synctex::project_file(&project.sources, name);
-                json(Response::SourcePlace(synctex.find_place(args.page, args.x, args.y, source)))
+                let place = self.look_up(session, args.build, |synctex, sources| {
+                    synctex.find_place(args.page, args.x, args.y, |name| synctex::project_file(sources, name))
+                })?;
+                json(Response::SourcePlace(place))
             }
             Request::AppClose(args) => {
                 let sink = self
@@ -538,6 +539,23 @@ impl Core {
 
     fn changing(&self) -> MutexGuard<'_, ()> {
         self.changes.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    /// Look something up in the SyncTeX data of build number `build`. Unpacking and searching that can take a
+    /// moment, in which another project can be opened. Then the answer is of no use.
+    fn look_up<T>(
+        &self,
+        session: Option<SessionId>,
+        build: u32,
+        find: impl FnOnce(&SyncTex, &Scope) -> T,
+    ) -> Result<T, CoreError> {
+        let (sources, data) = {
+            let project = self.project_in(session)?;
+            let sources = project.sources.try_clone().map_err(|e| CoreError::new(ErrorCode::Io, e.to_string()))?;
+            (sources, self.build_store()?.project(&project.sources).synctex(build)?)
+        };
+        let found = find(&SyncTex::read(&data)?, &sources);
+        self.project_in(session).map(|_| found)
     }
 
     fn build_store(&self) -> Result<&Arc<BuildStore>, CoreError> {

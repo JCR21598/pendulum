@@ -23,6 +23,12 @@ use ts_rs::TS;
 
 /// The most that is unpacked. A 177-page thesis has about 5 MB.
 const MAX_BYTES: u64 = 128 * 1024 * 1024;
+/// The most records, pages and files together that are kept, at about 50 bytes each.
+const MAX_RECORDS: usize = 2_000_000;
+/// The most files, since looking for one asks the disk about each.
+const MAX_FILES: usize = 20_000;
+/// How deep boxes can be in each other.
+const MAX_DEPTH: usize = 1_000;
 /// TeX's scaled points in one PDF point (1/72 inch).
 const SP_PER_POINT: f64 = 65_781.76;
 const GZIP: &[u8] = &[0x1f, 0x8b];
@@ -52,23 +58,29 @@ pub struct SourcePlace {
 /// runs in, which is the project's, and the name as the document has it: `/paper/./chapters/one.tex`.
 /// `None` for a file that is somewhere else. One that is gone by now keeps the name it had.
 pub fn project_file(sources: &Scope, name: &str) -> Option<String> {
-    let segments = |path: &str| -> Vec<String> {
+    // Around names with spaces, or a part of them.
+    let name = name.replace('"', "");
+    let absolute = Path::new(&name).is_absolute();
+    let segments = |path: &str| -> Option<Vec<String>> {
         let path = if cfg!(windows) { path.replace('\\', "/") } else { path.to_string() };
         let mut segments: Vec<String> = Vec::new();
         for segment in path.split('/') {
             match segment {
                 "" | "." => {}
-                ".." => drop(segments.pop()),
+                // A relative name that climbs out of the project is of a file elsewhere.
+                ".." => {
+                    if segments.pop().is_none() && !absolute {
+                        return None;
+                    }
+                }
                 _ => segments.push(segment.to_string()),
             }
         }
-        segments
+        Some(segments)
     };
-    // Around names with spaces, or a part of them.
-    let name = name.replace('"', "");
-    let root = segments(plain_path(sources.root()).to_str()?);
-    let mut file = segments(&name);
-    if Path::new(&name).is_absolute() {
+    let root = segments(plain_path(sources.root()).to_str()?)?;
+    let mut file = segments(&name)?;
+    if absolute {
         let same = |(a, b): (&String, &String)| a == b || cfg!(windows) && a.eq_ignore_ascii_case(b);
         if file.len() <= root.len() || !root.iter().zip(&file).all(same) {
             return None;
@@ -161,10 +173,12 @@ impl SyncTex {
         if !text.starts_with(b"SyncTeX Version:") {
             return Err(bad());
         }
-        Ok(Self::parse(&text))
+        Self::parse(&text, MAX_RECORDS)
     }
 
-    fn parse(text: &[u8]) -> Self {
+    fn parse(text: &[u8], limit: usize) -> Result<Self, CoreError> {
+        let too_much = || CoreError::new(ErrorCode::FileTooLarge, "the PDF's SyncTeX data is too large to use");
+        let mut records = 0;
         let mut read = Self { files: HashMap::new(), pages: Vec::new(), scale: 1.0, offset: [0.0; 2] };
         let (mut unit, mut magnification) = (1.0, 1000.0);
         let mut page: Option<Page> = None;
@@ -175,6 +189,9 @@ impl SyncTex {
         for line in text.split(|&b| b == b'\n') {
             let line = line.strip_suffix(b"\r").unwrap_or(line);
             let Some((&mark, rest)) = line.split_first() else { continue };
+            if records > limit || read.files.len() > MAX_FILES || open.len() > MAX_DEPTH {
+                return Err(too_much());
+            }
             let Some(current) = &mut page else {
                 let line = String::from_utf8_lossy(line);
                 if mark == b'{' {
@@ -187,7 +204,10 @@ impl SyncTex {
                 continue;
             };
             match mark {
-                b'}' => read.pages.extend(page.take()),
+                b'}' => {
+                    records += 1;
+                    read.pages.extend(page.take());
+                }
                 b'<' => forms += 1,
                 b'>' => forms = forms.saturating_sub(1),
                 _ if forms > 0 => {}
@@ -211,6 +231,7 @@ impl SyncTex {
                         }
                         continue;
                     };
+                    records += 1;
                     node.parent = open.last().copied();
                     if node.is_box() {
                         open.push(current.nodes.len());
@@ -220,7 +241,7 @@ impl SyncTex {
             }
         }
         read.scale = unit * magnification / 1000.0 / SP_PER_POINT;
-        read
+        Ok(read)
     }
 
     /// Take in a line that isn't about a page. Those after the last page replace those at the start.
@@ -252,26 +273,21 @@ impl SyncTex {
         if files.is_empty() {
             return None;
         }
-        let mut best: Option<((bool, u32, bool, bool), PdfPlace)> = None;
-        for page in &self.pages {
-            let body = page.body();
+        let mut best: Option<(_, &Page, usize)> = None;
+        for page in self.pages.iter().filter(|page| page.nodes.iter().any(|node| files.contains(&node.file))) {
+            let in_body = page.in_body();
             for (i, node) in page.nodes.iter().enumerate() {
                 if !files.contains(&node.file) || node.kind == Kind::Vertical {
                     continue;
                 }
                 // A header or page number has the line TeX had read up to when the page was full.
-                let rank = (
-                    !body.is_none_or(|body| page.is_in(i, body)),
-                    node.line.abs_diff(line),
-                    node.line < line,
-                    node.kind != Kind::Gap,
-                );
-                if best.as_ref().is_none_or(|(best, _)| rank < *best) {
-                    best = Some((rank, self.place(page, page.line_of_text(i))));
+                let rank = (!in_body[i], node.line.abs_diff(line), node.line < line, node.kind != Kind::Gap);
+                if best.as_ref().is_none_or(|(best, ..)| rank < *best) {
+                    best = Some((rank, page, i));
                 }
             }
         }
-        best.map(|(_, place)| place)
+        best.map(|(_, page, i)| self.place(page, page.line_of_text(i)))
     }
 
     /// The source of what is at `x`, `y` on page `page`, in points from its top left corner, or of what is
@@ -292,13 +308,10 @@ impl SyncTex {
             name.clone().map(|path| SourcePlace { path, line: node.line.max(1) })
         };
 
-        let mut has_content = vec![false; page.nodes.len()];
-        for parent in page.nodes.iter().filter_map(|node| node.parent) {
-            has_content[parent] = true;
-        }
+        let contents = page.contents();
         let mut closest: Option<((f64, f64), usize)> = None;
         for (i, node) in page.nodes.iter().enumerate() {
-            if node.kind != Kind::Horizontal || !has_content[i] {
+            if node.kind != Kind::Horizontal || contents.of(i).is_empty() {
                 continue;
             }
             let [left, top, right, bottom] = node.edges().map(|edge| edge as f64);
@@ -310,24 +323,25 @@ impl SyncTex {
             }
         }
         let line = closest?.1;
-        let inside = |outer: usize| page.nodes.iter().enumerate().filter(move |(_, node)| node.parent == Some(outer));
-        let after = |node: &Node| f64::from(node.x) >= x;
+        let after = |i: usize| f64::from(page.nodes[i].x) >= x;
+        let ends_word = |i: usize| page.nodes[i].kind == Kind::Gap || page.nodes[i].is_box();
         // The word ends at the next gap, which has its line.
-        let word = inside(line)
-            .find(|(_, node)| (node.kind == Kind::Gap || node.is_box()) && after(node))
-            .or_else(|| inside(line).find(|(_, node)| after(node)))
-            .or_else(|| inside(line).next_back());
+        let content = contents.of(line);
+        let word = (content.iter().find(|&&i| ends_word(i) && after(i)))
+            .or_else(|| content.iter().find(|&&i| after(i)))
+            .or_else(|| content.last());
         // Then what comes before it, what comes after it, and what it is in.
-        let (mut at, mut outer) = (word?.0, line);
+        let (mut at, mut outer) = (*word?, line);
         loop {
-            let nearby = std::iter::once(at)
-                .chain(inside(outer).filter(|&(i, _)| i < at).map(|(i, _)| i).collect::<Vec<_>>().into_iter().rev())
-                .chain(inside(outer).filter(|&(i, _)| i > at).map(|(i, _)| i))
-                .chain([outer]);
-            for i in nearby {
-                if let Some(found) = place(&page.nodes[i]) {
-                    return Some(found);
-                }
+            let content = contents.of(outer);
+            let here = content.partition_point(|&i| i < at);
+            let nearby = content[here..=here]
+                .iter()
+                .chain(content[..here].iter().rev())
+                .chain(&content[here + 1..])
+                .chain([&outer]);
+            if let Some(found) = nearby.map(|&i| place(&page.nodes[i])).find(Option::is_some) {
+                return found;
             }
             (at, outer) = (outer, page.nodes[outer].parent?);
         }
@@ -345,7 +359,50 @@ impl SyncTex {
     }
 }
 
+/// What is directly in each box of a page.
+struct Contents {
+    /// Where that of each box starts in `inside`, and the last one's ends.
+    starts: Vec<usize>,
+    inside: Vec<usize>,
+}
+
+impl Contents {
+    /// The records in box `node`, in order.
+    fn of(&self, node: usize) -> &[usize] {
+        &self.inside[self.starts[node]..self.starts[node + 1]]
+    }
+}
+
 impl Page {
+    fn contents(&self) -> Contents {
+        let mut starts = vec![0; self.nodes.len() + 1];
+        for parent in self.nodes.iter().filter_map(|node| node.parent) {
+            starts[parent + 1] += 1;
+        }
+        for i in 1..starts.len() {
+            starts[i] += starts[i - 1];
+        }
+        let mut next = starts.clone();
+        let mut inside = vec![0; starts[self.nodes.len()]];
+        for (i, node) in self.nodes.iter().enumerate() {
+            if let Some(parent) = node.parent {
+                inside[next[parent]] = i;
+                next[parent] += 1;
+            }
+        }
+        Contents { starts, inside }
+    }
+
+    /// For each record, whether it is in the text of the page rather than in a header or footer.
+    fn in_body(&self) -> Vec<bool> {
+        let body = self.body();
+        let mut inside = vec![body.is_none(); self.nodes.len()];
+        for (i, node) in self.nodes.iter().enumerate() {
+            inside[i] |= Some(i) == body || node.parent.is_some_and(|parent| inside[parent]);
+        }
+        inside
+    }
+
     /// The box with the text of the page, without headers and footers: the tallest one, in the tallest one,
     /// and so on, as long as it is by far the tallest. (Columns next to each other are equally tall.)
     fn body(&self) -> Option<usize> {
@@ -363,10 +420,6 @@ impl Page {
             body = only;
         }
         Some(body)
-    }
-
-    fn is_in(&self, node: usize, outer: usize) -> bool {
-        std::iter::successors(Some(node), |&i| self.nodes[i].parent).any(|i| i == outer)
     }
 
     /// The whole line of text that a node is in.
@@ -520,7 +573,11 @@ Count:9
         }
         assert_eq!(file("./été 1/a b.tex"), found);
         assert_eq!(file(&format!("{root}/./gone.tex")), Some("gone.tex".into()));
-        for name in [format!("{root}/../other.tex"), format!("{root}-2/main.tex"), root.clone()] {
+        assert_eq!(file("été 1/../gone.tex"), Some("gone.tex".into()));
+        let elsewhere = ["../gone.tex", "./../été 1/a b.tex", "été 1/../../gone.tex"].map(String::from);
+        let elsewhere =
+            elsewhere.into_iter().chain([format!("{root}/../other.tex"), format!("{root}-2/main.tex"), root]);
+        for name in elsewhere {
             assert_eq!(file(&name), None, "{name}");
         }
     }
@@ -537,6 +594,35 @@ Count:9
         assert_eq!(code(&packed, limit - 1), ErrorCode::FileTooLarge);
         assert_eq!(code(&packed[..packed.len() / 2], limit), ErrorCode::Io);
         assert_eq!(code(b"", limit), ErrorCode::Io);
+    }
+
+    /// A page with `depth` boxes in each other, and `records` words in the innermost one, of file 1.
+    fn nested(depth: usize, records: usize) -> String {
+        let boxes = "(1,1:0,100:1000,100,0\n".repeat(depth);
+        let words: String = (0..records).map(|i| format!("g1,{}:{i},100\n", records - i)).collect();
+        format!("SyncTeX Version:1\nInput:1:/p/./main.tex\nContent:\n{{1\n{boxes}{words}{}}}1\n", ")\n".repeat(depth))
+    }
+
+    #[test]
+    fn data_that_is_too_much_is_refused() {
+        let code = |text: &str, limit| SyncTex::parse(text.as_bytes(), limit).err().map(|e| e.code);
+        assert_eq!(code(&nested(MAX_DEPTH, 10), MAX_RECORDS), None);
+        assert_eq!(code(&nested(MAX_DEPTH + 1, 10), MAX_RECORDS), Some(ErrorCode::FileTooLarge));
+        assert_eq!(code(&nested(1, 100), 102), None);
+        assert_eq!(code(&nested(1, 100), 50), Some(ErrorCode::FileTooLarge));
+        assert_eq!(code(&"{1\n}1\n".repeat(100), 50), Some(ErrorCode::FileTooLarge), "empty pages");
+        let files: String = (0..=MAX_FILES + 1).map(|i| format!("Input:{i}:{i}.tex\n")).collect();
+        assert_eq!(code(&files, MAX_RECORDS), Some(ErrorCode::FileTooLarge));
+    }
+
+    /// The work for one lookup grows with the records, and not also with how deep they are.
+    #[test]
+    fn deep_and_large_pages_are_searched_in_one_pass() {
+        let read = SyncTex::read(nested(MAX_DEPTH, 400_000).as_bytes()).unwrap();
+        let started = std::time::Instant::now();
+        assert_eq!(read.find_place(1, 1.0, 1.0, |_| None), None);
+        assert_eq!(read.find_source(|_| true, 1).unwrap().page, 1);
+        assert!(started.elapsed().as_secs() < 5, "{:?}", started.elapsed());
     }
 
     #[test]
