@@ -249,6 +249,42 @@ fn the_chosen_bibliography_program_is_the_one_that_runs() {
     }
 }
 
+/// What BibTeX, Biber and latexmk say about a bibliography that can't be made names the file to correct.
+#[test]
+fn bibliography_problems_say_which_file_to_correct() {
+    if cached_tex_tools().is_none() {
+        return;
+    }
+    let bibtex = |style: &str, files: &str| {
+        format!(
+            "\\documentclass{{article}}\n\\begin{{document}}\n\\cite{{a}}\n\\bibliographystyle{{{style}}}\n\\bibliography{{{files}}}\n\\end{{document}}\n"
+        )
+    };
+    let biber = "\\documentclass{article}\n\\usepackage[backend=biber]{biblatex}\n\\addbibresource{bib/broken.bib}\n\\begin{document}\n\\cite{a}\n\\printbibliography\n\\end{document}\n";
+    let cases = [
+        (bibtex("plain", "bib/refs,nope"), BuildOutcome::Succeeded, "nope.bib was not found", None),
+        (bibtex("nostyle", "bib/refs"), BuildOutcome::Failed, "couldn't open style file nostyle.bst", None),
+        (bibtex("plain", "bib/refs"), BuildOutcome::Succeeded, "\"foo\" is undefined", Some(("bib/refs.bib", 2))),
+        (biber.to_string(), BuildOutcome::Failed, "syntax error", Some(("bib/broken.bib", 3))),
+    ];
+    for (source, outcome, message, place) in cases {
+        let work = tempfile::tempdir().unwrap();
+        fs::create_dir(work.path().join("bib")).unwrap();
+        fs::write(work.path().join("main.tex"), source).unwrap();
+        let refs = "@article{a, title={One}, author={Two, T.}, year={2026},\n journal=foo}\n";
+        fs::write(work.path().join("bib/refs.bib"), refs).unwrap();
+        fs::write(work.path().join("bib/broken.bib"), "@misc{a,\n title={One}\n author={Two, T.}}\n").unwrap();
+        let app = App::with_search(work.path(), ToolchainSearch::from_environment(), Limits::default());
+        for _ in 0..2 {
+            let report = app.build("manual");
+            assert_eq!(report.outcome, outcome, "{message}: {report:?}\n{}", app.log());
+            let found = report.diagnostics.iter().find(|d| d.message.contains(message));
+            let found = found.unwrap_or_else(|| panic!("{message}: {:#?}\n{}", report.diagnostics, app.log()));
+            assert_eq!(found.file.as_deref().zip(found.line), place, "{message}");
+        }
+    }
+}
+
 fn verify_project(project: &TestProject, tools: &TexTools) {
     let exp = &project.expected;
     for main in &exp.mains {
