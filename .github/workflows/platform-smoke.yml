@@ -369,7 +369,7 @@ jobs:
           case "${{ runner.os }}" in
             Linux) sudo apt-get update && sudo apt-get install -y --no-install-recommends poppler-utils ;;
             macOS) brew install poppler ;;
-            Windows) /c/msys64/usr/bin/pacman -Sy --noconfirm --needed mingw-w64-x86_64-poppler ;;
+            Windows) /c/msys64/usr/bin/bash -lc 'pacman -Sy --noconfirm --needed mingw-w64-ucrt-x86_64-poppler' ;;
           esac
 
       - name: Install, use, replace and remove it
