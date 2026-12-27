@@ -8,7 +8,7 @@ use crate::error::{CoreError, ErrorCode};
 use crate::process::CancelToken;
 use sha2::{Digest, Sha512};
 use std::fs::{self, File};
-use std::io::{self, ErrorKind, Read, Write};
+use std::io::{self, ErrorKind, Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 use std::sync::PoisonError;
@@ -204,10 +204,11 @@ impl Downloads<'_> {
     ) -> Result<bool, Failed> {
         let source = |e: &dyn std::fmt::Display| Failed::Source(e.to_string());
         let part = part_of(kept);
-        let mut out = File::options().append(true).create(true).open(&part)?;
-        let mut have = out.metadata()?.len();
+        // Not opened to append: Windows doesn't let such a file be emptied.
+        let mut out = File::options().write(true).create(true).truncate(false).open(&part)?;
+        let mut have = out.seek(SeekFrom::End(0))?;
         if have > file.bytes {
-            out.set_len(0)?;
+            empty(&mut out)?;
             have = 0;
         }
         self.count(counted, have);
@@ -221,7 +222,7 @@ impl Downloads<'_> {
             match response.status().as_u16() {
                 200 => {
                     // All of it, whatever was asked for.
-                    out.set_len(0)?;
+                    empty(&mut out)?;
                     have = 0;
                     self.count(counted, 0);
                 }
@@ -285,6 +286,11 @@ impl Downloads<'_> {
             left = left.saturating_sub(step);
         }
     }
+}
+
+fn empty(file: &mut File) -> io::Result<()> {
+    file.set_len(0)?;
+    file.rewind()
 }
 
 /// Whether a partial answer goes on from byte `have`: `Content-Range: bytes 100-199/200`.
