@@ -117,7 +117,7 @@ impl Snapshot {
         };
         let (download, disk) = match platform() {
             Some("universal-darwin") => (227, 460),
-            Some("windows") => (206, 450),
+            Some("windows") => (227, 560),
             _ => (170, 400),
         };
         Self {
