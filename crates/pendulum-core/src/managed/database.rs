@@ -85,7 +85,11 @@ fn is_internal(name: &str) -> bool {
 }
 
 impl Database {
-    pub fn new(text: String) -> Self {
+    pub fn new(mut text: String) -> Self {
+        // TeX Live's programs write an installation's database that way on Windows.
+        if text.contains('\r') {
+            text = text.replace("\r\n", "\n");
+        }
         let mut packages = BTreeMap::new();
         let mut at = 0;
         for entry in text.split("\n\n") {
@@ -202,6 +206,9 @@ mod tests {
         assert_eq!((program.bytes(), program.sha512(), program.revision()), (12, "abc", "3"));
         assert_eq!(program.archive(), "biber.windows.tar.xz");
         assert_eq!(db.get("units").unwrap().summary(), "Typeset units");
+        let on_windows = Database::new(TEXT.replace('\n', "\r\n"));
+        assert_eq!(on_windows.with_dependencies(["units", "biber", "gone"], "windows"), all);
+        assert_eq!(on_windows.get("units").unwrap().revision(), "9");
     }
 
     #[test]
