@@ -511,7 +511,9 @@ pub fn parse_latexmk_version(output: &str) -> Option<String> {
 /// line has one (`biber version: 2.22`, `This is LuaHBTeX, Version 1.24.0 (...)`), otherwise the
 /// word after the program name (`pdfTeX 3.141592653-2.6-1.40.29 (TeX Live 2026)`).
 pub fn parse_version(output: &str) -> Option<String> {
-    let line = output.lines().map(str::trim).find(|l| !l.is_empty())?;
+    let mut lines = output.lines().map(str::trim).filter(|l| !l.is_empty());
+    // On Windows, latexmk may first say that it changed the console's code page.
+    let line = lines.clone().find(|l| l.starts_with("Latexmk")).or_else(|| lines.next())?;
     let lower = line.to_ascii_lowercase();
     let word = match lower.find("version") {
         Some(at) => line[at + "version".len()..].trim_start_matches([':', ' ']).split_whitespace().next(),

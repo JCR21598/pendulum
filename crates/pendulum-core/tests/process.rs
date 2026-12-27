@@ -100,6 +100,10 @@ fn parses_version_banners() {
 #[test]
 fn parses_latexmk_version_output() {
     assert_eq!(parse_latexmk_version("Latexmk, John Collins, 7 Apr. 2025. Version 4.86a\n"), Some("4.86a".to_string()));
+    // What it prints first on Windows, where the console has another code page than the system.
+    let on_windows = "Initial Win CP for (console input, console output, system): (CP437, CP437, CP1252)\r\n\
+        I changed them all to CP1252\r\nLatexmk, John Collins, 15 June 2025. Version 4.87\r\n";
+    assert_eq!(parse_latexmk_version(on_windows), Some("4.87".to_string()));
     assert_eq!(parse_latexmk_version("something else\n"), None);
     assert_eq!(parse_latexmk_version(""), None);
 }
