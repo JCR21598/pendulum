@@ -1,27 +1,32 @@
 import { describe, expect, it } from "vitest";
-import { LruOrder } from "./lru";
+import { ByteLru } from "./lru";
 
-describe("LruOrder", () => {
+describe("ByteLru", () => {
+  const filled = () => {
+    const lru = new ByteLru<number>();
+    [1, 2, 3, 4].forEach((key) => lru.touch(key, 10));
+    return lru;
+  };
+
   it("evicts the least recently used keys beyond the limit", () => {
-    const lru = new LruOrder<number>();
-    [1, 2, 3, 4].forEach((k) => lru.touch(k));
-    lru.touch(1);
-    expect(lru.overflow(2)).toEqual([2, 3]);
+    const lru = filled();
+    lru.touch(1, 10);
+    expect(lru.overflow(20)).toEqual([2, 3]);
+    expect(lru.overflow(19)).toEqual([2, 3, 4]);
   });
 
   it("never evicts pinned keys", () => {
-    const lru = new LruOrder<number>();
-    [1, 2, 3, 4].forEach((k) => lru.touch(k));
-    expect(lru.overflow(2, (k) => k === 1 || k === 2)).toEqual([3, 4]);
+    const lru = filled();
+    expect(lru.overflow(20, (key) => key === 1 || key === 2)).toEqual([3, 4]);
     expect(lru.overflow(1, () => true)).toEqual([]);
   });
 
-  it("returns nothing within the limit and forgets deleted keys", () => {
-    const lru = new LruOrder<string>();
-    lru.touch("a");
-    lru.touch("b");
-    lru.delete("a");
-    expect(lru.size).toBe(1);
-    expect(lru.overflow(1)).toEqual([]);
+  it("counts items at their latest size, and forgets deleted ones", () => {
+    const lru = filled();
+    lru.touch(2, 50);
+    lru.delete(1);
+    lru.delete(1);
+    expect([lru.bytes, lru.bytesOf(2), lru.bytesOf(1)]).toEqual([70, 50, undefined]);
+    expect(lru.overflow(70)).toEqual([]);
   });
 });

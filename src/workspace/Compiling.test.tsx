@@ -8,19 +8,7 @@ import { type FakeProject, fakeProject } from "../test/fakeProject";
 import { editor, mod, modUp, openWorkspace, typeInEditor } from "../test/workspace";
 import { loadPdf } from "./pdf/viewer";
 
-vi.mock("./pdf/viewer", () => ({
-  loadPdf: vi.fn(() => ({ promise: Promise.resolve({ numPages: 1 }), destroy: vi.fn(async () => {}) })),
-  PdfViewer: {
-    create: vi.fn(async () => ({
-      pageCount: 1,
-      scale: 1,
-      fitWidth: true,
-      firstRender: Promise.resolve(5),
-      onChange: vi.fn(() => () => {}),
-      destroy: vi.fn(),
-    })),
-  },
-}));
+vi.mock("./pdf/viewer", async () => (await import("../test/fakeViewer")).fakeViewerModule());
 
 beforeEach(() => localStorage.clear());
 afterEach(() => {

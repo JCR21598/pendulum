@@ -28,6 +28,14 @@ pub enum QaUiCommand {
     Compile(QaCompileArgs),
     /// Stop the build under way, as the Cancel button does.
     CancelCompile,
+    /// Show in the preview what is on a line of a source file, which is opened with the cursor there. As
+    /// the user does it. Fails with `notFound` if the PDF doesn't show anything of that file.
+    ShowInPdf(QaLineArgs),
+    /// Put the editor's cursor on the source of what is at a place in the PDF, as a double-click there does.
+    /// Fails with `notFound` if that doesn't come from a file of the project.
+    ShowInSource(QaPointArgs),
+    /// Turn to a page of the preview, zoom it, or both. Answers once the pages in view are drawn.
+    Preview(QaPreviewArgs),
     /// Load the workspace again from the core, dropping unsaved changes, and answer once it is
     /// ready. The host sends this after switching the core to another project.
     Reload,
@@ -36,8 +44,36 @@ pub enum QaUiCommand {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct QaStateArgs {
-    /// Include the full text of every open file.
+    /// Include the full text of every open file, and what the page at the top of the preview shows.
     pub text: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct QaLineArgs {
+    /// A project-relative path, as for `file.readText`.
+    pub path: String,
+    /// 1-based line number.
+    pub line: u32,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct QaPointArgs {
+    /// 1-based.
+    pub page: u32,
+    /// In points (1/72 inch) from the top left corner of the page.
+    pub x: f64,
+    pub y: f64,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct QaPreviewArgs {
+    /// The page to put at the top, 1-based; `null` stays where it is.
+    pub page: Option<u32>,
+    /// The scale, where 1 is one CSS pixel per point; `null` leaves it, and 0 fits the page's width.
+    pub zoom: Option<f64>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS, JsonSchema)]
@@ -61,8 +97,9 @@ pub struct QaSaveArgs {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct QaCompileArgs {
-    /// Answer once this build has ended and its PDF is on screen. `compile` and `diagnostics` in the
-    /// state are then about this build, also when another one has taken its place.
+    /// Answer once this build has ended and the pages of its PDF that are in view are drawn. `compile` and
+    /// `diagnostics` in the state are then about this build, also when another one has taken its place. If
+    /// that one's PDF is shown before this one's could be, `compile` is `superseded`.
     pub wait: bool,
 }
 
@@ -107,8 +144,8 @@ impl QaReply {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS, JsonSchema)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct QaState {
-    /// The workspace has loaded: the source is in the editor and the PDF has settled (its first
-    /// page is on screen, or it is missing or failed).
+    /// The workspace has loaded: the source is in the editor and the PDF has settled (the pages in view
+    /// are drawn, or it is missing or failed).
     pub ready: bool,
     /// The open project, once it has loaded.
     pub workspace: Option<WorkspaceInfo>,
@@ -116,6 +153,8 @@ pub struct QaState {
     pub error: Option<String>,
     /// The file shown in the editor.
     pub active_file: Option<String>,
+    /// The 1-based line the cursor is on in that file.
+    pub active_line: Option<u32>,
     pub open_files: Vec<QaOpenFile>,
     /// Some open file has changes that are not saved.
     pub unsaved_changes: bool,
@@ -205,15 +244,46 @@ pub enum QaSeverity {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS, JsonSchema)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct QaPdf {
+    /// About the PDF that should be on screen now. After an error the one before it can still be there.
     pub status: QaPdfStatus,
+    /// The number of the build that made the PDF on screen; `null` without one, or if it came with the project.
+    pub build: Option<u32>,
     /// The PDF, relative to the build output folder.
     pub file: Option<String>,
     /// Page count; 0 until the PDF is open.
     pub pages: u32,
     /// The page at the top of the preview; 0 until the PDF is open.
     pub current_page: u32,
+    /// The preview's scale, where 1 is one CSS pixel per point; 0 until the PDF is open.
+    pub zoom: f64,
+    /// The place in the PDF that was shown last for a source line.
+    pub mark: Option<QaMark>,
+    /// What the page at the top shows, when the state was asked for with `text`.
+    pub shown: Option<QaShownPage>,
     /// Why the PDF is missing or could not be shown.
     pub message: Option<String>,
+}
+
+/// A place that is marked in the preview, in points from the top left corner of the page.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS, JsonSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct QaMark {
+    pub page: u32,
+    pub x: f64,
+    pub y: f64,
+    pub width: f64,
+    pub height: f64,
+    /// It is in the part of the PDF that is on screen, at least partly.
+    pub in_view: bool,
+}
+
+/// What can be read off a page in the preview.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS, JsonSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct QaShownPage {
+    pub text: String,
+    /// The share of its pixels, as drawn, that aren't white; 0 while it isn't drawn.
+    pub ink: f64,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS, JsonSchema)]

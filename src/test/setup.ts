@@ -10,5 +10,8 @@ globalThis.ResizeObserver ??= ResizeObserverStub as unknown as typeof ResizeObse
 
 const emptyRect = { x: 0, y: 0, width: 0, height: 0, top: 0, left: 0, right: 0, bottom: 0, toJSON() {} } as DOMRect;
 const emptyRects = Object.assign([], { item: () => null }) as unknown as DOMRectList;
-Range.prototype.getBoundingClientRect ??= () => emptyRect;
-Range.prototype.getClientRects ??= () => emptyRects;
+// Some tests run in Node itself.
+if (typeof Range !== "undefined") {
+  Range.prototype.getBoundingClientRect ??= () => emptyRect;
+  Range.prototype.getClientRects ??= () => emptyRects;
+}

@@ -154,7 +154,7 @@ async function measureEditor(core: ProjectPlatform, view: EditorView): Promise<M
 }
 
 async function measureViewer(ctx: DiagnosticsContext): Promise<Metrics> {
-  const viewer = ctx.pdfRef.current?.viewer();
+  const viewer = ctx.pdfRef.current?.shown()?.viewer;
   if (!viewer) throw new Error("PDF viewer is not ready");
   viewer.clearCache();
   const cold: number[] = [];

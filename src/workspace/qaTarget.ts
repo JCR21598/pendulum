@@ -9,7 +9,7 @@ import { type BuildResult, type BuildState, explain } from "./builds";
 import type { ToolchainState } from "./CompileSettings";
 import type { PdfHandle } from "./PdfPane";
 import type { ProjectSession } from "./session";
-import type { Loaded, PdfProgress } from "./Workspace";
+import type { JumpCommands, Loaded, PdfProgress } from "./Workspace";
 
 type LoadState = { status: "loading" } | { status: "error"; message: string } | { status: "ready"; loaded: Loaded };
 
@@ -25,6 +25,8 @@ export interface WorkspaceParts {
   save(path: string): Promise<boolean>;
   /** Settle one thing an interrupted session left behind, as the recovery dialog does. */
   recover(id: string, action: QaRecoverAction): Promise<void>;
+  /** Go from the source to the PDF or back, as the user does. */
+  jump: RefObject<JumpCommands>;
   /** Load the workspace again from the core. */
   reload(): void;
 }
@@ -80,6 +82,31 @@ export function workspaceQaTarget(parts: WorkspaceParts): QaTarget {
     }
   };
 
+  /**
+   * Wait until what is in view of the PDF of `build` is drawn, or can't be. Resolves `false` if that PDF is
+   * never going to be shown, because a newer one is or the main file is another one.
+   */
+  const rendered = async (build: number, mainFile: string, session: ProjectSession) => {
+    const started = performance.now();
+    for (;;) {
+      check(session);
+      const { load, pdf } = parts.live.current;
+      if (load.status === "ready" && load.loaded.info.mainFile !== mainFile) return false;
+      if (pdf.build !== null && pdf.build > build) return false;
+      if (pdf.build === build && pdf.status !== "loading") return true;
+      if (performance.now() - started > RELOAD_TIMEOUT_MS) {
+        throw new PlatformError("io", `The PDF of build ${build} was not drawn. Is the window hidden?`);
+      }
+      await new Promise((resolve) => setTimeout(resolve, 20));
+    }
+  };
+
+  const viewer = () => {
+    const shown = parts.pdf.current?.shown();
+    if (!shown) throw new PlatformError("notFound", "There is no PDF on screen.");
+    return shown.viewer;
+  };
+
   const target: QaTarget = {
     async state(withText) {
       const { load, pdf: progress, activePath } = parts.live.current;
@@ -91,13 +118,16 @@ export function workspaceQaTarget(parts: WorkspaceParts): QaTarget {
         return { path, lines: doc.lines, dirty: dirty.has(path), conflict: conflicts.has(path), text: withText ? doc.toString() : null };
       });
       const { checking, result } = parts.toolchain.current;
-      const viewer = progress.status === "ready" ? parts.pdf.current?.viewer() : null;
+      const shown = progress.status === "loading" ? null : parts.pdf.current?.shown();
+      const page = shown?.viewer.currentPage ?? 0;
+      const activeState = activePath !== null && docs?.has(activePath) ? docs.state(activePath) : null;
       const build = current?.builds.state();
       const state: QaState = {
         ready: load.status === "ready" && progress.status !== "loading",
         workspace: current?.info ?? null,
         error: load.status === "error" ? load.message : null,
         activeFile: current ? activePath : null,
+        activeLine: activeState ? activeState.doc.lineAt(activeState.selection.main.head).number : null,
         openFiles,
         unsavedChanges: openFiles.some((file) => file.dirty),
         recovery: current?.recovery ?? { edits: [], stranded: [] },
@@ -106,10 +136,14 @@ export function workspaceQaTarget(parts: WorkspaceParts): QaTarget {
         diagnostics: build?.report?.diagnostics ?? [],
         pdf: {
           status: progress.status,
+          build: shown?.build ?? null,
           file: current?.info.pdfFile ?? null,
-          pages: viewer?.pageCount ?? 0,
-          currentPage: viewer?.currentPage ?? 0,
-          message: "message" in progress ? progress.message : null,
+          pages: shown?.viewer.pageCount ?? 0,
+          currentPage: page,
+          zoom: shown?.viewer.scale ?? 0,
+          mark: shown?.viewer.mark ?? null,
+          shown: withText && shown ? { text: await shown.viewer.textOf(page), ink: shown.viewer.inkOf(page) } : null,
+          message: progress.message,
         },
         window: { visible: document.visibilityState === "visible", rendering: await animationFrameWithin(250) },
       };
@@ -174,15 +208,61 @@ export function workspaceQaTarget(parts: WorkspaceParts): QaTarget {
       if (!wait) return target.state(false);
       const result = await building;
       check(session);
-      await settle();
+      const report = "report" in result ? result.report : null;
+      let { outcome }: { outcome: BuildResult["outcome"] } = result;
+      if (!report?.built) await settle();
+      else if (!(await rendered(report.built.build, report.mainFile, session))) outcome = "superseded";
       const state = await target.state(false);
       check(session); // or that would be the state of another project
-      const report = "report" in result ? result.report : null;
-      const message = "message" in result ? result.message : report && result.outcome !== "succeeded" ? explain(report) : null;
-      return { ...state, compile: describeBuild(result.outcome, message), diagnostics: report?.diagnostics ?? [] };
+      const message = "message" in result ? result.message : report && outcome !== "succeeded" ? explain(report) : null;
+      return { ...state, compile: describeBuild(outcome, message), diagnostics: report?.diagnostics ?? [] };
     },
 
     cancelCompile: () => loaded().builds.cancel(),
+
+    async showInPdf(given, line) {
+      const { documents, session } = loaded();
+      let path = given;
+      if (!documents.has(path)) {
+        const file = await session.core.readText(path);
+        check(session);
+        path = file.path;
+        if (!documents.has(path)) documents.open(path, createEditorState(path, file.text), file.version);
+      }
+      const { doc } = documents.state(path);
+      if (line < 1 || line > doc.lines) {
+        throw new PlatformError("invalidRequest", `${path} has ${doc.lines} lines; line ${line} is out of range.`);
+      }
+      flushSync(() => parts.activate(path));
+      const spec = { selection: { anchor: doc.line(line).from }, scrollIntoView: true };
+      const view = parts.editor.current?.view();
+      if (view && view.state === documents.state(path)) view.dispatch(spec);
+      else documents.replace(path, documents.state(path).update(spec).state);
+      const place = await parts.jump.current.toPdf(path, line);
+      check(session);
+      if (!place) throw new PlatformError("notFound", `The PDF on screen doesn't show line ${line} of ${path}.`);
+      await viewer().drawn();
+    },
+
+    async showInSource(point) {
+      const { session } = loaded();
+      if (point.page > viewer().pageCount) throw new PlatformError("invalidRequest", `The PDF has ${viewer().pageCount} pages.`);
+      const place = await parts.jump.current.toSource(point);
+      check(session);
+      if (!place) throw new PlatformError("notFound", "What is there in the PDF on screen has no source in the project.");
+    },
+
+    async preview({ page, zoom }) {
+      loaded();
+      const shown = viewer();
+      if (page !== null && (page < 1 || page > shown.pageCount)) {
+        throw new PlatformError("invalidRequest", `The PDF has ${shown.pageCount} pages; there is no page ${page}.`);
+      }
+      if (zoom === 0) shown.fitToWidth();
+      else if (zoom !== null) shown.setScale(zoom);
+      if (page !== null) shown.scrollToPage(page);
+      await shown.drawn();
+    },
 
     async reload() {
       parts.reload();

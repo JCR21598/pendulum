@@ -1,8 +1,10 @@
 import { type RefObject, useCallback, useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore } from "react";
+import { flushSync } from "react-dom";
 import { Group, Panel, Separator, useDefaultLayout } from "react-resizable-panels";
 import {
   type EntryKind,
   fileProblem,
+  type PdfPlace,
   type Platform,
   PlatformError,
   type ProjectChanges,
@@ -10,6 +12,7 @@ import {
   type QaRecoverAction,
   type Recovery,
   type SettingsUpdate,
+  type SourcePlace,
   type TextFile,
   usePlatform,
   type WorkspaceInfo,
@@ -25,6 +28,7 @@ import { Documents, NO_OPEN_FILES, type OnDisk, type OpenFiles, type TakeTurn, t
 import { createEditorState, EditorPane, type EditorHandle, relabelEditorState } from "./EditorPane";
 import { EditorTabs, tabId, type TabsHandle } from "./EditorTabs";
 import { hasMod, isMac, modLabel } from "./keys";
+import type { PdfPoint } from "./pdf/viewer";
 import { PdfPane, type PdfHandle, type PdfTimings } from "./PdfPane";
 import { ProjectMenu } from "./ProjectMenu";
 import { workspaceQaTarget } from "./qaTarget";
@@ -46,8 +50,11 @@ export interface LoadTimings {
 
 /** The compiled PDF as loaded: its bytes, or why there are none to show. */
 export type PdfSource =
-  /** `build`: the number of the build that made it; `null` when it was in the project already. */
-  | { status: "loaded"; data: Uint8Array; build: number | null }
+  /**
+   * `build`: the number of the build that made it; `null` when it was in the project already. `file`: its
+   * name. `problem`: why there is no newer one, when that couldn't be read.
+   */
+  | { status: "loaded"; data: Uint8Array; build: number | null; file: string; problem: string | null }
  | { status: "missing" | "error"; message: string };
 
 export interface Loaded {
@@ -67,14 +74,29 @@ export interface Loaded {
 
 type LoadState = { status: "loading" } | { status: "error"; message: string } | { status: "ready"; loaded: Loaded };
 
-/** How far the PDF preview got: `ready` once its first page is on screen. */
-export type PdfProgress = { status: "loading" | "ready" } | { status: "missing" | "error"; message: string };
+/**
+ * How far the PDF preview got with the PDF it should show, which build `build` made: `ready` once the pages
+ * in view are on screen. After an error the one before it can still be there.
+ */
+export type PdfProgress = { status: "loading" | "ready" | "missing" | "error"; message: string | null; build: number | null };
+const NO_PDF_YET: PdfProgress = { status: "loading", message: null, build: null };
+const progressOf = (status: PdfProgress["status"], info: WorkspaceInfo, message: string | null = null): PdfProgress => ({
+  status,
+  message,
+  build: info.builtPdf?.build ?? null,
+});
 
 /** What recovering something did. `inPlace`: the file is where it was, with the edits in it. */
 type Recovered = { inPlace: boolean; text: string };
 
 /** A message for the status bar: what an operation did, or why it failed. */
 type Notice = { tone: "info" | "error"; text: string };
+
+/** Jumps between the source and the PDF. They resolve where they went, or `null` if nowhere. */
+export interface JumpCommands {
+  toPdf(path: string, line: number): Promise<PdfPlace | null>;
+  toSource(point: PdfPoint): Promise<SourcePlace | null>;
+}
 
 /** The project's shared settings. Both the editor and the core (for Compile Settings) write it. */
 const SETTINGS_FILE = "pendulum.json";
@@ -119,8 +141,8 @@ function message(error: unknown) {
 async function readPdf(core: ProjectPlatform, { builtPdf, pdfFile }: WorkspaceInfo): Promise<PdfSource> {
   if (pdfFile === null) return { status: "missing", message: "The project has no main file yet." };
   try {
-    if (builtPdf) return { status: "loaded", data: await core.readBuiltPdf(builtPdf.build), build: builtPdf.build };
-    return { status: "loaded", data: await core.readPdf(pdfFile), build: null };
+    const data = await (builtPdf ? core.readBuiltPdf(builtPdf.build) : core.readPdf(pdfFile));
+    return { status: "loaded", data, build: builtPdf?.build ?? null, file: pdfFile, problem: null };
   } catch (error) {
     // The source still opens without a PDF; the preview says why there is none.
     return { status: fileProblem(error) === "missing" ? "missing" : "error", message: message(error) };
@@ -186,6 +208,8 @@ interface FileCommands {
   saveAll(): void;
   closeTab(): void;
   compile(): void;
+  /** From the preview, show the source of what is in the middle; from elsewhere, show the cursor's line in the PDF. */
+  jump(): void;
   /** Show the next (1) or previous (-1) tab. */
   cycleTab(step: 1 | -1): void;
 }
@@ -199,7 +223,7 @@ const letterOf = (event: KeyboardEvent) =>
  * CodeMirror:
  * - Mod+0 files, Mod+1 editor, Mod+2 preview, from every pane, so no pane may give them another use;
  *   F6 and Shift+F6 cycle files, tabs, editor and preview.
- * - Mod+Enter compile.
+ * - Mod+Enter compile, Mod+J jump between a place in the source and in the PDF.
  * - Mod+S save, Mod+Alt+S save all, Mod+W close the tab, Ctrl+Tab and Ctrl+Shift+Tab switch tabs.
  *
  * While a modal dialog is open they do nothing.
@@ -231,6 +255,7 @@ function useWorkspaceKeys(
       else if (plainMod && letter === "s") run = () => commands.current.save();
       else if (mod && event.altKey && !event.shiftKey && letter === "s") run = () => commands.current.saveAll();
       else if (plainMod && event.key === "Enter") run = () => commands.current.compile();
+      else if (plainMod && letter === "j") run = () => commands.current.jump();
       else if (plainMod && letter === "w") run = () => commands.current.closeTab();
       else if (event.ctrlKey && !event.metaKey && !event.altKey && event.key === "Tab") {
         run = () => commands.current.cycleTab(event.shiftKey ? -1 : 1);
@@ -385,7 +410,7 @@ export function Workspace({ timings = AUTOSAVE_TIMINGS }: { timings?: AutosaveTi
   // The latest load, PDF progress and active file, for code outside React's render (QA).
   const live = useRef<{ load: LoadState; pdf: PdfProgress; activePath: string | null }>({
     load: state,
-    pdf: { status: "loading" },
+    pdf: NO_PDF_YET,
     activePath: null,
   });
   const storage = useLayoutStorage();
@@ -397,6 +422,10 @@ export function Workspace({ timings = AUTOSAVE_TIMINGS }: { timings?: AutosaveTi
   const [autoCompile, setAutoCompile] = useState(() => readAutoCompile(storage));
   /** Counts reads of the PDF, so an older one never replaces a newer one. */
   const pdfLoads = useRef(0);
+  /** Counts jumps between source and PDF, so only the latest one goes anywhere. */
+  const jumps = useRef(0);
+  /** What the last jump had to say, until the next one. */
+  const jumpNotice = useRef<Notice | null>(null);
   /** The same, for QA commands and builds, which run outside of rendering. */
   const latestToolchain = useRef(toolchain);
   const latestAutoCompile = useRef(autoCompile);
@@ -405,7 +434,7 @@ export function Workspace({ timings = AUTOSAVE_TIMINGS }: { timings?: AutosaveTi
     latestAutoCompile.current = autoCompile;
   });
 
-  const commands = useRef<FileCommands>({ modal: false, save() {}, saveAll() {}, compile() {}, closeTab() {}, cycleTab() {} });
+  const commands = useRef<FileCommands>({ modal: false, save() {}, saveAll() {}, compile() {}, jump() {}, closeTab() {}, cycleTab() {} });
   useWorkspaceKeys(treeRef, tabsRef, editorRef, pdfRef, commands);
   useEffect(() => {
     switchingRef.current = switching;
@@ -441,8 +470,8 @@ export function Workspace({ timings = AUTOSAVE_TIMINGS }: { timings?: AutosaveTi
       setSwitching(false);
       live.current.load = next;
       if (next.status === "ready") {
-        const { pdf, source } = next.loaded;
-        live.current.pdf = pdf.status === "loaded" ? { status: "loading" } : pdf;
+        const { pdf, source, info } = next.loaded;
+        live.current.pdf = pdf.status === "loaded" ? progressOf("loading", info) : progressOf(pdf.status, info, pdf.message);
         live.current.activePath = source?.path ?? null;
         setActivePath(source?.path ?? null);
         setSelected(source?.path ?? null);
@@ -450,11 +479,11 @@ export function Workspace({ timings = AUTOSAVE_TIMINGS }: { timings?: AutosaveTi
         setNotice(sourceError ? { tone: "error", text: sourceError } : null);
         setRecovering(countRecovery(next.loaded.recovery) > 0);
       } else if (next.status === "error") {
-        live.current.pdf = { status: "error", message: next.message };
+        live.current.pdf = { ...NO_PDF_YET, status: "error", message: next.message };
       }
       setState(next);
     };
-    live.current = { load: { status: "loading" }, pdf: { status: "loading" }, activePath: null };
+    live.current = { load: { status: "loading" }, pdf: NO_PDF_YET, activePath: null };
     loadWorkspace(platform, begin).then(
       (loaded) => settle({ status: "ready", loaded }),
       (error: unknown) => settle({ status: "error", message: message(error) }),
@@ -482,16 +511,19 @@ export function Workspace({ timings = AUTOSAVE_TIMINGS }: { timings?: AutosaveTi
     setState((prev) => (prev.status === "ready" ? next : prev));
   }, []);
 
-  /** Read the PDF again, or what it is now. */
+  /** Read the PDF again, or what it is now. If it can't be read, the one on screen stays. */
   const loadPdf = useCallback(
     async (at: ProjectSession) => {
       if (live.current.load.status !== "ready") return;
       const ticket = ++pdfLoads.current;
-      const pdf = await readPdf(at.core, live.current.load.loaded.info);
+      const { info } = live.current.load.loaded;
+      const pdf = await readPdf(at.core, info);
       if (session.current !== at || pdfLoads.current !== ticket) return;
-      if (pdf.status !== "loaded") live.current.pdf = pdf;
-      else if (live.current.pdf.status !== "loading") live.current.pdf = { status: "loading" };
-      patchLoaded((l) => ({ ...l, pdf }));
+      live.current.pdf = pdf.status === "loaded" ? progressOf("loading", info) : progressOf(pdf.status, info, pdf.message);
+      patchLoaded((l) => {
+        const keep = pdf.status !== "loaded" && l.pdf.status === "loaded" && l.pdf.file === info.pdfFile;
+        return { ...l, pdf: keep ? { ...l.pdf, problem: pdf.message } : pdf };
+      });
     },
     [patchLoaded],
   );
@@ -533,7 +565,7 @@ export function Workspace({ timings = AUTOSAVE_TIMINGS }: { timings?: AutosaveTi
       configureBuilds();
       const at = session.current;
       if (at && current && (current.info.pdfFile !== info.pdfFile || built?.build !== info.builtPdf?.build)) {
-        live.current.pdf = { status: "loading" };
+        live.current.pdf = progressOf("loading", info);
         void loadPdf(at);
       }
     },
@@ -909,20 +941,24 @@ export function Workspace({ timings = AUTOSAVE_TIMINGS }: { timings?: AutosaveTi
 
   const recoverLatest = useRef<(id: string, action: QaRecoverAction) => Promise<unknown>>(async () => {});
 
+  /** The preview got somewhere with the PDF of `build`. If another one is to be shown by now, that is no news. */
+  const onPdfProgress = useCallback((build: number | null, status: "ready" | "error", message: string | null) => {
+    if (live.current.pdf.status === "loading" && live.current.pdf.build === build) live.current.pdf = { status, message, build };
+  }, []);
   const onPdfReady = useCallback(
-    (pdf: PdfTimings) => {
-      live.current.pdf = { status: "ready" };
+    (build: number | null, pdf: PdfTimings) => {
+      onPdfProgress(build, "ready", null);
       if (platform.diagnostics === "off" || !loaded?.source) return;
       const source = loaded.source;
       void import("../diagnostics/run").then(({ runDiagnostics }) =>
         runDiagnostics(platform, { core: loaded.session.core, load: loaded.timings, pdf, source, info: loaded.info, editorRef, pdfRef }),
       );
     },
-    [platform, loaded],
+    [platform, loaded, onPdfProgress],
   );
-  const onPdfError = useCallback((message: string) => {
-    live.current.pdf = { status: "error", message };
-  }, []);
+  const onPdfError = useCallback((build: number | null, message: string) => onPdfProgress(build, "error", message), [onPdfProgress]);
+  const jumpLatest = useRef<JumpCommands>({ toPdf: async () => null, toSource: async () => null });
+  const onPdfPick = useCallback((point: PdfPoint) => void jumpLatest.current.toSource(point), []);
 
   const qaTarget = useCallback(
     () =>
@@ -937,9 +973,10 @@ export function Workspace({ timings = AUTOSAVE_TIMINGS }: { timings?: AutosaveTi
           return !!documents && saveDocument(documents, path, projectWriter());
         },
         recover: async (id, action) => void (await recoverLatest.current(id, action)),
+        jump: jumpLatest,
         reload: () => {
           leaveSession();
-          live.current = { load: { status: "loading" }, pdf: { status: "loading" }, activePath: null };
+          live.current = { load: { status: "loading" }, pdf: NO_PDF_YET, activePath: null };
           // Edits that aren't saved are dropped, so they aren't offered for recovery either.
           autosave.current?.hold("all");
           void Promise.resolve(autosave.current?.dropAll()).then(() => setGeneration((g) => g + 1));
@@ -1026,6 +1063,77 @@ export function Workspace({ timings = AUTOSAVE_TIMINGS }: { timings?: AutosaveTi
     activate(path);
     return path;
   };
+
+  /** Say how a jump went, or with `null` that there is nothing to say about it. Resolves `null`, as jumps that go nowhere do. */
+  const tellJump = (next: Notice | null): null => {
+    const before = jumpNotice.current;
+    jumpNotice.current = next;
+    setNotice((now) => next ?? (now === before ? null : now));
+    return null;
+  };
+
+  /**
+   * Ask the core about the PDF on screen, again if another version takes its place meanwhile. Resolves
+   * `undefined` if there is nothing to go on with: no such PDF, or a later jump.
+   */
+  const askAboutPdf = async <T,>(ask: (core: ProjectPlatform, build: number) => Promise<T>): Promise<T | undefined> => {
+    const at = session.current;
+    const ticket = ++jumps.current;
+    const none = (text: string) => void tellJump({ tone: "info", text });
+    for (;;) {
+      const shown = pdfRef.current?.shown();
+      if (!at || !shown) return none("There is no PDF on screen yet. Compile the project first.");
+      const { build } = shown;
+      if (build === null) return none("This PDF wasn't made here, so its source isn't known. Compile the project first.");
+      const answer = await ask(at.core, build).then(
+        (value) => ({ value }),
+        (error: unknown) => ({ error }),
+      );
+      if (session.current !== at || jumps.current !== ticket) return undefined;
+      if (pdfRef.current?.shown()?.build !== build) continue;
+      if ("value" in answer) return answer.value;
+      if (live.current.pdf.status === "loading") {
+        // Its data went with it, since a newer one is on its way here.
+        await new Promise((resolve) => setTimeout(resolve, 50));
+        if (session.current !== at || jumps.current !== ticket) return undefined;
+        continue;
+      }
+      return none(`The place could not be looked up: ${message(answer.error)}.`);
+    }
+  };
+
+  /** Show in the PDF what is on a line of a source file, or closest to it. Resolves where that is. */
+  const jumpToPdf = async (path: string, line: number): Promise<PdfPlace | null> => {
+    const place = await askAboutPdf((core, build) => core.findInPdf(build, path, line));
+    if (place === undefined) return null;
+    if (place === null) return tellJump({ tone: "info", text: `Nothing in the PDF comes from ${path}.` });
+    tellJump(null);
+    pdfRef.current?.shown()?.viewer.reveal(place);
+    return place;
+  };
+
+  /** Put the cursor on the source line that made what is at `point` in the PDF. Resolves which one that is. */
+  const jumpToSource = async (point: PdfPoint): Promise<SourcePlace | null> => {
+    const place = await askAboutPdf((core, build) => core.findInSource(build, point.page, point.x, point.y));
+    if (place === undefined) return null;
+    if (place === null) return tellJump({ tone: "info", text: "That part of the PDF doesn't come from a file of the project." });
+    const ticket = jumps.current;
+    const path = await openFile(place.path);
+    if (path === null || !documents?.has(path) || jumps.current !== ticket) return null;
+    tellJump(null);
+    const { doc } = documents.state(path);
+    const { number, from, text } = doc.line(Math.min(place.line, doc.lines)); // it can have become shorter
+    const selection = { anchor: from + text.search(/\S|$/) };
+    flushSync(() => activate(path));
+    const view = editorRef.current?.view();
+    if (view && view.state === documents.state(path)) view.dispatch({ selection });
+    else documents.replace(path, documents.state(path).update({ selection }).state);
+    editorRef.current?.focusCursor();
+    return { path, line: number };
+  };
+  useLayoutEffect(() => {
+    jumpLatest.current = { toPdf: jumpToPdf, toSource: jumpToSource };
+  });
 
   /**
    * Run a structure change. On success, take in the new workspace info and close the dialog. On
@@ -1291,7 +1399,7 @@ export function Workspace({ timings = AUTOSAVE_TIMINGS }: { timings?: AutosaveTi
   const onProjectOpened = useCallback(() => {
     leaveSession();
     setNotice(null);
-    live.current = { load: { status: "loading" }, pdf: { status: "loading" }, activePath: null };
+    live.current = { load: { status: "loading" }, pdf: NO_PDF_YET, activePath: null };
     const load = () => setGeneration((g) => g + 1);
     // The user chose to lose these changes, so they aren't kept for recovery.
     const dropping = autosave.current?.dropAll();
@@ -1588,6 +1696,16 @@ export function Workspace({ timings = AUTOSAVE_TIMINGS }: { timings?: AutosaveTi
   }, [showRecovery, dialog, quit.closing]);
 
   const shownPath = loaded && activePath && loaded.documents.has(activePath) ? activePath : null;
+  /** Show the line the cursor is on in the PDF. */
+  const showInPdf = () => {
+    if (!shownPath || !documents) return;
+    const { doc, selection } = documents.state(shownPath);
+    void jumpToPdf(shownPath, doc.lineAt(selection.main.head).number);
+  };
+  const showInSource = () => {
+    const middle = pdfRef.current?.shown()?.viewer.middle;
+    if (middle) void jumpToSource(middle);
+  };
   // The shortcuts act on what is shown now.
   useLayoutEffect(() => {
     commands.current = {
@@ -1596,6 +1714,11 @@ export function Workspace({ timings = AUTOSAVE_TIMINGS }: { timings?: AutosaveTi
       saveAll: () => void saveFiles(unsaved()),
       compile: () => {
         if (openedBuilds && !readOnly && !switching) void openedBuilds.compile();
+      },
+      jump: () => {
+        if (switching) return;
+        if (pdfRef.current?.hasFocus()) showInSource();
+        else showInPdf();
       },
       closeTab: () => shownPath && closeTab(shownPath),
       cycleTab: (step) => {
@@ -1710,6 +1833,15 @@ export function Workspace({ timings = AUTOSAVE_TIMINGS }: { timings?: AutosaveTi
                       >
                         Save All
                       </button>
+                      <button
+                        type="button"
+                        className="icon-button"
+                        title={`Show the cursor's line in the PDF (${modLabel}${isMac ? "" : "+"}J)`}
+                        disabled={switching || loaded.pdf.status !== "loaded"}
+                        onClick={showInPdf}
+                      >
+                        Show in PDF
+                      </button>
                     </>
                   }
                 />
@@ -1721,14 +1853,17 @@ export function Workspace({ timings = AUTOSAVE_TIMINGS }: { timings?: AutosaveTi
             <Panel id="preview" minSize="20%" defaultSize="40%">
               {loaded.pdf.status === "loaded" && loaded.info.pdfFile ? (
                 <PdfPane
-                  key={loaded.info.mainFile}
+                  key={loaded.pdf.file}
                   ref={pdfRef}
-                  name={loaded.info.pdfFile}
+                  name={loaded.pdf.file}
                   // The sample's came with the app.
                   note={loaded.pdf.build === null && loaded.info.autosave ? "From your project folder" : undefined}
                   data={loaded.pdf.data}
+                  build={loaded.pdf.build}
+                  problem={loaded.pdf.problem}
                   onReady={onPdfReady}
                   onError={onPdfError}
+                  onPick={onPdfPick}
                 />
               ) : (
                 <PdfUnavailable

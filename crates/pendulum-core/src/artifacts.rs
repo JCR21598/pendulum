@@ -12,9 +12,9 @@ use crate::diagnostics::Diagnostic;
 use crate::error::{CoreError, ErrorCode};
 use crate::process::Program;
 use crate::qa::{
-    QaCompile, QaCompileArgs, QaCompileStatus, QaDiagnostic, QaEditArgs, QaOpenFile, QaPdf, QaPdfStatus,
-    QaRecoverAction, QaRecoverArgs, QaReply, QaSaveArgs, QaSeverity, QaState, QaStateArgs, QaToolchain,
-    QaToolchainStatus, QaUiCommand, QaWindow,
+    QaCompile, QaCompileArgs, QaCompileStatus, QaDiagnostic, QaEditArgs, QaLineArgs, QaMark, QaOpenFile, QaPdf,
+    QaPdfStatus, QaPointArgs, QaPreviewArgs, QaRecoverAction, QaRecoverArgs, QaReply, QaSaveArgs, QaSeverity,
+    QaShownPage, QaState, QaStateArgs, QaToolchain, QaToolchainStatus, QaUiCommand, QaWindow,
 };
 use crate::recent::RecentProject;
 use crate::recovery::{DiskState, RecoveryEdit, RecoveryWrite};
@@ -95,6 +95,9 @@ pub fn typescript_bindings() -> String {
         QaEditArgs::decl(&cfg),
         QaSaveArgs::decl(&cfg),
         QaRecoverArgs::decl(&cfg),
+        QaLineArgs::decl(&cfg),
+        QaPointArgs::decl(&cfg),
+        QaPreviewArgs::decl(&cfg),
         QaRecoverAction::decl(&cfg),
         QaReply::decl(&cfg),
         QaState::decl(&cfg),
@@ -108,6 +111,8 @@ pub fn typescript_bindings() -> String {
         QaSeverity::decl(&cfg),
         QaPdf::decl(&cfg),
         QaPdfStatus::decl(&cfg),
+        QaMark::decl(&cfg),
+        QaShownPage::decl(&cfg),
         QaWindow::decl(&cfg),
     ];
     let mut out =

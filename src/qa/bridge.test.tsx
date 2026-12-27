@@ -8,21 +8,9 @@ import { PlatformError } from "../platform/platform";
 import { type FakePlatform, fakePlatform, SAMPLE_SOURCE, sampleBuild, sampleWorkspace, versionOf } from "../test/fakePlatform";
 import { Workspace } from "../workspace/Workspace";
 
-const viewer = vi.hoisted(() => ({
-  pageCount: 31,
-  currentPage: 4,
-  scale: 1,
-  fitWidth: true,
-  firstRender: Promise.resolve(12),
-  zoomBy: () => {},
-  fitToWidth: () => {},
-  onChange: () => () => {},
-  destroy: () => {},
-}));
-vi.mock("../workspace/pdf/viewer", () => ({
-  loadPdf: () => ({ promise: Promise.resolve({ numPages: 31 }), destroy: async () => {} }),
-  PdfViewer: { create: async () => viewer },
-}));
+const mark = { page: 5, x: 72, y: 144, width: 200, height: 10, inView: true };
+const viewer = await vi.hoisted(async () => (await import("../test/fakeViewer")).fakeViewer({ pageCount: 31, currentPage: 4 }));
+vi.mock("../workspace/pdf/viewer", async () => (await import("../test/fakeViewer")).fakeViewerModule(viewer));
 
 beforeEach(() => {
   vi.stubGlobal("requestAnimationFrame", (callback: FrameRequestCallback) => setTimeout(() => callback(0), 0));
@@ -30,6 +18,8 @@ beforeEach(() => {
 
 afterEach(() => {
   cleanup();
+  vi.clearAllMocks();
+  viewer.mark = null;
   vi.unstubAllGlobals();
   delete window.__PENDULUM_QA_QUEUE__;
   delete window.__PENDULUM_QA_DRAIN__;
@@ -97,13 +87,14 @@ describe("QA bridge", () => {
       workspace: sampleWorkspace(),
       error: null,
       activeFile: "main.tex",
+      activeLine: 1,
       openFiles: [{ path: "main.tex", lines: 5, dirty: false, conflict: false, text: null }],
       unsavedChanges: false,
       recovery: { edits: [], stranded: [] },
       toolchain: { status: "checked" },
       compile: { status: "notCompiled", message: null },
       diagnostics: [],
-      pdf: { status: "ready", file: "main.pdf", pages: 31, currentPage: 4, message: null },
+      pdf: { status: "ready", build: null, file: "main.pdf", pages: 31, currentPage: 4, zoom: 1, mark: null, shown: null, message: null },
       window: { visible: true, rendering: true },
     });
   });
@@ -237,6 +228,88 @@ describe("QA bridge", () => {
     expect((await second).state!.compile).toEqual({ status: "cancelled", message: null });
   });
 
+  it("answers a waiting compile only once the PDF of that build is drawn", async () => {
+    let built = 0;
+    const { send, readyState } = qaPlatform({ build: async () => sampleBuild({ built: { build: ++built } }) });
+    await readyState();
+    const draws: (() => void)[] = [];
+    viewer.drawn.mockImplementation(() => new Promise<void>((resolve) => draws.push(resolve)));
+    let answered = false;
+    const reply = send({ command: "compile", args: { wait: true } }).finally(() => (answered = true));
+    await waitFor(() => expect(draws).toHaveLength(1));
+    const during = (await send({ command: "state", args: { text: false } })).state!;
+    expect(during.pdf.status).toBe("loading");
+    expect(answered).toBe(false);
+    draws[0]!();
+    const { state } = await reply;
+    expect(state!.compile.status).toBe("succeeded");
+    expect(state!.pdf).toMatchObject({ status: "ready", build: 1 });
+
+    // A newer build's PDF takes its place before it is drawn.
+    const second = send({ command: "compile", args: { wait: true } });
+    await waitFor(() => expect(draws).toHaveLength(2));
+    await send({ command: "edit", args: { path: "main.tex", line: 3, text: "Newer" } });
+    const third = send({ command: "compile", args: { wait: true } });
+    await waitFor(() => expect(draws).toHaveLength(3));
+    draws[1]!(); // too late
+    expect((await second).state!.compile.status).toBe("superseded");
+    draws[2]!();
+    expect((await third).state!).toMatchObject({ compile: { status: "succeeded" }, pdf: { status: "ready", build: 3 } });
+    viewer.drawn.mockImplementation(async () => {});
+  });
+
+  it("jumps from the source to the PDF and back", async () => {
+    const findInPdf = vi.fn(async (_build: number, path: string) => (path === "main.tex" ? null : { page: 5, x: 72, y: 144, width: 200, height: 10 }));
+    const findInSource = vi.fn(async (_build: number, page: number) => (page === 1 ? null : { path: "sections/intro.tex", line: 2 }));
+    const { send, readyState } = qaPlatform({ findInPdf, findInSource });
+    await readyState();
+    const early = await send({ command: "showInPdf", args: { path: "main.tex", line: 1 } });
+    expect(early.error).toMatchObject({ code: "notFound" }); // no build made this PDF
+    expect(findInPdf).not.toHaveBeenCalled();
+
+    await send({ command: "compile", args: { wait: true } });
+    viewer.reveal.mockImplementation(() => {
+      viewer.mark = mark;
+    });
+    const there = await send({ command: "showInPdf", args: { path: "sections/intro.tex", line: 2 } });
+    expect(there.error).toBeNull();
+    expect(there.state).toMatchObject({ activeFile: "sections/intro.tex", activeLine: 2, pdf: { build: 1, mark } });
+    expect(findInPdf).toHaveBeenCalledWith(1, "sections/intro.tex", 2);
+
+    await send({ command: "showInPdf", args: { path: "sections/intro.tex", line: 1 } });
+    const back = await send({ command: "showInSource", args: { page: 5, x: 80, y: 150 } });
+    expect(findInSource).toHaveBeenCalledWith(1, 5, 80, 150);
+    expect(back.state).toMatchObject({ activeFile: "sections/intro.tex", activeLine: 2 });
+
+    for (const command of [
+      { command: "showInPdf", args: { path: "main.tex", line: 1 } },
+      { command: "showInSource", args: { page: 1, x: 0, y: 0 } },
+    ] as const) {
+      expect((await send(command)).error).toMatchObject({ code: "notFound" });
+    }
+    for (const command of [
+      { command: "showInPdf", args: { path: "main.tex", line: 99 } },
+      { command: "showInSource", args: { page: 32, x: 0, y: 0 } },
+    ] as const) {
+      expect((await send(command)).error).toMatchObject({ code: "invalidRequest" });
+    }
+  });
+
+  it("turns pages and zooms, and tells what the page shows", async () => {
+    const { send, readyState } = qaPlatform();
+    await readyState();
+    viewer.textOf.mockResolvedValue("A page of text");
+    viewer.inkOf.mockReturnValue(0.1);
+    const { state } = await send({ command: "preview", args: { page: 7, zoom: 1.5 } });
+    expect(viewer.scrollToPage).toHaveBeenCalledWith(7);
+    expect(viewer.setScale).toHaveBeenCalledWith(1.5);
+    expect(state!.pdf.shown).toEqual({ text: "A page of text", ink: 0.1 });
+    await send({ command: "preview", args: { page: null, zoom: 0 } });
+    expect(viewer.fitToWidth).toHaveBeenCalledTimes(1);
+    expect(viewer.scrollToPage).toHaveBeenCalledTimes(1);
+    expect((await send({ command: "preview", args: { page: 32, zoom: null } })).error).toMatchObject({ code: "invalidRequest" });
+  });
+
   it("says why a build couldn't run", async () => {
     const { send, readyState } = qaPlatform({
       writeText: async () => {
@@ -266,7 +339,17 @@ describe("QA bridge", () => {
       },
     });
     const state = await readyState();
-    expect(state.pdf).toEqual({ status: "missing", file: "main.pdf", pages: 0, currentPage: 0, message: "main.pdf does not exist" });
+    expect(state.pdf).toEqual({
+      status: "missing",
+      build: null,
+      file: "main.pdf",
+      pages: 0,
+      currentPage: 0,
+      zoom: 0,
+      mark: null,
+      shown: null,
+      message: "main.pdf does not exist",
+    });
     expect(screen.getByText(/no pdf yet/i)).toBeTruthy();
   });
 
