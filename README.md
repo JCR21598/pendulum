@@ -385,7 +385,7 @@ Known limits:
   setting, which Biber's Perl can't open. The code is in `crates/pendulum-core/src/biber.rs`.
 - **The app's own TeX Live on Windows** needs no administrator either. The app gives its folder a drive letter while it
   runs, so that no folder above it needs permissions. The letter shows up in Explorer for this user and is gone when the
-  app ends. The code is in `crates/pendulum-core/src/sandbox/drive.rs`.
+  app ends, or when the user signs out if the app crashed. The code is in `crates/pendulum-core/src/sandbox/drive.rs`.
 
 ## Platform status
 
