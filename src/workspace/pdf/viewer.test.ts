@@ -177,6 +177,7 @@ describe("PdfViewer render failures", () => {
     const { doc, renders } = fakeDocument(1, () => (renders.length === 2 || renders.length === 3 ? never() : Promise.resolve()));
     const viewer = await open(doc);
     viewer.zoomBy(2);
+    await vi.waitFor(() => expect(renders).toHaveLength(2));
     viewer.zoomBy(1.5); // cancels that render
     await vi.waitFor(() => expect(renders).toHaveLength(3));
     viewer.setScale(2); // and that one
@@ -380,6 +381,128 @@ describe("PdfViewer memory", () => {
     viewer.destroy();
     await vi.waitFor(() => expect(bitmaps()).toBe(0));
   });
+
+  it("draws each page once at any width and display scaling, however the numbers round", async () => {
+    const viewer = await open(fakeDocument(1).doc);
+    const { doc, renders } = fakeDocument(3);
+    for (const ratio of [1, 1.25, 1.5, 2, 3]) {
+      vi.stubGlobal("devicePixelRatio", ratio);
+      for (let width = 420; width < 460; width++) {
+        size.width = width;
+        renders.length = 0;
+        const next = await open(doc);
+        await next.drawn();
+        expect([...new Set(renders)], `${width} px at ${ratio}`).toEqual(renders);
+        expect(renders.slice(0, 2)).toEqual([1, 2]);
+        next.destroy();
+      }
+    }
+    viewer.destroy();
+  });
+
+  it("keeps the pages that a new version took its place with, also if they can't be drawn again", async () => {
+    vi.stubGlobal("devicePixelRatio", 3);
+    Object.assign(size, { width: 1944, height: 1500 });
+    const slide = [0, 0, 1920, 1080];
+    const old = await open(fakeDocument(2, undefined, slide).doc);
+    await old.drawn();
+    let draws = 0;
+    const next = fakeDocument(3, async () => {
+      if (++draws > 2) throw new Error("broken font");
+    }, slide);
+    const viewer = await open(next.doc, { previous: () => old });
+    old.destroy();
+    await viewer.drawn();
+    expect(drawnPages()).toEqual([1, 2]);
+    expect(viewer.problem).toBeNull();
+  });
+
+  it("stays within the budget when a page of the old version is still being drawn, with pages worth looking at", async () => {
+    vi.stubGlobal("devicePixelRatio", 3);
+    const bitmaps = countBitmaps();
+    let most = 0;
+    let hold: Promise<void> | null = null;
+    const look = async () => void (most = Math.max(most, bitmaps()));
+    const wide = [0, 0, 2000, 500];
+    Object.assign(size, { width: 2024, height: 1500 });
+    // Two large pages, then many short ones.
+    const old = await open(fakeDocument(2, async () => (await look(), hold ?? undefined), [0, 0, 2000, 1500]).doc);
+    await old.drawn();
+    let release!: () => void;
+    hold = new Promise((resolve) => (release = resolve));
+    Object.assign(size, { width: 1924, height: 5000 });
+    for (const callback of [...resizes]) callback();
+    const opening = open(fakeDocument(16, look, wide).doc, { previous: () => old });
+    await new Promise((resolve) => setTimeout(resolve, 120)); // the resize settles meanwhile
+    hold = null;
+    release();
+    const viewer = await opening;
+    old.destroy();
+    await viewer.drawn();
+    expect(most).toBeLessThanOrEqual(PREVIEW_BUDGET_BYTES);
+    const widths = [...container.querySelectorAll("canvas")].map((canvas) => canvas.width);
+    expect(widths.length).toBeGreaterThanOrEqual(5000 / 512);
+    expect(Math.min(...widths)).toBeGreaterThan(1000);
+  });
+
+  it("never blanks a page in view or exceeds the budget, whatever happens in whatever order", async () => {
+    const bitmaps = countBitmaps();
+    let seed = 1;
+    const random = (below: number) => (seed = (seed * 48271) % 2147483647) % below;
+    let [most, renders] = [0, 0];
+    const draw = async () => {
+      renders++;
+      most = Math.max(most, bitmaps());
+      for (let i = random(4); i > 0; i--) await Promise.resolve();
+      if (random(12) === 0) throw new Error("broken font");
+    };
+    const shapes = [[0, 0, 612, 792], [0, 0, 1920, 1080], [0, 0, 2000, 60], [0, 0, 3000, 1], [0, 0, 100, 4000]];
+    for (let run = 0; run < 25; run++) {
+      vi.stubGlobal("devicePixelRatio", [1, 1.25, 2, 3][random(4)]);
+      const make = () => fakeDocument(1 + random(30), draw, shapes[random(shapes.length)]).doc;
+      let viewer = await open(make());
+      const opening: Promise<unknown>[] = [];
+      for (let step = 0; step < 25; step++) {
+        // What is in view and drawn has to stay drawn, unless the user or a new version changes the page.
+        const canvases = () => {
+          const view = container.getBoundingClientRect();
+          return new Set(pages().filter((page) => {
+            const { top, bottom } = page.getBoundingClientRect();
+            return bottom > view.top && top < view.bottom && page.querySelector("canvas");
+          }));
+        };
+        const before = canvases();
+        for (let i = random(12); i > 0; i--) await Promise.resolve();
+        const after = canvases();
+        for (const page of before) if (page.isConnected) expect(after.has(page), `run ${run}, step ${step}`).toBe(true);
+
+        const action = random(5);
+        if (action === 0) viewer.setScale(0.25 + random(16) / 4);
+        else if (action === 1) viewer.scrollToPage(1 + random(viewer.pageCount));
+        else if (action === 2) scrollBy(random(2000) - 1000);
+        else if (action === 3) {
+          Object.assign(size, { width: 300 + random(2500), height: 200 + random(4000) });
+          for (const callback of [...resizes]) callback();
+        } else {
+          const at = opening.length;
+          opening.push(
+            PdfViewer.create(container, make(), { previous: () => viewer, wanted: () => opening.length <= at + 1 }).then((next) => {
+              if (!next) return;
+              viewer.destroy();
+              viewer = next;
+            }, () => {}),
+          );
+        }
+      }
+      await Promise.all(opening);
+      await viewer.drawn();
+      expect(bitmaps()).toBe(viewer.cachedBytes);
+      viewer.destroy();
+      expect(bitmaps()).toBe(0);
+    }
+    expect(most).toBeLessThanOrEqual(PREVIEW_BUDGET_BYTES);
+    expect(renders).toBeLessThan(25 * 25 * 40); // it comes to rest
+  }, 30_000);
 });
 
 describe("PdfViewer places", () => {
