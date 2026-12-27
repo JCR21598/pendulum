@@ -207,6 +207,26 @@ describe("An installed LaTeX", () => {
   });
 });
 
+describe("Packages left half added", () => {
+  it("say that LaTeX can't be used, until they were finished without being asked for", async () => {
+    const { tex, platform } = await computer(sampleTex({ installed: installed({ unfinished: ["chemfig"] }) }));
+    const panel = await settings("TeX Live 2026");
+    expect(panel.getByText(/Adding chemfig was interrupted\. This LaTeX can't be used until that is finished/)).toBeTruthy();
+    const checks = vi.mocked(platform.checkToolchain).mock.calls.length;
+    tex.status = sampleTex({ installed: installed({ packages: 453 }), finished: finished("done") });
+    await waitFor(() => expect(platform.checkToolchain).toHaveBeenCalledTimes(checks + 1), { timeout: 4000 });
+    expect(panel.queryByText(/was interrupted/)).toBeNull();
+  });
+
+  it("are checked again when they were finished before the first look", async () => {
+    let answer: (status: ManagedTexStatus) => void = () => {};
+    const { platform } = await computer(sampleTex(), { readTex: () => new Promise((resolve) => (answer = resolve)) });
+    await waitFor(() => expect(platform.checkToolchain).toHaveBeenCalledOnce());
+    await act(async () => answer(sampleTex({ installed: installed(), finished: finished("done") })));
+    await waitFor(() => expect(platform.checkToolchain).toHaveBeenCalledTimes(2));
+  });
+});
+
 describe("What another window does", () => {
   it("shows when this one gets the focus, or opens Compile Settings", async () => {
     const { tex, platform } = await computer(sampleTex());
@@ -280,6 +300,28 @@ describe("A missing package", () => {
     await screen.findByText(/needs chemfig, which isn't installed\. The download stopped\./);
     await button(/^Install and Compile/);
     expect(build).toHaveBeenCalledOnce();
+  });
+
+  it("is seen through when a look from before it was accepted is answered after that", async () => {
+    const before = sampleTex({ installed: installed() });
+    const accepted = sampleTex({ installed: installed(), work: work({ kind: "addPackages", id: 3 }) });
+    const added = sampleTex({ installed: installed({ packages: 453 }), finished: finished("done", 3) });
+    let accept: (status: ManagedTexStatus) => void = () => {};
+    let look: (status: ManagedTexStatus) => void = () => {};
+    const readTex = vi.fn(async () => before);
+    const { state, build } = await missing({ readTex, addTexPackages: () => new Promise((resolve) => (accept = resolve)) });
+    await userEvent.click(await button(/^Install and Compile/));
+    readTex.mockImplementationOnce(() => new Promise((resolve) => (look = resolve)));
+    act(() => void window.dispatchEvent(new Event("focus")));
+    readTex.mockResolvedValue(accepted);
+    await act(async () => accept(accepted));
+    await screen.findByText("Adding chemfig");
+    await act(async () => look(before));
+    expect(screen.getByText("Adding chemfig")).toBeTruthy();
+    state.added = true;
+    readTex.mockResolvedValue(added);
+    await screen.findByText(/^Compiled in/);
+    expect(build).toHaveBeenCalledTimes(2);
   });
 
   it("isn't compiled for after cancelling", async () => {

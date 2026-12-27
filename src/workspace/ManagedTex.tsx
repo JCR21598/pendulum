@@ -106,7 +106,7 @@ export function ManagedTexPanel({ tex, helps }: { tex: ManagedTex; helps: boolea
       {idle && installed && (
         <>
           {installed.unfinished.length > 0 && !installed.damaged && !installed.outdated && (
-            <p>Adding {list(installed.unfinished)} was interrupted.</p>
+            <p>Adding {list(installed.unfinished)} was interrupted. This LaTeX can&apos;t be used until that is finished.</p>
           )}
           {installed.damaged && <p className="dialog-warning">Some of its files are missing. Install it again to repair it.</p>}
           {installed.outdated && !installed.damaged && (

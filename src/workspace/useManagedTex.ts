@@ -38,8 +38,10 @@ export function useManagedTex(platform: Platform, onChange: () => void): Managed
   /** Counts answers and failures, so that each one leads to the next look. */
   const [looks, setLooks] = useState(0);
   const [failing, setFailing] = useState(false);
-  /** Counts requests, so that what was asked before one doesn't count after it. */
-  const asked = useRef(0);
+  /** Someone waits for the end of an addition, which may have come already. */
+  const [awaiting, setAwaiting] = useState(false);
+  /** Numbers what is asked and what a request is answered. An older answer says nothing after a newer one. */
+  const order = useRef({ last: 0, taken: 0 });
   /** The last answer. */
   const latest = useRef<ManagedTexStatus | null>(null);
   /** Who wants to know how the work with this id ends. */
@@ -54,6 +56,7 @@ export function useManagedTex(platform: Platform, onChange: () => void): Managed
     const waits = waiting.current;
     if (!waits || !finished || finished.id < waits.id) return;
     waiting.current = null;
+    setAwaiting(false);
     // If something else was done since, nobody knows any more. Then nothing should follow from it.
     waits.resolve(finished.id === waits.id ? finished.outcome : "cancelled");
   }, []);
@@ -66,8 +69,11 @@ export function useManagedTex(platform: Platform, onChange: () => void): Managed
       setFailing(false);
       setLooks((n) => n + 1);
       const ended =
-        before && ((before.work && !next.work) || (before.busyElsewhere && !next.busyElsewhere) || before.finished?.id !== next.finished?.id);
-      if (before && (ended || differs(before, next))) changed.current();
+        (before?.work && !next.work) ||
+        (before?.busyElsewhere && !next.busyElsewhere) ||
+        // Also on the first look: what an interrupted app left may have been put in order since the app started.
+        (before?.finished?.id ?? null) !== (next.finished?.id ?? null);
+      if (ended || (before && differs(before, next))) changed.current();
       settle();
     },
     [settle],
@@ -76,10 +82,11 @@ export function useManagedTex(platform: Platform, onChange: () => void): Managed
   /** Ask for something. Resolves to the answer, or `null` if it was refused. */
   const ask = useCallback(
     async (request: () => Promise<ManagedTexStatus>) => {
-      asked.current++;
       setError(null);
       try {
         const next = await request();
+        // It is how things are now. What a look under way finds may be from before.
+        order.current.taken = ++order.current.last;
         take(next);
         return next;
       } catch (error) {
@@ -92,9 +99,16 @@ export function useManagedTex(platform: Platform, onChange: () => void): Managed
   );
 
   const look = useCallback(() => {
-    const at = asked.current;
+    const at = ++order.current.last;
     platform.readTex().then(
-      (next) => at === asked.current && take(next),
+      (next) => {
+        if (at > order.current.taken) {
+          order.current.taken = at;
+          take(next);
+        } else {
+          setLooks((n) => n + 1); // the next one is still due
+        }
+      },
       (error: unknown) => {
         // Without one, the UI just doesn't mention it.
         if (error instanceof PlatformError && error.code === "forbidden") return;
@@ -107,7 +121,9 @@ export function useManagedTex(platform: Platform, onChange: () => void): Managed
 
   useEffect(look, [look]);
 
-  const pace = status?.work ? WORKING_MS : status?.busyElsewhere || failing ? ELSEWHERE_MS : null;
+  // What was left unfinished may be finished at any moment, by this app or another window.
+  const elsewhere = status?.busyElsewhere || failing || (status?.installed?.unfinished.length ?? 0) > 0;
+  const pace = status?.work || awaiting ? WORKING_MS : elsewhere ? ELSEWHERE_MS : null;
   useEffect(() => {
     if (pace === null) return;
     const timer = setTimeout(look, pace);
@@ -132,6 +148,7 @@ export function useManagedTex(platform: Platform, onChange: () => void): Managed
       return new Promise((resolve) => {
         waiting.current?.resolve("cancelled");
         waiting.current = { id, resolve };
+        setAwaiting(true);
         settle();
       });
     },
