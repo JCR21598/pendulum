@@ -508,7 +508,10 @@ export function Workspace({ timings = AUTOSAVE_TIMINGS }: { timings?: AutosaveTi
 
   const loaded = state.status === "ready" ? state.loaded : null;
 
+  /** Counts how often a file was shown, for noticing that the user went elsewhere. */
+  const activations = useRef(0);
   const activate = useCallback((path: string | null) => {
+    activations.current++;
     live.current.activePath = path;
     setActivePath(path);
   }, []);
@@ -1147,12 +1150,16 @@ export function Workspace({ timings = AUTOSAVE_TIMINGS }: { timings?: AutosaveTi
 
   /** Put the cursor on the source line that made what is at `point` in the PDF. Resolves which one that is. */
   const jumpToSource = async (point: PdfPoint): Promise<SourcePlace | null> => {
+    const before = { activations: activations.current, opening: opening.current };
     const place = await askAboutPdf((core, build) => core.findInSource(build, point.page, point.x, point.y));
     if (place === undefined) return null;
     if (place === null) return tellJump({ tone: "info", text: "That part of the PDF doesn't come from a file of the project." });
     const ticket = jumps.current;
-    const path = await openFile(place.path, () => jumps.current === ticket);
-    if (path === null || !documents?.has(path)) return null;
+    /** Whether the user hasn't jumped or gone to another file since. */
+    const wanted = () => jumps.current === ticket && activations.current === before.activations;
+    if (!wanted() || opening.current !== before.opening) return null;
+    const path = await openFile(place.path, wanted);
+    if (path === null || !documents?.has(path) || jumps.current !== ticket || live.current.activePath !== path) return null;
     tellJump(null);
     const { doc } = documents.state(path);
     const { number, from, text } = doc.line(Math.min(place.line, doc.lines)); // it can have become shorter

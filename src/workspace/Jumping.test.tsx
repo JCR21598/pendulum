@@ -18,7 +18,7 @@ afterEach(() => {
 });
 
 const NESTED = "Kapitel eins/Einführung.tex";
-const FILES = { "main.tex": "one\ntwo\nthree\n", [NESTED]: "eins\n  zwei\ndrei\n" };
+const FILES = { "main.tex": "one\ntwo\nthree\n", "other.tex": "other\n", [NESTED]: "eins\n  zwei\ndrei\n" };
 const PLACE: PdfPlace = { page: 4, x: 72, y: 300, width: 400, height: 12 };
 
 async function open(overrides: Partial<FakePlatform> = {}, info: Partial<WorkspaceInfo> = { builtPdf: { build: 7 } }) {
@@ -152,6 +152,41 @@ describe("from the PDF to the source", () => {
     await act(() => new Promise((resolve) => setTimeout(resolve, 30)));
     await editor("main.tex");
     expect(screen.queryByRole("textbox", { name: `Source: ${NESTED}` })).toBeNull();
+  });
+
+  it("doesn't take the user away from a file they went to meanwhile", async () => {
+    let answer!: (place: SourcePlace) => void;
+    const ask = async () => {
+      await pick();
+      await waitFor(() => expect(answer).toBeDefined());
+    };
+    const p = await open({ findInSource: () => new Promise<SourcePlace>((resolve) => (answer = resolve)) });
+    await ask();
+    answer({ path: NESTED, line: 2 });
+    await editor(NESTED);
+    answer = undefined!;
+
+    // Both files are open now.
+    await ask();
+    await userEvent.click(screen.getByRole("tab", { name: /main\.tex/ }));
+    await act(async () => answer({ path: NESTED, line: 3 }));
+    await editor("main.tex");
+    expect(screen.queryByRole("textbox", { name: `Source: ${NESTED}` })).toBeNull();
+    answer = undefined!;
+
+    // And the one they chose is still being read.
+    let read!: () => void;
+    const readText = p.platform.readText;
+    p.platform.readText = async (path) => {
+      if (path === "other.tex") await new Promise<void>((resolve) => (read = resolve));
+      return readText(path);
+    };
+    await ask();
+    await userEvent.click(screen.getByRole("treeitem", { name: /other\.tex/ }));
+    await waitFor(() => expect(read).toBeDefined());
+    await act(async () => answer({ path: NESTED, line: 3 }));
+    await act(async () => read());
+    await editor("other.tex");
   });
 
   it("says when that has no source in the project, and stays where it is", async () => {

@@ -2,7 +2,7 @@
 // edits are editor transactions, saves go through the project's `writeText`.
 import type { RefObject } from "react";
 import { flushSync } from "react-dom";
-import { PlatformError, type QaRecoverAction, type QaState } from "../platform";
+import { type PdfPlace, PlatformError, type QaRecoverAction, type QaState } from "../platform";
 import type { QaTarget } from "../qa/bridge";
 import { createEditorState, type EditorHandle } from "./EditorPane";
 import { type BuildResult, type BuildState, explain } from "./builds";
@@ -87,17 +87,18 @@ export function workspaceQaTarget(parts: WorkspaceParts): QaTarget {
   };
 
   /**
-   * Wait until what is in view of the PDF of `build` is drawn, or can't be. Resolves `false` if that PDF is
-   * never going to be shown, because a newer one is or the main file is another one.
+   * Wait until what is in view of the PDF of `build` is drawn, or can't be. Then `answer` at once, before
+   * another one can take its place: with `false` if that PDF is never going to be shown, because a newer one
+   * is or the main file is another one.
    */
-  const rendered = async (build: number, mainFile: string, session: ProjectSession) => {
+  const rendered = async <T,>(build: number, mainFile: string, session: ProjectSession, answer: (shown: boolean) => T): Promise<T> => {
     const started = performance.now();
     for (;;) {
       check(session);
       const { load, pdf } = parts.live.current;
-      if (load.status === "ready" && load.loaded.info.mainFile !== mainFile) return false;
-      if (pdf.build !== null && pdf.build > build) return false;
-      if (pdf.build === build && pdf.status !== "loading") return true;
+      if (load.status === "ready" && load.loaded.info.mainFile !== mainFile) return answer(false);
+      if (pdf.build !== null && pdf.build > build) return answer(false);
+      if (pdf.build === build && pdf.status !== "loading") return answer(true);
       if (performance.now() - started > RELOAD_TIMEOUT_MS) {
         throw new PlatformError("io", `The PDF of build ${build} was not drawn. Is the window hidden?`);
       }
@@ -118,6 +119,7 @@ export function workspaceQaTarget(parts: WorkspaceParts): QaTarget {
       const shown = viewer();
       await act(shown);
       await shown.drawn();
+      await new Promise((resolve) => setTimeout(resolve)); // a version that is ready takes its place first
       check(session);
       if (parts.shownPdf()?.viewer === shown) {
         const { problem } = shown;
@@ -129,7 +131,7 @@ export function workspaceQaTarget(parts: WorkspaceParts): QaTarget {
   };
 
   /** What can be read off the page at the top, of the version that is on screen by then. */
-  const readPage = async (): Promise<QaState["pdf"]["shown"]> => {
+  const readPage = async () => {
     for (;;) {
       const shown = parts.shownPdf();
       if (!shown) return null;
@@ -138,53 +140,59 @@ export function workspaceQaTarget(parts: WorkspaceParts): QaTarget {
         if (parts.shownPdf() === shown) throw error;
         return null; // it was closed meanwhile
       });
-      if (text !== null && parts.shownPdf() === shown && shown.viewer.currentPage === page) return { text, ink: shown.viewer.inkOf(page) };
+      if (text !== null && parts.shownPdf() === shown && shown.viewer.currentPage === page) return { viewer: shown.viewer, text, ink: shown.viewer.inkOf(page) };
     }
+  };
+
+  /** The state at this moment, given what takes time to find out: whether frames are drawn, and what the page shows. */
+  const snapshot = (rendering: boolean, withText: boolean, page: Awaited<ReturnType<typeof readPage>>): QaState => {
+    const { load, pdf: progress, activePath } = parts.live.current;
+    const current = load.status === "ready" ? load.loaded : null;
+    const docs = current?.documents;
+    const openFiles = (docs?.paths() ?? []).map((path) => {
+      const doc = docs!.state(path).doc;
+      const { dirty, conflicts } = docs!.files();
+      return { path, lines: doc.lines, dirty: dirty.has(path), conflict: conflicts.has(path), text: withText ? doc.toString() : null };
+    });
+    const { checking, result } = parts.toolchain.current;
+    const shown = progress.status === "loading" ? null : parts.shownPdf();
+    const activeState = activePath !== null && docs?.has(activePath) ? docs.state(activePath) : null;
+    const build = current?.builds.state();
+    const state: QaState = {
+      ready: load.status === "ready" && progress.status !== "loading",
+      workspace: current?.info ?? null,
+      error: load.status === "error" ? load.message : null,
+      activeFile: current ? activePath : null,
+      activeLine: activeState ? activeState.doc.lineAt(activeState.selection.main.head).number : null,
+      openFiles,
+      unsavedChanges: openFiles.some((file) => file.dirty),
+      recovery: current?.recovery ?? { edits: [], stranded: [] },
+      toolchain: { status: checking ? "checking" : result === "error" ? "failed" : "checked" },
+      compile: describeBuild(build?.status ?? "idle", build?.message ?? null),
+      diagnostics: build?.report?.diagnostics ?? [],
+      pdf: {
+        status: progress.status,
+        build: shown?.build ?? null,
+        file: current?.info.pdfFile ?? null,
+        pages: shown?.viewer.pageCount ?? 0,
+        currentPage: shown?.viewer.currentPage ?? 0,
+        zoom: shown?.viewer.scale ?? 0,
+        mark: shown?.viewer.mark ?? null,
+        shown: page && shown?.viewer === page.viewer ? { text: page.text, ink: page.ink } : null,
+        message: progress.message,
+      },
+      window: { visible: document.visibilityState === "visible", rendering },
+    };
+    return state;
   };
 
   const target: QaTarget = {
     async state(withText) {
-      // What takes time comes first, so that the rest is all of one moment.
       const rendering = await animationFrameWithin(FRAME_TIMEOUT_MS);
-      const page = withText && parts.live.current.pdf.status !== "loading" ? await readPage() : null;
-      const { load, pdf: progress, activePath } = parts.live.current;
-      const current = load.status === "ready" ? load.loaded : null;
-      const docs = current?.documents;
-      const openFiles = (docs?.paths() ?? []).map((path) => {
-        const doc = docs!.state(path).doc;
-        const { dirty, conflicts } = docs!.files();
-        return { path, lines: doc.lines, dirty: dirty.has(path), conflict: conflicts.has(path), text: withText ? doc.toString() : null };
-      });
-      const { checking, result } = parts.toolchain.current;
-      const shown = progress.status === "loading" ? null : parts.shownPdf();
-      const activeState = activePath !== null && docs?.has(activePath) ? docs.state(activePath) : null;
-      const build = current?.builds.state();
-      const state: QaState = {
-        ready: load.status === "ready" && progress.status !== "loading",
-        workspace: current?.info ?? null,
-        error: load.status === "error" ? load.message : null,
-        activeFile: current ? activePath : null,
-        activeLine: activeState ? activeState.doc.lineAt(activeState.selection.main.head).number : null,
-        openFiles,
-        unsavedChanges: openFiles.some((file) => file.dirty),
-        recovery: current?.recovery ?? { edits: [], stranded: [] },
-        toolchain: { status: checking ? "checking" : result === "error" ? "failed" : "checked" },
-        compile: describeBuild(build?.status ?? "idle", build?.message ?? null),
-        diagnostics: build?.report?.diagnostics ?? [],
-        pdf: {
-          status: progress.status,
-          build: shown?.build ?? null,
-          file: current?.info.pdfFile ?? null,
-          pages: shown?.viewer.pageCount ?? 0,
-          currentPage: shown?.viewer.currentPage ?? 0,
-          zoom: shown?.viewer.scale ?? 0,
-          mark: shown?.viewer.mark ?? null,
-          shown: shown && page,
-          message: progress.message,
-        },
-        window: { visible: document.visibilityState === "visible", rendering },
-      };
-      return state;
+      for (;;) {
+        const page = withText && parts.live.current.pdf.status !== "loading" ? await readPage() : null;
+        if (!page || parts.shownPdf()?.viewer === page.viewer) return snapshot(rendering, withText, page);
+      }
     },
 
     async edit(given, line, text) {
@@ -246,13 +254,17 @@ export function workspaceQaTarget(parts: WorkspaceParts): QaTarget {
       const result = await building;
       check(session);
       const report = "report" in result ? result.report : null;
-      let { outcome }: { outcome: BuildResult["outcome"] } = result;
-      if (!report?.built) await settle();
-      else if (!(await rendered(report.built.build, report.mainFile, session))) outcome = "superseded";
-      const state = await target.state(false);
+      const rendering = await animationFrameWithin(FRAME_TIMEOUT_MS);
       check(session); // or that would be the state of another project
-      const message = "message" in result ? result.message : report && outcome !== "succeeded" ? explain(report) : null;
-      return { ...state, compile: describeBuild(outcome, message), diagnostics: report?.diagnostics ?? [] };
+      const answer = (shown: boolean): QaState => {
+        const outcome = shown ? result.outcome : "superseded";
+        const message = "message" in result ? result.message : report && outcome !== "succeeded" ? explain(report) : null;
+        return { ...snapshot(rendering, false, null), compile: describeBuild(outcome, message), diagnostics: report?.diagnostics ?? [] };
+      };
+      if (report?.built) return rendered(report.built.build, report.mainFile, session, answer);
+      await settle();
+      check(session);
+      return answer(true);
     },
 
     cancelCompile: () => loaded().builds.cancel(),
@@ -275,12 +287,15 @@ export function workspaceQaTarget(parts: WorkspaceParts): QaTarget {
       const view = parts.editor.current?.view();
       if (view && view.state === documents.state(path)) view.dispatch(spec);
       else documents.replace(path, documents.state(path).update(spec).state);
-      const shown = await drawnAfter(session, async () => {
-        const place = await parts.jump.current.toPdf(path, line);
+      let place: PdfPlace | null = null;
+      const { mark } = await drawnAfter(session, async () => {
+        place = await parts.jump.current.toPdf(path, line);
         check(session);
         if (!place) throw new PlatformError("notFound", `The PDF on screen doesn't show line ${line} of ${path}.`);
       });
-      if (!shown.mark?.inView) throw new PlatformError("io", "The place in the PDF did not come into view.");
+      const same = (["page", "x", "y", "width", "height"] as const).every((part) => mark?.[part] === place?.[part]);
+      if (mark && !same) throw new PlatformError("io", "Another place in the PDF was shown meanwhile.");
+      if (!mark?.inView) throw new PlatformError("io", "The place in the PDF did not come into view.");
     },
 
     async showInSource(point) {

@@ -322,6 +322,43 @@ describe("QA bridge", () => {
     });
   });
 
+  it("never answers a compile with the PDF of a newer build", async () => {
+    let built = 0;
+    const { send, readyState } = qaPlatform({ build: async () => sampleBuild({ built: { build: ++built } }) });
+    await readyState();
+    // The first compile waits for a frame until the PDF of the second is on screen.
+    const frames: FrameRequestCallback[] = [];
+    const frame = window.requestAnimationFrame;
+    vi.stubGlobal("requestAnimationFrame", (callback: FrameRequestCallback) => frames.push(callback));
+    const first = send({ command: "compile", args: { wait: true } });
+    await waitFor(() => expect(frames.length).toBeGreaterThan(0));
+    await act(() => new Promise((resolve) => setTimeout(resolve, 20)));
+    vi.stubGlobal("requestAnimationFrame", frame);
+    await send({ command: "edit", args: { path: "main.tex", line: 3, text: "Newer" } });
+    const second = (await send({ command: "compile", args: { wait: true } })).state!;
+    expect(second).toMatchObject({ compile: { status: "succeeded" }, pdf: { build: 2 } });
+    frames.forEach((callback) => callback(0));
+    expect((await first).state!).toMatchObject({ compile: { status: "superseded" }, pdf: { build: 2 } });
+  });
+
+  it("doesn't take the place that another jump showed for its own", async () => {
+    const places = [1, 5].map((page) => ({ page, x: 72, y: 144, width: 200, height: 10 }));
+    const { send, readyState } = qaPlatform({ findInPdf: async (_build, _path, line) => places[line - 1]! });
+    await readyState();
+    await send({ command: "compile", args: { wait: true } });
+    viewer.reveal.mockImplementation((place) => {
+      viewer.mark = { ...place, inView: true };
+      return true;
+    });
+    let draw!: () => void;
+    viewer.drawn.mockImplementationOnce(() => new Promise<void>((resolve) => (draw = resolve)));
+    const first = send({ command: "showInPdf", args: { path: "main.tex", line: 1 } });
+    await waitFor(() => expect(draw).toBeDefined());
+    expect((await send({ command: "showInPdf", args: { path: "main.tex", line: 2 } })).error).toBeNull();
+    draw();
+    expect((await first).error).toMatchObject({ code: "io", message: "Another place in the PDF was shown meanwhile." });
+  });
+
   it("turns the page of the version on screen when that is another one by the time it is drawn", async () => {
     const { send, readyState } = qaPlatform();
     await readyState();
