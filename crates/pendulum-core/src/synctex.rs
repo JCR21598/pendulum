@@ -241,7 +241,7 @@ impl SyncTex {
             }
         }
         // What the last line added.
-        if records > limit || read.files.len() > MAX_FILES {
+        if records > limit || read.files.len() > MAX_FILES || open.len() > MAX_DEPTH {
             return Err(too_much());
         }
         read.scale = unit * magnification / 1000.0 / SP_PER_POINT;
@@ -612,6 +612,8 @@ Count:9
         let code = |text: &str, limit| SyncTex::parse(text.as_bytes(), limit).err().map(|e| e.code);
         assert_eq!(code(&nested(MAX_DEPTH, 10), MAX_RECORDS), None);
         assert_eq!(code(&nested(MAX_DEPTH + 1, 10), MAX_RECORDS), Some(ErrorCode::FileTooLarge));
+        let cut = format!("{{1\n{}", "(1,1:0,100:1000,100,0\n".repeat(MAX_DEPTH + 1));
+        assert_eq!(code(cut.trim_end(), MAX_RECORDS), Some(ErrorCode::FileTooLarge), "cut off in the last box");
         assert_eq!(code(&nested(1, 100), 102), None);
         assert_eq!(code(&nested(1, 100), 50), Some(ErrorCode::FileTooLarge));
         assert_eq!(code(&"{1\n}1\n".repeat(100), 50), Some(ErrorCode::FileTooLarge), "empty pages");
