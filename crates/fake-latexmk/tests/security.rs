@@ -18,7 +18,6 @@ use pendulum_core::biber::Biber;
 use pendulum_core::build::{self, TexInstallation};
 use pendulum_core::contract::BuildOutcome;
 use pendulum_core::error::ErrorCode;
-use pendulum_core::process::ToolchainSearch;
 use pendulum_core::sandbox::{End, Limits, plain_path};
 use pendulum_core::settings::Bibliography;
 use std::collections::BTreeMap;
@@ -41,7 +40,7 @@ struct TexTools {
 fn cached_tex_tools() -> Option<&'static TexTools> {
     static TOOLS: OnceLock<Option<TexTools>> = OnceLock::new();
     TOOLS
-        .get_or_init(|| match find_tools(&["latexmk", "pdftotext"], &ToolchainSearch::from_environment().dirs) {
+        .get_or_init(|| match find_tools(&["latexmk", "pdftotext"], &support::tex_search().dirs) {
             Ok(found) => {
                 let mut it = found.into_iter();
                 Some(TexTools { latexmk: it.next().unwrap(), pdftotext: it.next().unwrap() })
@@ -180,7 +179,7 @@ fn escapes(project: &TestProject, tools: &TexTools, build: Build) -> Vec<String>
             Build::Unsafe => unsafe_build(&tools.latexmk, &staged.project, main),
             Build::Untrusted | Build::Trusted => {
                 let limits = Limits { time: Duration::from_secs(120), ..Limits::default() };
-                let search = ToolchainSearch::from_environment();
+                let search = support::tex_search();
                 let app = App::in_data(&staged.project, search, limits, &app_data(&staged));
                 app.set_up(main, exp.engine);
                 app.trust(build == Build::Trusted);

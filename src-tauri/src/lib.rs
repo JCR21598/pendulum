@@ -6,6 +6,7 @@ use pendulum_core::builds::BuildStore;
 use pendulum_core::contract::{DiagnosticsReport, Reply, SessionId};
 use pendulum_core::dispatch::{Core, CoreConfig, FolderPicker};
 use pendulum_core::error::{CoreError, ErrorCode};
+use pendulum_core::managed::ManagedTex;
 use pendulum_core::ownership::Owners;
 use pendulum_core::process::ToolchainSearch;
 use pendulum_core::recent::RecentStore;
@@ -157,6 +158,9 @@ pub fn run() {
             let config = sample_config(&app.path().resource_dir()?);
             #[allow(unused_mut)]
             let mut app_data = app.path().app_data_dir()?;
+            // Hundreds of megabytes, which don't follow the user to other computers.
+            #[allow(unused_mut)]
+            let mut local_data = app.path().app_local_data_dir()?;
             // Projects the host was told to open (QA's `--project`) win over the recent list.
             #[allow(unused_mut)]
             let mut chosen_project = false;
@@ -171,6 +175,7 @@ pub fn run() {
             #[cfg(feature = "qa")]
             if let Some(qa) = &qa {
                 app_data = qa.app_data_dir(); // never the user's own recent projects
+                local_data = app_data.clone();
             }
             #[allow(unused_mut)]
             let mut builds = BuildStore::new(&app_data);
@@ -178,12 +183,14 @@ pub fn run() {
             if let Some(qa) = &qa {
                 builds = builds.with_limits(qa.build_limits());
             }
+            let tex = ManagedTex::new(local_data);
             let mut core = Core::new(config)
                 .map_err(|e| format!("the project could not be opened: {e}"))?
                 .with_trust(TrustStore::new(&app_data))
                 .with_recovery(RecoveryStore::new(&app_data))
                 .with_recent(RecentStore::new(&app_data))
                 .with_builds(builds)
+                .with_managed_tex(Arc::clone(&tex))
                 .with_folder_picker(folder_picker(app.handle().clone()))
                 .with_events(events::sink(app.handle().clone()))
                 .with_close(close_sink.sink(app.handle().clone()));
@@ -212,6 +219,8 @@ pub fn run() {
                 core = core.with_qa(bridge.sink());
             }
             app.manage(Arc::new(core));
+            // It can take a while to delete what an interrupted installation left.
+            std::thread::spawn(move || tex.tidy());
 
             let mut window = WebviewWindowBuilder::new(app, "main", WebviewUrl::default())
                 .title("Pendulum")

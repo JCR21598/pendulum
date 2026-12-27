@@ -6,6 +6,7 @@ pub mod app;
 
 use fake_latexmk::projects::{Engine as ProjectEngine, mirror_subdirs};
 use pendulum_core::build::{self, Build, TexInstallation};
+use pendulum_core::managed::ManagedTex;
 use pendulum_core::process::ToolchainSearch;
 use pendulum_core::sandbox::{Finished, Limits};
 use pendulum_core::settings::{Bibliography, Engine};
@@ -15,10 +16,20 @@ use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
 use std::sync::atomic::AtomicBool;
 
+/// Where to look for TeX: on this computer, or first in the TeX Live that `tests/managed_tex.rs` installed in
+/// the data folder `PENDULUM_MANAGED_TEX`.
+pub fn tex_search() -> ToolchainSearch {
+    let search = ToolchainSearch::from_environment();
+    let Some(data) = std::env::var_os("PENDULUM_MANAGED_TEX") else { return search };
+    let with_managed = ManagedTex::new(data).search(&search);
+    assert_ne!(with_managed.dirs, search.dirs, "PENDULUM_MANAGED_TEX has no installation");
+    with_managed
+}
+
 pub fn tex_installation() -> &'static TexInstallation {
     static TEX: OnceLock<TexInstallation> = OnceLock::new();
     TEX.get_or_init(|| {
-        let search = ToolchainSearch::from_environment();
+        let search = tex_search();
         let toolchain = detect(&search);
         TexInstallation::locate(&toolchain, &search)
             .unwrap_or_else(|e| panic!("the TeX installation can't be located: {e}\n{toolchain:#?}"))

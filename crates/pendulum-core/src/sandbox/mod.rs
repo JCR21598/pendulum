@@ -26,6 +26,8 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, mpsc};
 use std::time::{Duration, Instant};
 
+#[cfg(windows)]
+mod drive;
 #[cfg(target_os = "linux")]
 mod linux;
 #[cfg(target_os = "macos")]
@@ -388,6 +390,21 @@ pub fn check_programs(folders: &[PathBuf]) -> Result<(), Unavailable> {
 
 #[cfg(windows)]
 pub(crate) use platform::can_run;
+
+/// A path to the app's own folder `dir` from which builds can start TeX's programs without an
+/// administrator's help. Only on Windows is it another one: a drive letter (see `drive.rs`).
+pub(crate) fn path_for_programs(dir: &Path) -> std::io::Result<PathBuf> {
+    #[cfg(windows)]
+    return drive::root_for(dir);
+    #[cfg(not(windows))]
+    Ok(dir.to_path_buf())
+}
+
+/// Give back what [`path_for_programs`] took, when the app ends or the folder goes.
+pub(crate) fn release_paths_for_programs() {
+    #[cfg(windows)]
+    drive::release();
+}
 
 /// Starts the app only to let builds use the folders named after it. On Windows, an administrator has
 /// to do that when the user may not change the TeX installation's permissions.

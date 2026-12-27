@@ -3,12 +3,14 @@ import type {
   BuildTrigger,
   ErrorCode,
   FolderListing,
+  ManagedTexStatus,
   QaReply,
   RecentProject,
   Recovery,
   RecoveryWrite,
   SessionEvent,
   SettingsUpdate,
+  TexPackage,
   TextFile,
   WorkspaceInfo,
   WrittenFile,
@@ -39,6 +41,18 @@ export interface Platform {
   openRecentProject(path: string): Promise<WorkspaceInfo>;
   /** Remove a project from the recent list; returns the list without it. */
   forgetRecentProject(path: string): Promise<RecentProject[]>;
+  /** How it is with the TeX Live that Pendulum installs itself. Nothing says when it changes. */
+  readTex(): Promise<ManagedTexStatus>;
+  /** Start downloading and installing it, or replacing it. Resolves once that has started. */
+  installTex(): Promise<ManagedTexStatus>;
+  /** The packages that bring `files`, which a build couldn't find. */
+  findTexPackages(files: string[]): Promise<TexPackage[]>;
+  /** Start downloading packages and adding them. Resolves once that has started. */
+  addTexPackages(packages: string[]): Promise<ManagedTexStatus>;
+  /** Stop installing it or adding packages, which can take a moment. */
+  cancelTex(): Promise<ManagedTexStatus>;
+  /** Start deleting it. */
+  removeTex(): Promise<ManagedTexStatus>;
   /**
    * From now on, call `handler` when the user quits the app or closes its window, which then stays
    * open until `confirmClose`. Doing nothing cancels. Returns a function that stops listening.

@@ -32,6 +32,8 @@ pub struct Diagnostic {
 /// they come last.
 const MAX_ERRORS: usize = 100;
 const MAX_WARNINGS: usize = 400;
+/// The most missing files that are named. LaTeX stops at the first.
+const MAX_MISSING: usize = 20;
 /// Where a longer line, or message, is cut off, in bytes. TeX's own lines are shorter.
 const MAX_LINE: usize = 12_000;
 const MAX_MESSAGE: usize = 2_000;
@@ -116,9 +118,12 @@ impl Found<'_> {
     }
 
     fn bibliography(&mut self, text: &str) {
+        let mut before = "";
         for line in text.lines().map(|line| cut(line, MAX_LINE).trim()) {
-            // BibTeX: `<message>---line <N> of file <file.bib>`
+            let before = std::mem::replace(&mut before, line);
+            // BibTeX: `<message>---line <N> of file <file.bib>`, sometimes in a line of its own.
             if let Some((message, place)) = line.split_once("---line ") {
+                let message = if message.is_empty() { before } else { message };
                 if let Some((number, file)) = place.split_once(" of file ")
                     && let Ok(number) = number.trim().parse()
                 {
@@ -159,6 +164,44 @@ impl Found<'_> {
         };
         find().unwrap_or(reported)
     }
+}
+
+/// The files that errors say TeX looked for and didn't find, by the names it looks them up by: `foo.sty`.
+/// They can be the author's own, or not exist at all.
+pub fn missing_files(diagnostics: &[Diagnostic]) -> Vec<String> {
+    let mut files: Vec<String> = Vec::new();
+    for error in diagnostics.iter().filter(|d| d.severity == Severity::Error) {
+        let Some(file) = missing_file(&error.message) else { continue };
+        // One that the project itself asks for is a chapter of the author's.
+        if file.ends_with(".tex") && error.file.is_some() {
+            continue;
+        }
+        if !file.is_empty() && file.len() <= 100 && !file.contains(['/', '\\', ' ']) && !files.contains(&file) {
+            files.push(file);
+        }
+    }
+    files.truncate(MAX_MISSING);
+    files
+}
+
+fn missing_file(message: &str) -> Option<String> {
+    let between = |start: &str, end: &str| Some(message.split_once(start)?.1.split_once(end)?.0.to_string());
+    // LaTeX Error: File `siunitx.sty' not found.
+    between("File `", "' not found")
+        // I can't find file `simplekv.tex'.
+        .or_else(|| {
+            let name = between("I can't find file `", "'")?;
+            Some(if name.contains('.') { name } else { name + ".tex" })
+        })
+        // Package biblatex Error: Style 'apa' not found.
+        .or_else(|| between("Package biblatex Error: Style '", "' not found").map(|style| style + ".bbx"))
+        // Font T1/ptm/m/n/10=ptmr8t at 10.0pt not loadable: Metric (TFM) file not found.
+        .or_else(|| {
+            let font = message.contains("not loadable: Metric (TFM) file").then_some(message)?;
+            Some(format!("{}.tfm", font.split_once('=')?.1.split(' ').next()?))
+        })
+        // BibTeX: I couldn't open style file plainurl.bst
+        .or_else(|| Some(message.strip_prefix("I couldn't open style file ")?.to_string()))
 }
 
 /// Whether the logs blame a file the engine wrote itself in an earlier run, in the folder `output`:
@@ -372,6 +415,31 @@ mod tests {
                 nowhere(Severity::Error, "Cannot find 'refs.bib'!"),
             ]
         );
+    }
+
+    #[test]
+    fn missing_files_are_named_as_tex_looks_for_them() {
+        let missing = |log: &str, blg: &str| missing_files(&parse(log, blg, "", Path::new("/p"), None));
+        assert_eq!(
+            missing("! LaTeX Error: File `siunitx.sty' not found.\n\n./a.tex:4: Emergency stop.\n", ""),
+            ["siunitx.sty"]
+        );
+        assert_eq!(missing("./a.tex:9: Package biblatex Error: Style 'apa' not found.\n", ""), ["apa.bbx"]);
+        let font = "./a.tex:9: Font T1/zz/m/n/10=zzr8t at 10.0pt not loadable: Metric (TFM) file not found.\n";
+        assert_eq!(missing(font, ""), ["zzr8t.tfm"]);
+        let bibtex = "I couldn't open style file nope.bst\n---line 2 of file a.aux\n";
+        assert_eq!(missing("", bibtex), ["nope.bst"]);
+        let generic = "/tex/generic/chemfig/chemfig.tex:89: I can't find file `simplekv.tex'.\n";
+        assert_eq!(missing(generic, ""), ["simplekv.tex"]);
+        for other in [
+            "./a.tex:9: LaTeX Error: File `chapter.tex' not found.\n",
+            "./a.tex:9: I can't find file `chapter'.\n",
+            "./a.tex:9: Undefined control sequence.\n",
+            "./a.tex:9: LaTeX Error: File `figures/plot.pdf' not found.\n",
+            "LaTeX Warning: File `units.sty' not found on input line 3.\n",
+        ] {
+            assert_eq!(missing(other, ""), [""; 0], "{other}");
+        }
     }
 
     #[test]

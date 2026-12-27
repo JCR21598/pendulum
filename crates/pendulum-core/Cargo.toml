@@ -16,15 +16,30 @@ cap-fs-ext = "4.0.3"
 trash = "5.4"
 sha2 = "0.11"
 notify = "9.0.1" # tells when files of the open project change
+# Installing TeX Live: its package database is an .xz file.
+lzma-rust2 = { version = "0.27", default-features = false, features = ["std", "xz"] }
 
 [dev-dependencies]
 tempfile.workspace = true
+lzma-rust2 = { version = "0.27", default-features = false, features = ["std", "xz", "encoder"] }
 
 [target.'cfg(unix)'.dependencies]
 libc = "0.2"
+# TeX Live's installer is a .tar.gz here, and a .zip on Windows.
+flate2 = "1.1"
+tar = { version = "0.4", default-features = false }
+
+# Downloads of TeX Live. The system's own TLS where there is one, so that nothing in C is compiled for
+# it, which the check for Windows on Linux couldn't do.
+[target.'cfg(any(target_os = "macos", windows))'.dependencies]
+ureq = { version = "3.6", default-features = false, features = ["native-tls-no-default", "win-system-proxy"] }
+
+[target.'cfg(not(any(target_os = "macos", windows)))'.dependencies]
+ureq = { version = "3.6", default-features = false, features = ["rustls", "platform-verifier"] }
 
 # The build sandbox: AppContainer, access lists, Job Objects and starting a process with them.
 [target.'cfg(windows)'.dependencies]
+zip = { version = "9.10", default-features = false, features = ["deflate-flate2-zlib-rs"] }
 windows-sys = { version = "0.61", features = [
     "Win32_Foundation",
     "Win32_Security",

@@ -14,6 +14,7 @@
 use crate::diagnostics::Diagnostic;
 use crate::error::CoreError;
 use crate::files::MAX_TEXT_BYTES;
+use crate::managed::{MAX_PACKAGES, ManagedTexStatus, TexPackage};
 use crate::qa::QaReply;
 use crate::recent::RecentProject;
 use crate::recovery::{RecoveryEdit, RecoveryWrite, check_id};
@@ -149,6 +150,26 @@ pub enum Request {
     /// Read part of everything the last build had to say.
     #[serde(rename = "build.readLog")]
     BuildReadLog(LogArgs),
+    /// Say how it is with the app's own TeX Live (see [`crate::managed`]). While it is being worked on, the
+    /// UI asks again now and then. Neither this nor the other `tex.*` commands belong to a project.
+    #[serde(rename = "tex.status")]
+    TexStatus,
+    /// Download and install TeX Live for this user, or replace the app's older one. The reply only says that
+    /// this started. What an interrupted download left is used.
+    #[serde(rename = "tex.install")]
+    TexInstall,
+    /// Find the packages that have files a build couldn't find ([`BuildReport`]). Nothing is downloaded.
+    #[serde(rename = "tex.findPackages")]
+    TexFindPackages(TexFilesArgs),
+    /// Download packages and add them to the app's own TeX Live. The reply only says that this started.
+    #[serde(rename = "tex.addPackages")]
+    TexAddPackages(TexPackagesArgs),
+    /// Stop installing or adding packages. The reply may come before it has stopped.
+    #[serde(rename = "tex.cancel")]
+    TexCancel,
+    /// Delete the app's own TeX Live, and nothing else. The reply only says that this started.
+    #[serde(rename = "tex.remove")]
+    TexRemove,
     /// Take part in closing the app: the host asks the UI before it closes, so unsaved changes can
     /// be saved first. See [`CloseStep`].
     #[serde(rename = "app.close")]
@@ -239,6 +260,20 @@ pub struct LogArgs {
     pub offset: u32,
 }
 
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct TexFilesArgs {
+    /// Names without folders, e.g. `siunitx.sty`.
+    pub files: Vec<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct TexPackagesArgs {
+    /// Packages as `tex.findPackages` names them.
+    pub packages: Vec<String>,
+}
+
 /// The PDF a build made. It never changes: a build that makes another one has another number.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS, JsonSchema)]
 #[serde(deny_unknown_fields)]
@@ -287,6 +322,8 @@ pub enum Response {
     Folder(FolderListing),
     RecentProjects(Vec<RecentProject>),
     BuildLog(BuildLog),
+    ManagedTex(ManagedTexStatus),
+    TexPackages(Vec<TexPackage>),
     /// The user closed the folder picker without choosing a folder.
     Cancelled,
     Ack,
@@ -425,6 +462,8 @@ pub struct BuildReport {
     pub diagnostics: Vec<Diagnostic>,
     /// The PDF it made, if it succeeded: the same as before if nothing in it changed.
     pub built: Option<BuiltPdf>,
+    /// Files the document needs that the TeX installation doesn't have, as far as the log says so.
+    pub missing_files: Vec<String>,
     pub elapsed_ms: u32,
 }
 
@@ -535,6 +574,14 @@ fn check_text(path: &str, text: &str) -> Result<(), CoreError> {
     Ok(())
 }
 
+/// Names of TeX packages or of files in them.
+fn check_names(names: &[String]) -> Result<(), CoreError> {
+    if names.is_empty() || names.len() > MAX_PACKAGES || names.iter().any(|name| name.is_empty() || name.len() > 255) {
+        return Err(CoreError::invalid(format!("between 1 and {MAX_PACKAGES} names of at most 255 bytes are allowed")));
+    }
+    Ok(())
+}
+
 /// Versions are SHA-256 in hex.
 fn check_version(version: &str) -> Result<(), CoreError> {
     if version.len() == 64 && version.bytes().all(|b| b.is_ascii_hexdigit()) {
@@ -579,6 +626,12 @@ impl Request {
             | Request::ToolchainDetect(_)
             | Request::BuildReadPdf(_)
             | Request::BuildReadLog(_)
+            | Request::TexStatus
+            | Request::TexInstall
+            | Request::TexFindPackages(_)
+            | Request::TexAddPackages(_)
+            | Request::TexCancel
+            | Request::TexRemove
             | Request::AppClose(_)
             | Request::DiagnosticsReport(_)
             | Request::QaReply(_) => false,
@@ -611,6 +664,8 @@ impl Request {
                 .and_then(|()| check_version(&write.version)),
             Request::RecoveryRead(args) | Request::RecoveryDiscard(args) => check_id(&args.id),
             Request::EntryPutBack(args) => check_path(&args.id),
+            Request::TexFindPackages(args) => check_names(&args.files),
+            Request::TexAddPackages(args) => check_names(&args.packages),
             Request::QaReply(reply) => reply.validate(),
             Request::DiagnosticsReport(report) => {
                 if !is_metric_name(&report.event) {
@@ -636,6 +691,10 @@ impl Request {
             | Request::ProjectRecent
             | Request::ProjectClaim
             | Request::RecoveryList
+            | Request::TexStatus
+            | Request::TexInstall
+            | Request::TexCancel
+            | Request::TexRemove
             | Request::AppClose(_) => Ok(()),
         }
     }

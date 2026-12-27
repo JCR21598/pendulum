@@ -2,7 +2,7 @@ import { readFileSync } from "node:fs";
 import { describe, expect, it, vi } from "vitest";
 import type { Request, Response, SessionEvent } from "./bindings";
 import { PlatformError } from "./platform";
-import { sampleWorkspace } from "../test/fakePlatform";
+import { sampleTex, sampleWorkspace } from "../test/fakePlatform";
 import { createTauriPlatform, type Invoke } from "./tauri";
 
 const pdfBytes = new TextEncoder().encode("%PDF-1.7\n%%EOF");
@@ -103,6 +103,28 @@ describe("Tauri platform adapter", () => {
     expect(calls[0]).toEqual([
       "core_call",
       { session: 7, request: { command: "file.writeText", args: { path: "main.tex", text: "\\section{A}", version: "v1" } } },
+    ]);
+  });
+
+  it("manages Pendulum's own TeX Live without a session", async () => {
+    const found = [{ name: "units", summary: "Units", files: ["units.sty"], downloadBytes: 9 }];
+    const { invoke, calls } = fakeInvoke((request) =>
+      request.command === "tex.findPackages" ? { kind: "texPackages", data: found } : { kind: "managedTex", data: sampleTex() },
+    );
+    const platform = createTauriPlatform(invoke, "off");
+    await expect(platform.readTex()).resolves.toEqual(sampleTex());
+    await platform.installTex();
+    await expect(platform.findTexPackages(["units.sty"])).resolves.toEqual(found);
+    await platform.addTexPackages(["units"]);
+    await platform.cancelTex();
+    await platform.removeTex();
+    expect(calls.map(([, args]) => args)).toEqual([
+      { request: { command: "tex.status" } },
+      { request: { command: "tex.install" } },
+      { request: { command: "tex.findPackages", args: { files: ["units.sty"] } } },
+      { request: { command: "tex.addPackages", args: { packages: ["units"] } } },
+      { request: { command: "tex.cancel" } },
+      { request: { command: "tex.remove" } },
     ]);
   });
 

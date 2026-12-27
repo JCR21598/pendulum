@@ -119,6 +119,13 @@
             "null"
           ]
         },
+        "missingFiles": {
+          "description": "Files the document needs that the TeX installation doesn't have, as far as the log says so.",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
         "outcome": {
           "$ref": "#/$defs/BuildOutcome"
         }
@@ -127,6 +134,7 @@
         "outcome",
         "mainFile",
         "diagnostics",
+        "missingFiles",
         "elapsedMs"
       ],
       "type": "object"
@@ -570,6 +578,213 @@
       },
       "required": [
         "offset"
+      ],
+      "type": "object"
+    },
+    "ManagedTexInstallation": {
+      "properties": {
+        "damaged": {
+          "description": "Its programs are gone, so it has to be installed again.",
+          "type": "boolean"
+        },
+        "diskBytes": {
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "location": {
+          "description": "The folder it is in, to show.",
+          "type": "string"
+        },
+        "outdated": {
+          "description": "This version of the app comes with another release.",
+          "type": "boolean"
+        },
+        "packages": {
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "release": {
+          "type": "string"
+        },
+        "unfinished": {
+          "description": "Packages that were being added when that was interrupted. Adding them again finishes it.",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        }
+      },
+      "required": [
+        "release",
+        "location",
+        "packages",
+        "diskBytes",
+        "outdated",
+        "damaged",
+        "unfinished"
+      ],
+      "type": "object"
+    },
+    "ManagedTexOffer": {
+      "properties": {
+        "diskBytes": {
+          "description": "About how much space it takes once installed.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "downloadBytes": {
+          "description": "About how much is downloaded.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "keptBytes": {
+          "description": "How much of an interrupted download is there already.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "release": {
+          "description": "The TeX Live release, such as `2025`.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "release",
+        "downloadBytes",
+        "diskBytes",
+        "keptBytes"
+      ],
+      "type": "object"
+    },
+    "ManagedTexStatus": {
+      "description": "The app's own TeX Live, as the UI shows it.",
+      "properties": {
+        "available": {
+          "description": "Whether the app can install TeX Live on this kind of computer.",
+          "type": "boolean"
+        },
+        "busyElsewhere": {
+          "description": "Another running app is working on it.",
+          "type": "boolean"
+        },
+        "installed": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ManagedTexInstallation"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "offer": {
+          "$ref": "#/$defs/ManagedTexOffer",
+          "description": "What installing it takes."
+        },
+        "problem": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/CoreError"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Why the last thing asked for wasn't done. `null` if it was, or was cancelled."
+        },
+        "work": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ManagedTexWork"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "What is being done right now."
+        }
+      },
+      "required": [
+        "available",
+        "offer",
+        "busyElsewhere"
+      ],
+      "type": "object"
+    },
+    "ManagedTexStep": {
+      "oneOf": [
+        {
+          "enum": [
+            "downloading",
+            "installing"
+          ],
+          "type": "string"
+        },
+        {
+          "const": "finishing",
+          "description": "Preparing and trying out the programs, or cleaning up.",
+          "type": "string"
+        }
+      ]
+    },
+    "ManagedTexTask": {
+      "oneOf": [
+        {
+          "enum": [
+            "addPackages",
+            "remove"
+          ],
+          "type": "string"
+        },
+        {
+          "const": "install",
+          "description": "Also when it takes the place of an older installation.",
+          "type": "string"
+        }
+      ]
+    },
+    "ManagedTexWork": {
+      "properties": {
+        "cancelling": {
+          "description": "It was cancelled and is about to stop.",
+          "type": "boolean"
+        },
+        "done": {
+          "description": "Bytes downloaded, or packages installed. Zero of zero while that can't be told.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "kind": {
+          "$ref": "#/$defs/ManagedTexTask"
+        },
+        "packages": {
+          "description": "The packages being added.",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "step": {
+          "$ref": "#/$defs/ManagedTexStep"
+        },
+        "total": {
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "kind",
+        "step",
+        "done",
+        "total",
+        "packages",
+        "cancelling"
       ],
       "type": "object"
     },
@@ -1998,6 +2213,98 @@
         },
         {
           "additionalProperties": false,
+          "description": "Say how it is with the app's own TeX Live (see [`crate::managed`]). While it is being worked on, the\nUI asks again now and then. Neither this nor the other `tex.*` commands belong to a project.",
+          "properties": {
+            "command": {
+              "const": "tex.status",
+              "type": "string"
+            }
+          },
+          "required": [
+            "command"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "Download and install TeX Live for this user, or replace the app's older one. The reply only says that\nthis started. What an interrupted download left is used.",
+          "properties": {
+            "command": {
+              "const": "tex.install",
+              "type": "string"
+            }
+          },
+          "required": [
+            "command"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "Find the packages that have files a build couldn't find ([`BuildReport`]). Nothing is downloaded.",
+          "properties": {
+            "args": {
+              "$ref": "#/$defs/TexFilesArgs"
+            },
+            "command": {
+              "const": "tex.findPackages",
+              "type": "string"
+            }
+          },
+          "required": [
+            "command",
+            "args"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "Download packages and add them to the app's own TeX Live. The reply only says that this started.",
+          "properties": {
+            "args": {
+              "$ref": "#/$defs/TexPackagesArgs"
+            },
+            "command": {
+              "const": "tex.addPackages",
+              "type": "string"
+            }
+          },
+          "required": [
+            "command",
+            "args"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "Stop installing or adding packages. The reply may come before it has stopped.",
+          "properties": {
+            "command": {
+              "const": "tex.cancel",
+              "type": "string"
+            }
+          },
+          "required": [
+            "command"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "Delete the app's own TeX Live, and nothing else. The reply only says that this started.",
+          "properties": {
+            "command": {
+              "const": "tex.remove",
+              "type": "string"
+            }
+          },
+          "required": [
+            "command"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
           "description": "Take part in closing the app: the host asks the UI before it closes, so unsaved changes can\nbe saved first. See [`CloseStep`].",
           "properties": {
             "args": {
@@ -2172,6 +2479,41 @@
           "type": "object"
         },
         {
+          "properties": {
+            "data": {
+              "$ref": "#/$defs/ManagedTexStatus"
+            },
+            "kind": {
+              "const": "managedTex",
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind",
+            "data"
+          ],
+          "type": "object"
+        },
+        {
+          "properties": {
+            "data": {
+              "items": {
+                "$ref": "#/$defs/TexPackage"
+              },
+              "type": "array"
+            },
+            "kind": {
+              "const": "texPackages",
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind",
+            "data"
+          ],
+          "type": "object"
+        },
+        {
           "description": "The user closed the folder picker without choosing a folder.",
           "properties": {
             "kind": {
@@ -2331,6 +2673,70 @@
       },
       "required": [
         "task"
+      ],
+      "type": "object"
+    },
+    "TexFilesArgs": {
+      "additionalProperties": false,
+      "properties": {
+        "files": {
+          "description": "Names without folders, e.g. `siunitx.sty`.",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        }
+      },
+      "required": [
+        "files"
+      ],
+      "type": "object"
+    },
+    "TexPackage": {
+      "description": "A package that has a file a document needs.",
+      "properties": {
+        "downloadBytes": {
+          "description": "Its download, with what else it needs.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "files": {
+          "description": "Which of the files asked for it has.",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "name": {
+          "type": "string"
+        },
+        "summary": {
+          "description": "One line on what it is for.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "name",
+        "summary",
+        "files",
+        "downloadBytes"
+      ],
+      "type": "object"
+    },
+    "TexPackagesArgs": {
+      "additionalProperties": false,
+      "properties": {
+        "packages": {
+          "description": "Packages as `tex.findPackages` names them.",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        }
+      },
+      "required": [
+        "packages"
       ],
       "type": "object"
     },
@@ -2494,6 +2900,14 @@
           },
           "type": "array"
         },
+        "managed": {
+          "description": "It is the TeX Live that the app installed (see [`crate::managed`]).",
+          "type": "boolean"
+        },
+        "managedHelps": {
+          "description": "The app's own TeX Live would solve a problem here, so the UI offers to install it: there is no other\nthat this project can be built with.",
+          "type": "boolean"
+        },
         "tools": {
           "description": "Every program Pendulum uses, in a fixed order: latexmk, the engines, BibTeX, Biber, SyncTeX.",
           "items": {
@@ -2506,6 +2920,8 @@
         "tools",
         "compatible",
         "isolated",
+        "managed",
+        "managedHelps",
         "issues"
       ],
       "type": "object"

@@ -11,9 +11,10 @@
 //!   other subfolders. TeX's programs look up their own path one folder at a time when they start, and
 //!   exit when that fails.
 //!
-//! Windows' own files and `Program Files` are readable to every AppContainer already.
+//! Windows' own files and `Program Files` are readable to every AppContainer already. The TeX Live that the
+//! app installed is used through a drive letter instead, so that nothing is above it (see [`drive`]).
 
-use super::{Access, IsolationCapability, Job, Limits, OPEN_TO_BUILDS, Unavailable, Usage, plain_path};
+use super::{Access, IsolationCapability, Job, Limits, OPEN_TO_BUILDS, Unavailable, Usage, drive, plain_path};
 use crate::error::{CoreError, ErrorCode};
 use std::collections::BTreeMap;
 use std::ffi::{OsStr, OsString, c_void};
@@ -368,7 +369,9 @@ fn missing_access(folders: &[PathBuf], programs: &Sid) -> Vec<(PathBuf, Reach)> 
     folders.sort_by_key(|dir| dir.components().count());
     for dir in folders {
         wanted.push((dir.clone(), Reach::Everything));
-        for above in dir.ancestors().skip(1) {
+        // Seen through a drive letter, nothing is above its root.
+        let top = drive::root_above(dir);
+        for above in dir.ancestors().skip(1).filter(|above| top.as_ref().is_none_or(|top| above.starts_with(top))) {
             if !wanted.iter().any(|(d, _)| d == above) {
                 wanted.push((above.to_path_buf(), Reach::Names));
             }

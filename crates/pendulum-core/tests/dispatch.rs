@@ -7,6 +7,7 @@ use pendulum_core::contract::{
 use pendulum_core::dispatch::{Core, CoreConfig};
 use pendulum_core::error::ErrorCode;
 use pendulum_core::files::version_of;
+use pendulum_core::managed::ManagedTex;
 use pendulum_core::process::ToolchainSearch;
 use pendulum_core::toolchain::ToolState;
 use serde_json::json;
@@ -133,6 +134,55 @@ fn toolchain_detection_reports_missing_tools_without_failing() {
     assert!(status.tools.iter().all(|t| t.state == ToolState::Missing));
     assert_eq!(status.issues.len(), 1);
     assert!(status.issues[0].message.starts_with("No TeX installation was found."), "{:?}", status.issues);
+}
+
+#[test]
+fn the_apps_own_tex_is_managed_without_a_project() {
+    let f = fixture();
+    let core = Core::new(f.config.clone()).unwrap();
+    let ask = |core: &Core, request| core.handle_value(None, request);
+    let status = json!({ "command": "tex.status" });
+    assert_eq!(ask(&core, status.clone()).unwrap_err().code, ErrorCode::Forbidden);
+
+    let data = tempfile::tempdir().unwrap();
+    let core = core.with_managed_tex(ManagedTex::new(data.path()));
+    let Response::ManagedTex(tex) = json_reply(ask(&core, status).unwrap()) else { panic!("wrong reply") };
+    assert_eq!((tex.installed, tex.work, tex.problem), (None, None, None));
+    assert!(tex.offer.download_bytes > 0 && tex.offer.disk_bytes > tex.offer.download_bytes);
+
+    // Nothing to add to, or that is being done.
+    let find = json!({ "command": "tex.findPackages", "args": { "files": ["units.sty"] } });
+    let add = json!({ "command": "tex.addPackages", "args": { "packages": ["units"] } });
+    for request in [find, add] {
+        assert_eq!(ask(&core, request).unwrap_err().code, ErrorCode::NotFound);
+    }
+    assert!(ask(&core, json!({ "command": "tex.cancel" })).is_ok());
+    for names in [json!([]), json!([""]), json!(["a".repeat(256)]), json!(vec!["a"; 65])] {
+        let add = json!({ "command": "tex.addPackages", "args": { "packages": names } });
+        assert_eq!(ask(&core, add).unwrap_err().code, ErrorCode::InvalidRequest);
+    }
+    assert_eq!(std::fs::read_dir(data.path()).unwrap().count(), 0);
+}
+
+#[test]
+fn the_apps_own_tex_is_suggested_where_there_is_no_other() {
+    let f = fixture();
+    let data = tempfile::tempdir().unwrap();
+    let (tx, events) = std::sync::mpsc::channel();
+    let tx = Mutex::new(tx);
+    let core = Core::new(f.config.clone())
+        .unwrap()
+        .with_managed_tex(ManagedTex::new(data.path()))
+        .with_events(Box::new(move |event| tx.lock().unwrap().send(event.clone()).unwrap()));
+    send(&core, json!({ "command": "toolchain.detect", "args": { "task": 1 } })).unwrap();
+    let status = loop {
+        if let ProjectEvent::ToolchainDetected(status) = events.recv_timeout(Duration::from_secs(60)).unwrap().event {
+            break status;
+        }
+    };
+    // Only where builds can run at all.
+    let expected = pendulum_core::managed::snapshot::platform().is_some() && status.isolated;
+    assert_eq!((status.managed, status.managed_helps), (false, expected));
 }
 
 #[test]

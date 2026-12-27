@@ -193,6 +193,24 @@ export function createTauriPlatform(invoke: Invoke, diagnostics: DiagnosticsMode
     async forgetRecentProject(path) {
       return expectKind(await call({ command: "project.forgetRecent", args: { path } }), "recentProjects").data;
     },
+    async readTex() {
+      return expectKind(await call({ command: "tex.status" }), "managedTex").data;
+    },
+    async installTex() {
+      return expectKind(await call({ command: "tex.install" }), "managedTex").data;
+    },
+    async findTexPackages(files) {
+      return expectKind(await call({ command: "tex.findPackages", args: { files } }), "texPackages").data;
+    },
+    async addTexPackages(packages) {
+      return expectKind(await call({ command: "tex.addPackages", args: { packages } }), "managedTex").data;
+    },
+    async cancelTex() {
+      return expectKind(await call({ command: "tex.cancel" }), "managedTex").data;
+    },
+    async removeTex() {
+      return expectKind(await call({ command: "tex.remove" }), "managedTex").data;
+    },
     onCloseRequested(handler) {
       const report = (error: unknown) => console.error("The app can't ask about unsaved changes:", error);
       const listener = () => {

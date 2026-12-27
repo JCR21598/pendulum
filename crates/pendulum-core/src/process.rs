@@ -5,15 +5,19 @@
 //! - it runs without a shell, with a cleared environment (`shell_escape=f` set), no stdin,
 //!   capped output and a timeout that ends it and everything it started.
 //!
-//! Builds are the one exception to the fixed arguments: [`crate::build`] makes up latexmk's, and runs
+//! Builds are one exception to the fixed arguments: [`crate::build`] makes up latexmk's, and runs
 //! it inside [`crate::sandbox`]. The programs run here only print versions or folder names and never
 //! read a project, so they run outside it.
+//!
+//! Installing TeX Live is the other exception ([`run_setup`]): its programs come with a checksum the app
+//! knows, and [`crate::managed`] makes up their arguments.
 //!
 //! No command in the contract lets the UI name a program or pass arguments.
 
 use crate::error::{CoreError, ErrorCode};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
+use std::ffi::OsString;
 use std::io::Read;
 #[cfg(windows)]
 use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
@@ -28,6 +32,8 @@ use windows_sys::Win32::System::JobObjects::{
     AssignProcessToJobObject, CreateJobObjectW, JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE,
     JOBOBJECT_EXTENDED_LIMIT_INFORMATION, JobObjectExtendedLimitInformation, SetInformationJobObject,
 };
+#[cfg(windows)]
+use windows_sys::Win32::System::Threading::CREATE_NO_WINDOW;
 
 /// The TeX programs the core knows how to find and run.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, TS, JsonSchema)]
@@ -291,6 +297,63 @@ pub(crate) fn texmf_trees(bins: &[PathBuf], search: &ToolchainSearch) -> Result<
         .map(|v| format!("${v}"))
         .join(separator);
     Ok(TexmfTrees { shared: expand(&shared)?, home: expand("$TEXMFHOME")?.into_iter().next() })
+}
+
+/// Run one of TeX Live's own setup programs, outside the sandbox: [`crate::managed`] checked that it is
+/// the one it expects, and it sees no project. Its environment is exactly `env`. `heard` gets each line it
+/// prints. There is no time limit, since computers differ too much, but it can be cancelled.
+pub(crate) fn run_setup(
+    exe: &Path,
+    args: &[OsString],
+    env: &[(OsString, OsString)],
+    cwd: &Path,
+    cancel: &CancelToken,
+    heard: &mut dyn FnMut(&str),
+) -> Result<(), CoreError> {
+    let failed = |why: String| CoreError::new(ErrorCode::ProcessFailed, why);
+    let not_started = |e: std::io::Error| failed(format!("TeX Live's setup could not be started ({e})"));
+    let (out, out_end) = std::io::pipe().map_err(not_started)?;
+    let mut cmd = Command::new(exe);
+    cmd.args(args).env_clear().envs(env.iter().map(|(key, value)| (key, value))).current_dir(cwd);
+    cmd.stdin(Stdio::null()).stderr(out_end.try_clone().map_err(not_started)?).stdout(out_end);
+    #[cfg(unix)]
+    std::os::unix::process::CommandExt::process_group(&mut cmd, 0);
+    #[cfg(windows)]
+    std::os::windows::process::CommandExt::creation_flags(&mut cmd, CREATE_NO_WINDOW);
+    let mut tree = Tree::spawn(&mut cmd).map_err(not_started)?;
+    drop(cmd); // and with it this side's copies of the pipe's end
+    let (tx, rx) = mpsc::channel();
+    std::thread::spawn(move || {
+        let mut lines = std::io::BufReader::new(out);
+        let mut line = Vec::new();
+        while std::io::BufRead::read_until(&mut lines, b'\n', &mut line).is_ok_and(|n| n > 0) {
+            if tx.send(String::from_utf8_lossy(&line).trim_end().to_string()).is_err() {
+                return;
+            }
+            line.clear();
+        }
+    });
+    let status = loop {
+        if cancel.is_cancelled() {
+            tree.kill();
+            return Err(failed("TeX Live's setup was stopped".into()));
+        }
+        match rx.recv_timeout(Duration::from_millis(50)) {
+            Ok(line) => heard(&line),
+            Err(mpsc::RecvTimeoutError::Timeout | mpsc::RecvTimeoutError::Disconnected) => {
+                match tree.child.try_wait() {
+                    Ok(Some(status)) => break status,
+                    Ok(None) => std::thread::sleep(Duration::from_millis(10)),
+                    Err(_) => {
+                        tree.kill();
+                        return Err(failed("TeX Live's setup could not be waited on".into()));
+                    }
+                }
+            }
+        }
+    };
+    rx.try_iter().for_each(|line| heard(&line));
+    if status.success() { Ok(()) } else { Err(failed(format!("TeX Live's setup ended with {status}"))) }
 }
 
 /// Start `exe` outside the sandbox with a cleared environment apart from `env`, and return its stdout.

@@ -35,10 +35,31 @@ pub fn hold_within(path: &Path, limit: Duration) -> Result<Held, Taken> {
     if lock_within(&file, limit) { Ok(Held { _file: Some(file) }) } else { Err(Taken) }
 }
 
+/// Share the lock file at `path` with others who do, creating it if needed. `None` while someone holds it
+/// alone, which [`hold_within`] does only once nobody shares it.
+pub fn try_share(path: &Path) -> Option<Held> {
+    let Ok(file) = open(path) else { return Some(Held { _file: None }) };
+    let started = Instant::now();
+    while let Err(TryLockError::WouldBlock) = file.try_lock_shared() {
+        if started.elapsed() >= GLANCE {
+            return None;
+        }
+        std::thread::sleep(Duration::from_millis(1));
+    }
+    Some(Held { _file: Some(file) })
+}
+
 /// A lock that is held until this is dropped.
 #[derive(Debug)]
 pub struct Held {
     _file: Option<File>,
+}
+
+impl Held {
+    /// For when there is nothing to lock.
+    pub fn nothing() -> Self {
+        Self { _file: None }
+    }
 }
 
 /// Someone else has the lock.
@@ -83,6 +104,19 @@ mod tests {
         assert!(is_claimed(&File::open(&path).unwrap()));
         drop(owner);
         assert!(!is_claimed(&File::open(&path).unwrap()));
+    }
+
+    #[test]
+    fn a_shared_lock_keeps_out_only_who_wants_it_alone() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("a.lock");
+        let (one, two) = (try_share(&path).unwrap(), try_share(&path).unwrap());
+        assert!(try_hold(&path).is_none());
+        drop((one, two));
+        let alone = try_hold(&path).unwrap();
+        assert!(try_share(&path).is_none());
+        drop(alone);
+        assert!(try_share(&path).is_some());
     }
 
     #[test]

@@ -31,6 +31,7 @@ use crate::contract::{BuildLog, BuildOutcome, BuildReport, BuildStart, BuildTrig
 use crate::diagnostics::{self, Diagnostic};
 use crate::error::{CoreError, ErrorCode};
 use crate::files::{MAX_PDF_BYTES, read_bytes, read_pdf, version_of};
+use crate::managed::ManagedTex;
 use crate::ownership::Ownership;
 use crate::process::{CancelToken, ToolchainSearch};
 use crate::sandbox::{End, Finished, Limits, plain_path, random_name};
@@ -88,6 +89,8 @@ pub struct BuildStore {
 
 /// A TeX installation that builds can use.
 struct Installation {
+    /// Where it was looked for. Elsewhere, there may be another one.
+    searched: Vec<PathBuf>,
     toolchain: Toolchain,
     tex: TexInstallation,
 }
@@ -142,20 +145,21 @@ impl BuildStore {
     }
 
     /// Remember what a search for TeX found: a toolchain, with what builds need of it if they can use it.
-    pub(crate) fn found(&self, toolchain: &Toolchain, tex: Option<&TexInstallation>) {
-        let found = tex.map(|tex| Arc::new(Installation { toolchain: toolchain.clone(), tex: tex.clone() }));
+    pub(crate) fn found(&self, toolchain: &Toolchain, search: &ToolchainSearch, tex: Option<&TexInstallation>) {
+        let (toolchain, searched) = (toolchain.clone(), search.dirs.clone());
+        let found = tex.map(|tex| Arc::new(Installation { searched, toolchain, tex: tex.clone() }));
         *self.installation.lock().unwrap_or_else(PoisonError::into_inner) = found;
     }
 
     fn installation(&self, search: &ToolchainSearch) -> Result<Arc<Installation>, CoreError> {
         let known = self.installation.lock().unwrap_or_else(PoisonError::into_inner).clone();
         // Forgotten when it has gone or moved since.
-        if let Some(known) = known.filter(|known| known.tex.latexmk.is_file()) {
+        if let Some(known) = known.filter(|known| known.searched == search.dirs && known.tex.latexmk.is_file()) {
             return Ok(known);
         }
         let toolchain = detect(search);
         let tex = TexInstallation::locate(&toolchain, search)?;
-        let found = Arc::new(Installation { toolchain, tex });
+        let found = Arc::new(Installation { searched: search.dirs.clone(), toolchain, tex });
         *self.installation.lock().unwrap_or_else(PoisonError::into_inner) = Some(Arc::clone(&found));
         Ok(found)
     }
@@ -422,6 +426,7 @@ pub(crate) struct BuildRequest {
     pub trust: Option<TrustStore>,
     pub trigger: BuildTrigger,
     pub toolchain: ToolchainSearch,
+    pub managed: Option<Arc<ManagedTex>>,
 }
 
 /// Why an automatic build is refused.
@@ -449,7 +454,20 @@ impl BuildRequest {
         })?;
         task.send(ProjectEvent::BuildStarted(BuildStart { main_file: main_file.clone() }));
 
-        let search = ToolchainSearch { cancel: cancel.clone(), ..self.toolchain.clone() };
+        let mut search = ToolchainSearch { cancel: cancel.clone(), ..self.toolchain.clone() };
+        let _tex_stays = match &self.managed {
+            Some(tex) => {
+                let stays = tex.in_use().ok_or_else(|| {
+                    CoreError::new(
+                        ErrorCode::ProcessFailed,
+                        "Pendulum's LaTeX is being replaced or removed. Compile again once that is done.",
+                    )
+                })?;
+                search = tex.search(&search);
+                Some(stays)
+            }
+            None => None,
+        };
         let installation = self.store.installation(&search)?;
         check_tools(&installation.toolchain, &settings)?;
 
@@ -520,8 +538,17 @@ impl BuildRequest {
             }
             _ => None,
         };
+        let missing_files = diagnostics::missing_files(&diagnostics);
         let elapsed_ms = u32::try_from(finished.elapsed.as_millis()).unwrap_or(u32::MAX);
-        Ok(ProjectEvent::BuildFinished(BuildReport { outcome, main_file, message, diagnostics, built, elapsed_ms }))
+        Ok(ProjectEvent::BuildFinished(BuildReport {
+            outcome,
+            main_file,
+            message,
+            diagnostics,
+            built,
+            missing_files,
+            elapsed_ms,
+        }))
     }
 }
 
