@@ -133,7 +133,8 @@ Mod is Command (⌘) on macOS and Ctrl on Windows and Linux.
   - **Linux (Debian/Ubuntu):**
     `sudo apt install libwebkit2gtk-4.1-dev build-essential curl wget file libxdo-dev libssl-dev libayatana-appindicator3-dev librsvg2-dev`
   - **Windows:** Microsoft C++ Build Tools and WebView2 (preinstalled on Windows 10 and 11).
-- Optional: TeX Live 2020+ or MacTeX. MiKTeX 20+ is detected, but builds with it are blocked for now because it can't
+- Optional: TeX Live 2020+ or MacTeX. Without one, the app offers to install a TeX Live of its own (see
+  [Installing LaTeX](#installing-latex)). MiKTeX 20+ is detected, but builds with it are blocked for now because it can't
   run in the build sandbox yet. On Linux, builds need kernel 6.2 or newer. The app finds TeX on `PATH` and in the
   usual install folders, and Compile Settings says whether the project has what it needs, or what to install.
   **Details** there lists each program (latexmk, pdfLaTeX, XeLaTeX, LuaLaTeX, BibTeX, Biber, SyncTeX) with its version
@@ -246,7 +247,7 @@ src-tauri/               Tauri host: window, one IPC command, capability and bun
 fixtures/sample/         the bundled sample project and its compiled PDF
 fixtures/test-projects/  repeatable working and broken LaTeX projects with expected-result files
 scripts/                 smoke/measure launcher, QA launcher (scripts/qa/) and contract generator
-docs/                    spikes, performance reports and QA window evidence
+docs/                    spikes, performance reports, QA window evidence and the app's own TeX Live
 ```
 
 ## How the UI reaches the platform
@@ -316,6 +317,23 @@ To add background work: add its events to `ProjectEvent` and a `TaskKind`, start
 
 The one step that isn't cancelled is unpacking Biber on Windows (see below), because every project uses the result.
 
+## Installing LaTeX
+
+If no installation can build the open project, Compile Settings offers to install TeX Live 2025, and says how much it
+downloads and what it takes on disk before anything starts. It needs no administrator, and only the user who installs
+it gets it. It has what papers and theses usually use, with every engine and Biber. When a build stops at a file that
+isn't installed, the build's status names it and offers the packages that have it.
+
+- **Nothing is downloaded without a click**, and never for or by a document: builds still have no network.
+- **Every file is checked** against a checksum the app knows before it is used.
+- **Interrupted downloads go on where they stopped.** Only an installation that finished and answered is used.
+- **It is separate.** It lives in the `tex` folder of the app's local data folder. Your own TeX installations are never
+  changed. The app uses its own one from then on; **Remove** in Compile Settings deletes that one only, and the app
+  goes back to yours, if there is one.
+
+How it works, what was measured on each platform and how to move to another release:
+[docs/managed-tex.md](docs/managed-tex.md). The code is in `crates/pendulum-core/src/managed/`.
+
 ## How builds are isolated
 
 A LaTeX project is a program: it can read files into its PDF, and its `.latexmkrc` is Perl code. Two separate
@@ -365,6 +383,9 @@ Known limits:
   TeX Live brings for latexmk. The TeX installation isn't changed. If that fails, Compile Settings says so, and biblatex
   documents can use `backend=bibtex`. It does fail for a user whose name has letters outside Windows' own language
   setting, which Biber's Perl can't open. The code is in `crates/pendulum-core/src/biber.rs`.
+- **The app's own TeX Live on Windows** needs no administrator either. The app gives its folder a drive letter while it
+  runs, so that no folder above it needs permissions. The letter shows up in Explorer for this user and is gone when the
+  app ends. The code is in `crates/pendulum-core/src/sandbox/drive.rs`.
 
 ## Platform status
 
