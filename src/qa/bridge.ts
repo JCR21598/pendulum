@@ -13,6 +13,10 @@ export interface QaTarget {
   save(path: string | null): Promise<void>;
   /** Settle one thing an interrupted session left behind. */
   recover(id: string, action: QaRecoverAction): Promise<void>;
+  /** Compile the project. With `wait`, resolves once that build has ended, to a state that tells how it went. */
+  compile(wait: boolean): Promise<QaState>;
+  /** Stop the build under way. */
+  cancelCompile(): void;
   /** Load the workspace again and wait until it is ready. */
   reload(): Promise<void>;
 }
@@ -44,6 +48,11 @@ export async function runQaCommand(target: QaTarget, command: QaUiCommand): Prom
       return target.state(false);
     case "recover":
       await target.recover(command.args.id, command.args.action);
+      return target.state(false);
+    case "compile":
+      return target.compile(command.args.wait);
+    case "cancelCompile":
+      target.cancelCompile();
       return target.state(false);
     case "reload":
       await target.reload();

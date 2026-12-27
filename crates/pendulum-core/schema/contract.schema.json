@@ -21,6 +21,159 @@
         }
       ]
     },
+    "BuildArgs": {
+      "additionalProperties": false,
+      "properties": {
+        "task": {
+          "description": "As in [`TaskArgs`].",
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "trigger": {
+          "$ref": "#/$defs/BuildTrigger"
+        }
+      },
+      "required": [
+        "task",
+        "trigger"
+      ],
+      "type": "object"
+    },
+    "BuildLog": {
+      "description": "Part of a build's log.",
+      "properties": {
+        "log": {
+          "description": "Which build's log it is. When that isn't the one asked for, a newer build has replaced it, and this\nis the first part of the new one.",
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "next": {
+          "description": "The offset of the next part; `null` when this is the last one.",
+          "format": "uint32",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "text": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "log",
+        "text"
+      ],
+      "type": "object"
+    },
+    "BuildOutcome": {
+      "oneOf": [
+        {
+          "enum": [
+            "succeeded",
+            "timedOut"
+          ],
+          "type": "string"
+        },
+        {
+          "const": "failed",
+          "description": "The document has errors, or the build hit a limit other than time.",
+          "type": "string"
+        }
+      ]
+    },
+    "BuildReport": {
+      "description": "How a build went.",
+      "properties": {
+        "built": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/BuiltPdf"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "The PDF it made, if it succeeded: the same as before if nothing in it changed."
+        },
+        "diagnostics": {
+          "items": {
+            "$ref": "#/$defs/Diagnostic"
+          },
+          "type": "array"
+        },
+        "elapsedMs": {
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "mainFile": {
+          "type": "string"
+        },
+        "message": {
+          "description": "Why it failed, when no error among the `diagnostics` says so.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "outcome": {
+          "$ref": "#/$defs/BuildOutcome"
+        }
+      },
+      "required": [
+        "outcome",
+        "mainFile",
+        "diagnostics",
+        "elapsedMs"
+      ],
+      "type": "object"
+    },
+    "BuildStart": {
+      "properties": {
+        "mainFile": {
+          "description": "The main file, as the settings name it when the build starts.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "mainFile"
+      ],
+      "type": "object"
+    },
+    "BuildTrigger": {
+      "description": "Why a build was asked for.",
+      "oneOf": [
+        {
+          "const": "manual",
+          "description": "The user asked for it.",
+          "type": "string"
+        },
+        {
+          "const": "automatic",
+          "description": "The project was opened or changed. Only for projects the user trusts.",
+          "type": "string"
+        }
+      ]
+    },
+    "BuiltPdf": {
+      "additionalProperties": false,
+      "description": "The PDF a build made. It never changes: a build that makes another one has another number.",
+      "properties": {
+        "build": {
+          "description": "The build's number in this project. Later ones are higher.",
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "build"
+      ],
+      "type": "object"
+    },
     "CloseArgs": {
       "additionalProperties": false,
       "properties": {
@@ -83,6 +236,38 @@
       },
       "required": [
         "code",
+        "message"
+      ],
+      "type": "object"
+    },
+    "Diagnostic": {
+      "description": "One error or warning of a build.",
+      "properties": {
+        "file": {
+          "description": "The source file it is about, project-relative. `null` when that isn't known, or it isn't in the\nproject.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "line": {
+          "description": "1-based line in `file`.",
+          "format": "uint32",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "message": {
+          "type": "string"
+        },
+        "severity": {
+          "$ref": "#/$defs/Severity"
+        }
+      },
+      "required": [
+        "severity",
         "message"
       ],
       "type": "object"
@@ -364,6 +549,30 @@
       ],
       "type": "object"
     },
+    "LogArgs": {
+      "additionalProperties": false,
+      "properties": {
+        "log": {
+          "description": "The log that `offset` is in: `log` of the part before, or `null` for the first part.",
+          "format": "uint32",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "offset": {
+          "description": "Where to start: 0, or `next` of the part before.",
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "offset"
+      ],
+      "type": "object"
+    },
     "MoveArgs": {
       "additionalProperties": false,
       "properties": {
@@ -489,6 +698,57 @@
           "type": "object"
         },
         {
+          "description": "`build.start` has begun: its turn has come.",
+          "properties": {
+            "data": {
+              "$ref": "#/$defs/BuildStart"
+            },
+            "kind": {
+              "const": "build.started",
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind",
+            "data"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "`build.start` is done, whether or not the document could be compiled.",
+          "properties": {
+            "data": {
+              "$ref": "#/$defs/BuildReport"
+            },
+            "kind": {
+              "const": "build.finished",
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind",
+            "data"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "`build.start` could not run the build, e.g. without a TeX installation.",
+          "properties": {
+            "data": {
+              "$ref": "#/$defs/CoreError"
+            },
+            "kind": {
+              "const": "build.failed",
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind",
+            "data"
+          ],
+          "type": "object"
+        },
+        {
           "description": "Files may have changed. This says where to look, not what is there, and there may be nothing\nnew: it comes for the app's own changes too, and may come late or more than once.",
           "properties": {
             "data": {
@@ -581,6 +841,13 @@
     "QaCompile": {
       "additionalProperties": false,
       "properties": {
+        "message": {
+          "description": "Why it didn't work out.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
         "status": {
           "$ref": "#/$defs/QaCompileStatus"
         }
@@ -590,11 +857,52 @@
       ],
       "type": "object"
     },
+    "QaCompileArgs": {
+      "additionalProperties": false,
+      "properties": {
+        "wait": {
+          "description": "Answer once this build has ended and its PDF is on screen. `compile` and `diagnostics` in the\nstate are then about this build, also when another one has taken its place.",
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "wait"
+      ],
+      "type": "object"
+    },
     "QaCompileStatus": {
       "oneOf": [
         {
+          "enum": [
+            "succeeded",
+            "failed",
+            "cancelled"
+          ],
+          "type": "string"
+        },
+        {
           "const": "notCompiled",
-          "description": "Nothing has been compiled in this session. The app can't compile yet, so this is the only\nstatus until compiling lands.",
+          "description": "Nothing has been compiled since the project was opened.",
+          "type": "string"
+        },
+        {
+          "const": "building",
+          "description": "Saving files for a build, or building.",
+          "type": "string"
+        },
+        {
+          "const": "timedOut",
+          "description": "Stopped because it took too long.",
+          "type": "string"
+        },
+        {
+          "const": "superseded",
+          "description": "Stopped because a newer build took its place. Only a `compile` that waited is told this.",
+          "type": "string"
+        },
+        {
+          "const": "notRun",
+          "description": "The build could not run: a file couldn't be saved, say, or LaTeX isn't installed.",
           "type": "string"
         }
       ]
@@ -846,7 +1154,7 @@
           "$ref": "#/$defs/QaCompile"
         },
         "diagnostics": {
-          "description": "Compiler errors and warnings. Empty until the app can compile.",
+          "description": "Errors and warnings of the last build that ended by itself.",
           "items": {
             "$ref": "#/$defs/QaDiagnostic"
           },
@@ -1021,6 +1329,36 @@
           "required": [
             "command",
             "args"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "Compile the project, as the Compile button does.",
+          "properties": {
+            "args": {
+              "$ref": "#/$defs/QaCompileArgs"
+            },
+            "command": {
+              "const": "compile",
+              "type": "string"
+            }
+          },
+          "required": [
+            "command",
+            "args"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "Stop the build under way, as the Cancel button does.",
+          "properties": {
+            "command": {
+              "const": "cancelCompile",
+              "type": "string"
+            }
+          },
+          "required": [
+            "command"
           ],
           "type": "object"
         },
@@ -1588,6 +1926,78 @@
         },
         {
           "additionalProperties": false,
+          "description": "Compile the project's main file as it is on disk now, so unsaved changes are saved first. The reply\nonly says that this started; how it goes comes as `build.*` events ([`ProjectEvent`]). An earlier\nbuild that is still running is stopped, and this one starts once that has ended. Fails with\n`forbidden` for an automatic build of a project the user doesn't trust.",
+          "properties": {
+            "args": {
+              "$ref": "#/$defs/BuildArgs"
+            },
+            "command": {
+              "const": "build.start",
+              "type": "string"
+            }
+          },
+          "required": [
+            "command",
+            "args"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "Stop this build, if it is still under way. No event about it comes after the reply.",
+          "properties": {
+            "args": {
+              "$ref": "#/$defs/TaskArgs"
+            },
+            "command": {
+              "const": "build.cancel",
+              "type": "string"
+            }
+          },
+          "required": [
+            "command",
+            "args"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "Read the PDF a build made, as [`WorkspaceInfo`] or [`BuildReport`] names it. The reply is raw\nbytes. Fails with `notFound` once a newer build has replaced it.",
+          "properties": {
+            "args": {
+              "$ref": "#/$defs/BuiltPdf"
+            },
+            "command": {
+              "const": "build.readPdf",
+              "type": "string"
+            }
+          },
+          "required": [
+            "command",
+            "args"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "Read part of everything the last build had to say.",
+          "properties": {
+            "args": {
+              "$ref": "#/$defs/LogArgs"
+            },
+            "command": {
+              "const": "build.readLog",
+              "type": "string"
+            }
+          },
+          "required": [
+            "command",
+            "args"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
           "description": "Take part in closing the app: the host asks the UI before it closes, so unsaved changes can\nbe saved first. See [`CloseStep`].",
           "properties": {
             "args": {
@@ -1736,6 +2146,22 @@
             },
             "kind": {
               "const": "recentProjects",
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind",
+            "data"
+          ],
+          "type": "object"
+        },
+        {
+          "properties": {
+            "data": {
+              "$ref": "#/$defs/BuildLog"
+            },
+            "kind": {
+              "const": "buildLog",
               "type": "string"
             }
           },
@@ -2106,6 +2532,17 @@
           "description": "Whether the user trusts this project's own build settings (see [`crate::trust`]).",
           "type": "boolean"
         },
+        "builtPdf": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/BuiltPdf"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "The last PDF Pendulum made of the main file, to read with `build.readPdf`."
+        },
         "location": {
           "description": "The project folder's absolute path as it was opened (as the recent list records it), to show\nthe user where the project lives.",
           "type": "string"
@@ -2121,7 +2558,7 @@
           "type": "string"
         },
         "pdfFile": {
-          "description": "The compiled PDF for the main file, relative to the build output folder.",
+          "description": "The name of the main file's PDF. Until a build has made one, it is read from where another program\nwould have put it (`file.readPdf`), and need not exist.",
           "type": [
             "string",
             "null"
@@ -2173,7 +2610,7 @@
     }
   },
   "$schema": "https://json-schema.org/draft/2020-12/schema",
-  "description": "Requests the UI may send, the JSON replies and errors it gets back, and the events it is sent about background work. `file.readPdf` replies with raw PDF bytes instead of JSON. In QA builds the host also sends the UI `qaCommand`s, which it answers with `qa.reply`. Generated from crates/pendulum-core; do not edit by hand.",
+  "description": "Requests the UI may send, the JSON replies and errors it gets back, and the events it is sent about background work. `file.readPdf` and `build.readPdf` reply with raw PDF bytes instead of JSON. In QA builds the host also sends the UI `qaCommand`s, which it answers with `qa.reply`. Generated from crates/pendulum-core; do not edit by hand.",
   "properties": {
     "error": {
       "$ref": "#/$defs/CoreError"

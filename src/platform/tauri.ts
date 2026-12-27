@@ -53,6 +53,9 @@ const EVENT_KINDS: Record<ProjectEvent["kind"], true> = {
   "toolchain.progress": true,
   "toolchain.detected": true,
   "toolchain.failed": true,
+  "build.started": true,
+  "build.finished": true,
+  "build.failed": true,
   "files.changed": true,
   "files.watchFailed": true,
 };
@@ -142,6 +145,18 @@ export function createTauriPlatform(invoke: Invoke, diagnostics: DiagnosticsMode
       },
       async detectToolchain(task) {
         expectKind(await call({ command: "toolchain.detect", args: { task } }), "ack");
+      },
+      async startBuild(task, trigger) {
+        expectKind(await call({ command: "build.start", args: { task, trigger } }), "ack");
+      },
+      async cancelBuild(task) {
+        expectKind(await call({ command: "build.cancel", args: { task } }), "ack");
+      },
+      async readBuiltPdf(build) {
+        return expectPdf(await call({ command: "build.readPdf", args: { build } }));
+      },
+      async readBuildLog(log, offset) {
+        return expectKind(await call({ command: "build.readLog", args: { log, offset } }), "buildLog").data;
       },
       onEvent(handler) {
         const listener = ({ detail }: CustomEvent<unknown>) => {

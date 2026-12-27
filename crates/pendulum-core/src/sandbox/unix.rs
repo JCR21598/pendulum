@@ -5,8 +5,8 @@ use std::io;
 use std::os::unix::process::CommandExt;
 use std::process::{Child, Command, Stdio};
 
-/// A command for `job` that leads its own process group, with nothing inherited but its pipes.
-pub fn command(program: &std::path::Path, job: &Job) -> Command {
+/// A command for `job` in the process group `group`, with nothing inherited but its pipes.
+pub fn command(program: &std::path::Path, job: &Job, group: libc::pid_t) -> Command {
     let mut cmd = Command::new(program);
     cmd.env_clear()
         .envs(job.env.iter().map(|(k, v)| (k, v)))
@@ -14,7 +14,7 @@ pub fn command(program: &std::path::Path, job: &Job) -> Command {
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
-        .process_group(0);
+        .process_group(group);
     cmd
 }
 
@@ -42,7 +42,7 @@ pub fn lower(resource: libc::c_int, value: u64) -> io::Result<()> {
     Ok(())
 }
 
-/// Whether the child has exited, leaving it unreaped so its process group id can't be reused.
+/// Whether the child has exited, leaving it unreaped so its process id can't be reused.
 pub fn has_exited(child: &Child) -> io::Result<bool> {
     // SAFETY: siginfo_t is plain data, and all zeros is a valid value for it.
     let mut info: libc::siginfo_t = unsafe { std::mem::zeroed() };
@@ -55,9 +55,4 @@ pub fn has_exited(child: &Child) -> io::Result<bool> {
     }
     // SAFETY: waitid filled `info` in, or left it zeroed when the child is still running.
     Ok(unsafe { info.si_pid() } != 0)
-}
-
-pub fn kill_group(pgid: i32) {
-    // SAFETY: killpg only sends a signal. The group's leader hasn't been reaped, so the id is ours.
-    unsafe { libc::killpg(pgid, libc::SIGKILL) };
 }

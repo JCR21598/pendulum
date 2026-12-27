@@ -56,7 +56,7 @@ Screenshots, window titles and detecting a window that fails to draw are macOS-o
 
 ### Desktop QA smoke
 
-`npm run test:qa` builds the app with the `qa` feature and drives the real window: startup, the QA bridge, editing, saving to disk, two apps side by side, stopping and idle exit. It exits non-zero when the app exits or hangs during startup, when the bridge doesn't answer, or when any assertion fails. On Linux it shares the Rust setup and cache.
+`npm run test:qa` builds the app with the `qa` feature and drives the real window: startup, the QA bridge, editing, saving to disk, compiling (with a stand-in for LaTeX), two apps side by side, stopping and idle exit. It exits non-zero when the app exits or hangs during startup, when the bridge doesn't answer, or when any assertion fails. On Linux it shares the Rust setup and cache.
 
 ### Real TeX correctness
 

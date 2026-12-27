@@ -18,12 +18,10 @@ name = "fake_latexmk"
 path = "src/lib.rs"
 
 [dependencies]
+pendulum-core = { path = "../pendulum-core" }
 serde.workspace = true
 serde_json.workspace = true
 tempfile.workspace = true
 
 [target.'cfg(unix)'.dependencies]
 libc = "0.2"
-
-[dev-dependencies]
-pendulum-core = { path = "../pendulum-core" }

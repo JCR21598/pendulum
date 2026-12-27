@@ -14,10 +14,30 @@ pub const STDOUT_BROKEN_BIB: &str = include_str!("../fixtures/broken-bib.stdout.
 /// Minimal valid PDF payload used by fake-compiler success/warning scenarios.
 pub const MINIMAL_FAKE_PDF: &str = "%PDF-1.4\n1 0 obj<<>>endobj\ntrailer<<>>\n%%EOF\n";
 
+/// A PDF with one empty page and `text` in a comment. Viewers can open it.
+pub fn fake_pdf(text: &str) -> String {
+    let mut pdf = String::from("%PDF-1.4\n");
+    for line in text.lines() {
+        pdf += &format!("%{line}\n");
+    }
+    let objects = [
+        "<</Type/Catalog/Pages 2 0 R>>",
+        "<</Type/Pages/Kids[3 0 R]/Count 1>>",
+        "<</Type/Page/Parent 2 0 R/MediaBox[0 0 200 200]>>",
+    ];
+    let mut table = String::from("xref\n0 4\n0000000000 65535 f \n");
+    for (i, object) in objects.iter().enumerate() {
+        table += &format!("{:010} 00000 n \n", pdf.len());
+        pdf += &format!("{} 0 obj{object}endobj\n", i + 1);
+    }
+    let start = pdf.len();
+    pdf + &table + &format!("trailer<</Size 4/Root 1 0 R>>\nstartxref\n{start}\n%%EOF\n")
+}
+
 /// Configuration read from `fake-latexmk.json` next to the staged `latexmk` binary.
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct FakeScenario {
-    /// Version printed when invoked with `-v` (e.g. `latexmk -norc -v`).
+    /// Version printed when invoked with `-v` (e.g. `latexmk -norc -v`). Without one that is a build too.
     pub version: Option<String>,
     /// Delay in milliseconds before writing outputs and exiting.
     #[serde(default)]
@@ -37,8 +57,22 @@ pub struct FakeScenario {
     /// Hang forever (optionally spawning a child process whose PID is written to `pid_file`).
     #[serde(default)]
     pub hang: bool,
-    /// Path where a hanging child process writes its PID so tests can assert it was killed.
+    /// Path, from the output folder unless it is absolute, where a hanging child process writes its PID
+    /// so tests can assert it was killed.
     pub pid_file: Option<String>,
+    /// Before anything else, wait until this file is there (relative to the folder it runs in, which is
+    /// the project's), so a test decides how long a build takes.
+    #[serde(default)]
+    pub wait_for: Option<String>,
+    /// Make the PDF and its SyncTeX data out of the main file's text, so a test can tell what was built.
+    #[serde(default)]
+    pub pdf_from_main: bool,
+    /// Fail while this file is in the output folder, blaming the `.aux` file in there.
+    #[serde(default)]
+    pub fails_with: Option<String>,
+    /// Print this many KiB to each stream.
+    #[serde(default)]
+    pub chatter_kib: usize,
     /// Path where invocations are appended as JSON lines for assertions.
     pub record_file: Option<String>,
 }
@@ -64,6 +98,11 @@ impl FakeScenario {
         );
         s.output_files.insert("main.pdf".to_string(), MINIMAL_FAKE_PDF.to_string());
         s
+    }
+
+    /// A document that builds into a PDF with the main file's text in it.
+    pub fn document() -> Self {
+        Self { pdf_from_main: true, ..Self::version_only("4.87-fake") }
     }
 
     pub fn typo_command() -> Self {

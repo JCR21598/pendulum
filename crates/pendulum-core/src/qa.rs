@@ -24,6 +24,10 @@ pub enum QaUiCommand {
     Save(QaSaveArgs),
     /// Settle one thing an interrupted session left behind, as the recovery dialog does.
     Recover(QaRecoverArgs),
+    /// Compile the project, as the Compile button does.
+    Compile(QaCompileArgs),
+    /// Stop the build under way, as the Cancel button does.
+    CancelCompile,
     /// Load the workspace again from the core, dropping unsaved changes, and answer once it is
     /// ready. The host sends this after switching the core to another project.
     Reload,
@@ -52,6 +56,14 @@ pub struct QaEditArgs {
 pub struct QaSaveArgs {
     /// The file to save; `null` saves every open file with unsaved changes.
     pub path: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct QaCompileArgs {
+    /// Answer once this build has ended and its PDF is on screen. `compile` and `diagnostics` in the
+    /// state are then about this build, also when another one has taken its place.
+    pub wait: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS, JsonSchema)]
@@ -111,7 +123,7 @@ pub struct QaState {
     pub recovery: Recovery,
     pub toolchain: QaToolchain,
     pub compile: QaCompile,
-    /// Compiler errors and warnings. Empty until the app can compile.
+    /// Errors and warnings of the last build that ended by itself.
     pub diagnostics: Vec<QaDiagnostic>,
     pub pdf: QaPdf,
     pub window: QaWindow,
@@ -151,14 +163,26 @@ pub enum QaToolchainStatus {
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct QaCompile {
     pub status: QaCompileStatus,
+    /// Why it didn't work out.
+    pub message: Option<String>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub enum QaCompileStatus {
-    /// Nothing has been compiled in this session. The app can't compile yet, so this is the only
-    /// status until compiling lands.
+    /// Nothing has been compiled since the project was opened.
     NotCompiled,
+    /// Saving files for a build, or building.
+    Building,
+    Succeeded,
+    Failed,
+    /// Stopped because it took too long.
+    TimedOut,
+    Cancelled,
+    /// Stopped because a newer build took its place. Only a `compile` that waited is told this.
+    Superseded,
+    /// The build could not run: a file couldn't be saved, say, or LaTeX isn't installed.
+    NotRun,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS, JsonSchema)]

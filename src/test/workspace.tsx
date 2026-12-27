@@ -11,7 +11,7 @@ import type { FakeProject } from "./fakeProject";
 /** Timers that never fire during a test, for tests that aren't about autosave. */
 const NO_AUTOSAVE: AutosaveTimings = { saveMs: 2 ** 30, keepMs: 2 ** 30 };
 
-export async function openWorkspace(p: FakeProject, timings = NO_AUTOSAVE): Promise<FakeProject> {
+export async function openWorkspace<P extends FakeProject>(p: P, timings = NO_AUTOSAVE): Promise<P> {
   render(
     <PlatformProvider platform={p.platform}>
       <Workspace timings={timings} />

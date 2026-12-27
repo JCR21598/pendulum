@@ -2,6 +2,7 @@
 //! which hands the raw payload to [`pendulum_core::dispatch::Core`]. All validation and policy
 //! live in the core; this crate only adapts the transport (JSON replies as JSON, PDF bytes raw).
 
+use pendulum_core::builds::BuildStore;
 use pendulum_core::contract::{DiagnosticsReport, Reply, SessionId};
 use pendulum_core::dispatch::{Core, CoreConfig, FolderPicker};
 use pendulum_core::error::{CoreError, ErrorCode};
@@ -171,11 +172,18 @@ pub fn run() {
             if let Some(qa) = &qa {
                 app_data = qa.app_data_dir(); // never the user's own recent projects
             }
+            #[allow(unused_mut)]
+            let mut builds = BuildStore::new(&app_data);
+            #[cfg(feature = "qa")]
+            if let Some(qa) = &qa {
+                builds = builds.with_limits(qa.build_limits());
+            }
             let mut core = Core::new(config)
                 .map_err(|e| format!("the project could not be opened: {e}"))?
                 .with_trust(TrustStore::new(&app_data))
                 .with_recovery(RecoveryStore::new(&app_data))
                 .with_recent(RecentStore::new(&app_data))
+                .with_builds(builds)
                 .with_folder_picker(folder_picker(app.handle().clone()))
                 .with_events(events::sink(app.handle().clone()))
                 .with_close(close_sink.sink(app.handle().clone()));

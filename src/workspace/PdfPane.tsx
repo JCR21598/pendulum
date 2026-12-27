@@ -22,12 +22,16 @@ type State = { status: "loading" } | { status: "error"; message: string } | { st
 /** The PDF preview. Memoized: rendering the workspace around it (tabs, messages) leaves it alone. */
 export const PdfPane = memo(function PdfPane({
   name,
+  note,
   data,
   onReady,
   onError,
   ref,
 }: {
   name: string;
+  /** Shown next to the name: where the PDF is from, say. */
+  note?: string;
+  /** The document. Newer data is taken for a new version of the same one, and opens at the same place. */
   data: Uint8Array;
   /** Called once the first page is on screen. */
   onReady?: (timings: PdfTimings) => void;
@@ -37,6 +41,8 @@ export const PdfPane = memo(function PdfPane({
 }) {
   const scrollRef = useRef<HTMLDivElement>(null);
   const viewerRef = useRef<PdfViewer | null>(null);
+  /** Releases the document on screen. It stays there until the next one can take its place. */
+  const closeRef = useRef<() => void>(() => {});
   const onReadyRef = useRef(onReady);
   const onErrorRef = useRef(onError);
   const [state, setState] = useState<State>({ status: "loading" });
@@ -49,18 +55,24 @@ export const PdfPane = memo(function PdfPane({
 
   useEffect(() => {
     let cancelled = false;
-    let unsubscribe = () => {};
     // Destroying the loading task releases the document whether it is still loading or open.
     const loading = loadPdf(data);
+    let shown = false;
     (async () => {
       const started = performance.now();
       const doc = await loading.promise;
       const openMs = performance.now() - started;
       if (cancelled) return;
-      const viewer = await PdfViewer.create(scrollRef.current!, doc);
-      if (cancelled) return viewer.destroy();
+      const viewer = await PdfViewer.create(scrollRef.current!, doc, { previous: () => viewerRef.current, wanted: () => !cancelled });
+      if (!viewer) return;
+      closeRef.current();
+      shown = true;
       viewerRef.current = viewer;
-      unsubscribe = viewer.onChange(() => setZoom({ scale: viewer.scale, fitWidth: viewer.fitWidth }));
+      closeRef.current = () => {
+        viewer.destroy();
+        void loading.destroy();
+      };
+      viewer.onChange(() => setZoom({ scale: viewer.scale, fitWidth: viewer.fitWidth }));
       setZoom({ scale: viewer.scale, fitWidth: viewer.fitWidth });
       setState({ status: "ready", pages: viewer.pageCount });
       const firstPageMs = await viewer.firstRender;
@@ -68,17 +80,28 @@ export const PdfPane = memo(function PdfPane({
     })().catch((error: unknown) => {
       if (cancelled) return;
       const message = error instanceof Error ? error.message : String(error);
+      if (!shown) {
+        closeRef.current(); // the document from before is out of date
+        closeRef.current = () => {};
+        viewerRef.current = null;
+      }
       setState({ status: "error", message });
       onErrorRef.current?.(message);
     });
     return () => {
       cancelled = true;
-      unsubscribe();
-      viewerRef.current?.destroy();
-      viewerRef.current = null;
-      void loading.destroy();
+      if (!shown) void loading.destroy();
     };
   }, [data]);
+
+  useEffect(
+    () => () => {
+      closeRef.current();
+      closeRef.current = () => {};
+      viewerRef.current = null;
+    },
+    [],
+  );
 
   useImperativeHandle(
     ref,
@@ -127,6 +150,7 @@ export const PdfPane = memo(function PdfPane({
         <h2 id="preview-title" className="pane-title">
           {name}
         </h2>
+        {note && <span className="pane-note">{note}</span>}
         <div className="toolbar" role="toolbar" aria-label="PDF zoom">
           <button type="button" onClick={() => zoomBy(1 / ZOOM_STEP)} aria-label="Zoom out" disabled={!pages}>
             −

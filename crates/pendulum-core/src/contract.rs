@@ -11,6 +11,7 @@
 //! open project comes with the session it is meant for, and is refused with `sessionEnded` once
 //! another project (or the same one again) is open: a path means another file there.
 
+use crate::diagnostics::Diagnostic;
 use crate::error::CoreError;
 use crate::files::MAX_TEXT_BYTES;
 use crate::qa::QaReply;
@@ -132,6 +133,22 @@ pub enum Request {
     /// ([`ProjectEvent`]). An earlier check that is still running is stopped.
     #[serde(rename = "toolchain.detect")]
     ToolchainDetect(TaskArgs),
+    /// Compile the project's main file as it is on disk now, so unsaved changes are saved first. The reply
+    /// only says that this started; how it goes comes as `build.*` events ([`ProjectEvent`]). An earlier
+    /// build that is still running is stopped, and this one starts once that has ended. Fails with
+    /// `forbidden` for an automatic build of a project the user doesn't trust.
+    #[serde(rename = "build.start")]
+    BuildStart(BuildArgs),
+    /// Stop this build, if it is still under way. No event about it comes after the reply.
+    #[serde(rename = "build.cancel")]
+    BuildCancel(TaskArgs),
+    /// Read the PDF a build made, as [`WorkspaceInfo`] or [`BuildReport`] names it. The reply is raw
+    /// bytes. Fails with `notFound` once a newer build has replaced it.
+    #[serde(rename = "build.readPdf")]
+    BuildReadPdf(BuiltPdf),
+    /// Read part of everything the last build had to say.
+    #[serde(rename = "build.readLog")]
+    BuildReadLog(LogArgs),
     /// Take part in closing the app: the host asks the UI before it closes, so unsaved changes can
     /// be saved first. See [`CloseStep`].
     #[serde(rename = "app.close")]
@@ -197,6 +214,41 @@ pub struct TaskArgs {
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS, JsonSchema)]
 #[serde(deny_unknown_fields)]
+pub struct BuildArgs {
+    /// As in [`TaskArgs`].
+    pub task: u32,
+    pub trigger: BuildTrigger,
+}
+
+/// Why a build was asked for.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub enum BuildTrigger {
+    /// The user asked for it.
+    Manual,
+    /// The project was opened or changed. Only for projects the user trusts.
+    Automatic,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct LogArgs {
+    /// The log that `offset` is in: `log` of the part before, or `null` for the first part.
+    pub log: Option<u32>,
+    /// Where to start: 0, or `next` of the part before.
+    pub offset: u32,
+}
+
+/// The PDF a build made. It never changes: a build that makes another one has another number.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct BuiltPdf {
+    /// The build's number in this project. Later ones are higher.
+    pub build: u32,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS, JsonSchema)]
+#[serde(deny_unknown_fields)]
 pub struct CloseArgs {
     pub step: CloseStep,
 }
@@ -234,6 +286,7 @@ pub enum Response {
     Recovery(Recovery),
     Folder(FolderListing),
     RecentProjects(Vec<RecentProject>),
+    BuildLog(BuildLog),
     /// The user closed the folder picker without choosing a folder.
     Cancelled,
     Ack,
@@ -250,8 +303,11 @@ pub struct WorkspaceInfo {
     pub location: String,
     /// The main source file, relative to the project folder; `null` when there is none to use.
     pub main_file: Option<String>,
-    /// The compiled PDF for the main file, relative to the build output folder.
+    /// The name of the main file's PDF. Until a build has made one, it is read from where another program
+    /// would have put it (`file.readPdf`), and need not exist.
     pub pdf_file: Option<String>,
+    /// The last PDF Pendulum made of the main file, to read with `build.readPdf`.
+    pub built_pdf: Option<BuiltPdf>,
     pub settings: ProjectSettings,
     /// Whether the user trusts this project's own build settings (see [`crate::trust`]).
     pub build_trusted: bool,
@@ -332,6 +388,15 @@ pub enum ProjectEvent {
     /// `toolchain.detect` could not be done. A missing or broken installation is not a failure.
     #[serde(rename = "toolchain.failed")]
     ToolchainFailed(CoreError),
+    /// `build.start` has begun: its turn has come.
+    #[serde(rename = "build.started")]
+    BuildStarted(BuildStart),
+    /// `build.start` is done, whether or not the document could be compiled.
+    #[serde(rename = "build.finished")]
+    BuildFinished(BuildReport),
+    /// `build.start` could not run the build, e.g. without a TeX installation.
+    #[serde(rename = "build.failed")]
+    BuildFailed(CoreError),
     /// Files may have changed. This says where to look, not what is there, and there may be nothing
     /// new: it comes for the app's own changes too, and may come late or more than once.
     #[serde(rename = "files.changed")]
@@ -340,6 +405,47 @@ pub enum ProjectEvent {
     /// is looked at now and then instead.
     #[serde(rename = "files.watchFailed")]
     FilesWatchFailed(CoreError),
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct BuildStart {
+    /// The main file, as the settings name it when the build starts.
+    pub main_file: String,
+}
+
+/// How a build went.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct BuildReport {
+    pub outcome: BuildOutcome,
+    pub main_file: String,
+    /// Why it failed, when no error among the `diagnostics` says so.
+    pub message: Option<String>,
+    pub diagnostics: Vec<Diagnostic>,
+    /// The PDF it made, if it succeeded: the same as before if nothing in it changed.
+    pub built: Option<BuiltPdf>,
+    pub elapsed_ms: u32,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub enum BuildOutcome {
+    Succeeded,
+    /// The document has errors, or the build hit a limit other than time.
+    Failed,
+    TimedOut,
+}
+
+/// Part of a build's log.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS, JsonSchema)]
+pub struct BuildLog {
+    /// Which build's log it is. When that isn't the one asked for, a newer build has replaced it, and this
+    /// is the first part of the new one.
+    pub log: u32,
+    pub text: String,
+    /// The offset of the next part; `null` when this is the last one.
+    pub next: Option<u32>,
 }
 
 /// Where to look for changes.
@@ -455,7 +561,9 @@ impl Request {
             | Request::RecoveryRead(_)
             | Request::RecoveryWrite(_)
             | Request::ProjectUpdateSettings(_)
-            | Request::ProjectSetBuildTrust(_) => true,
+            | Request::ProjectSetBuildTrust(_)
+            | Request::BuildStart(_)
+            | Request::BuildCancel(_) => true,
             Request::WorkspaceOpen
             | Request::FileReadText(_)
             | Request::FileReadPdf(_)
@@ -469,6 +577,8 @@ impl Request {
             | Request::ProjectClaim
             | Request::ProjectWatch(_)
             | Request::ToolchainDetect(_)
+            | Request::BuildReadPdf(_)
+            | Request::BuildReadLog(_)
             | Request::AppClose(_)
             | Request::DiagnosticsReport(_)
             | Request::QaReply(_) => false,
@@ -517,6 +627,10 @@ impl Request {
             Request::WorkspaceOpen
             | Request::ProjectWatch(_)
             | Request::ToolchainDetect(_)
+            | Request::BuildStart(_)
+            | Request::BuildCancel(_)
+            | Request::BuildReadPdf(_)
+            | Request::BuildReadLog(_)
             | Request::ProjectSetBuildTrust(_)
             | Request::ProjectChoose
             | Request::ProjectRecent

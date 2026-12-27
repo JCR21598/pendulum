@@ -42,16 +42,16 @@ impl Background {
 }
 
 /// Counts a task as running until its thread is done with it, however that ends.
-struct Running(Arc<Background>);
+struct Counted(Arc<Background>);
 
-impl Running {
+impl Counted {
     fn new(background: &Arc<Background>) -> Self {
         *lock(&background.running) += 1;
         Self(Arc::clone(background))
     }
 }
 
-impl Drop for Running {
+impl Drop for Counted {
     fn drop(&mut self) {
         *lock(&self.0.running) -= 1;
         self.0.done.notify_all();
@@ -64,6 +64,7 @@ pub(crate) enum TaskKind {
     Toolchain,
     /// Doesn't finish by itself.
     Watch,
+    Build,
 }
 
 impl TaskKind {
@@ -72,6 +73,7 @@ impl TaskKind {
         match self {
             TaskKind::Toolchain => ProjectEvent::ToolchainFailed(error),
             TaskKind::Watch => ProjectEvent::FilesWatchFailed(error),
+            TaskKind::Build => ProjectEvent::BuildFailed(error),
         }
     }
 }
@@ -80,7 +82,26 @@ impl TaskKind {
 struct State {
     ended: bool,
     /// The latest task of each kind, until it finishes.
-    tasks: Vec<(TaskKind, CancelToken)>,
+    tasks: Vec<Running>,
+}
+
+struct Running {
+    kind: TaskKind,
+    /// The UI's name for it.
+    number: u32,
+    cancel: CancelToken,
+}
+
+impl State {
+    fn cancel(&mut self, which: impl Fn(&Running) -> bool) {
+        self.tasks.retain(|task| {
+            let cancel = which(task);
+            if cancel {
+                task.cancel.cancel();
+            }
+            !cancel
+        });
+    }
 }
 
 /// One opening of a project. Dropping it ends it.
@@ -120,32 +141,37 @@ impl Session {
             state: Arc::clone(&self.state),
             background: Arc::clone(&self.background),
         };
-        let running = Running::new(&self.background);
+        let counted = Counted::new(&self.background);
         std::thread::Builder::new()
             .name(format!("{kind:?} task"))
             .spawn(move || {
-                let _running = running;
+                let _counted = counted;
                 let result = catch_unwind(AssertUnwindSafe(|| work(&task)))
                     .unwrap_or_else(|_| Err(CoreError::new(ErrorCode::Io, "a background task crashed")));
                 task.finish(result.unwrap_or_else(|error| kind.failed(error)));
             })
             .map_err(|_| CoreError::new(ErrorCode::Io, "a background task could not be started"))?;
         // It can't have sent anything yet: that takes the lock held here.
-        state.tasks.retain(|(other, earlier)| {
-            if *other == kind {
-                earlier.cancel();
-            }
-            *other != kind
-        });
-        state.tasks.push((kind, cancel));
+        state.cancel(|task| task.kind == kind);
+        state.tasks.push(Running { kind, number, cancel });
         Ok(())
+    }
+
+    /// Cancel the task of this kind, if one is running. It sends no event after this returns.
+    pub fn cancel(&self, kind: TaskKind) {
+        lock(&self.state).cancel(|task| task.kind == kind);
+    }
+
+    /// [`Session::cancel`], only if it is the one called `number`: a newer one may have taken its place.
+    pub fn cancel_task(&self, kind: TaskKind, number: u32) {
+        lock(&self.state).cancel(|task| task.kind == kind && task.number == number);
     }
 
     /// Cancel every task. No event is sent for this session after this returns, and none can start.
     pub fn end(&self) {
         let mut state = lock(&self.state);
         state.ended = true;
-        state.tasks.drain(..).for_each(|(_, cancel)| cancel.cancel());
+        state.cancel(|_| true);
     }
 }
 
@@ -175,10 +201,17 @@ impl Task {
         self.send_while(&lock(&self.state), event);
     }
 
+    /// Do `work`, which must be quick, unless the task is cancelled. Cancelling waits for it, so what it
+    /// changes never appears after that.
+    pub fn commit<T>(&self, work: impl FnOnce() -> T) -> Option<T> {
+        let _state = lock(&self.state);
+        (!self.cancel.is_cancelled()).then(work)
+    }
+
     fn finish(&self, event: ProjectEvent) {
         let mut state = lock(&self.state);
         self.send_while(&state, event);
-        state.tasks.retain(|(_, cancel)| !cancel.same(&self.cancel));
+        state.tasks.retain(|task| !task.cancel.same(&self.cancel));
     }
 
     /// Holding the state's lock is what keeps the task from being cancelled halfway.
@@ -299,6 +332,30 @@ mod tests {
         }
         assert!(background.wait_until_idle(LIMIT));
         assert!(events.try_recv().is_err());
+    }
+
+    #[test]
+    fn a_task_commits_nothing_once_it_is_cancelled_and_only_by_its_own_number() {
+        let (background, _events) = background();
+        let session = Session::new(1, Arc::clone(&background));
+        let (go, wait) = channel::<()>();
+        let (tell, committed) = channel();
+        let work = move |task: &Task| {
+            for () in wait {
+                tell.send(task.commit(|| ()).is_some()).unwrap();
+            }
+            Ok(step(9))
+        };
+        session.start(TaskKind::Build, 2, work).unwrap();
+        let commits = || {
+            go.send(()).unwrap();
+            committed.recv_timeout(LIMIT).unwrap()
+        };
+        assert!(commits());
+        session.cancel_task(TaskKind::Build, 1); // late, for the one before
+        assert!(commits());
+        session.cancel_task(TaskKind::Build, 2);
+        assert!(!commits());
     }
 
     #[test]

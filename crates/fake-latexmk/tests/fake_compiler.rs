@@ -4,11 +4,13 @@
 //! paths in milliseconds.
 
 use fake_latexmk::FakeLatexmk;
-use fake_latexmk::diagnostics::{Severity, parse_diagnostics};
 use fake_latexmk::projects::{Category, Engine, Outcome, load_all_projects, stage_project};
 use fake_latexmk::runner::{RunOutcome, is_pid_alive, run_compiler};
 use fake_latexmk::scenario::{FakeScenario, RecordedInvocation};
+use pendulum_core::diagnostics;
 use pendulum_core::process::{Program, ToolchainSearch};
+use pendulum_core::scope::Scope;
+use pendulum_core::toolchain::Severity;
 use pendulum_core::toolchain::{ToolState, detect};
 use std::fs;
 use std::path::Path;
@@ -97,7 +99,7 @@ fn detects_fake_latexmk_through_core_process_policy() {
 fn core_process_policy_times_out_hanging_fake_latexmk() {
     let tmp = tempfile::tempdir().unwrap();
     let pid_file = tmp.path().join("child.pid");
-    let fake = stage(&FakeScenario::never_ends(&pid_file));
+    let fake = stage(&FakeScenario { version: None, ..FakeScenario::never_ends(&pid_file) });
 
     let mut search = ToolchainSearch::new(vec![fake.bin_dir()]);
     search.timeout = Duration::from_millis(200);
@@ -117,7 +119,7 @@ fn core_process_policy_times_out_hanging_fake_latexmk() {
 fn core_process_policy_ends_what_a_cancelled_program_started() {
     let tmp = tempfile::tempdir().unwrap();
     let pid_file = tmp.path().join("child.pid");
-    let fake = stage(&FakeScenario::never_ends(&pid_file));
+    let fake = stage(&FakeScenario { version: None, ..FakeScenario::never_ends(&pid_file) });
     let search = ToolchainSearch::new(vec![fake.bin_dir()]);
 
     thread::scope(|threads| {
@@ -174,7 +176,8 @@ fn fake_compiler_replays_saved_error_and_warning_scenarios() {
 
         let log = fs::read_to_string(outdir.join("main.log")).unwrap_or_default();
         let blg = fs::read_to_string(outdir.join("main.blg")).unwrap_or_default();
-        let diags = parse_diagnostics(&log, &blg, &stdout, "main.tex", Some(work.path()));
+        let sources = Scope::new(work.path()).unwrap();
+        let diags = diagnostics::parse(&log, &blg, &stdout, work.path(), Some(&sources));
 
         if project.expected.outcome == Outcome::Success {
             assert!(diags.iter().all(|d| d.severity != Severity::Error), "{name}: unexpected errors: {diags:#?}");
@@ -192,7 +195,7 @@ fn fake_compiler_replays_saved_error_and_warning_scenarios() {
         for exp in &project.expected.expect_diagnostics {
             assert!(
                 diags.iter().any(|d| d.severity == exp.severity
-                    && d.file == exp.file
+                    && d.file.as_ref() == Some(&exp.file)
                     && d.line == exp.line
                     && d.message.contains(&exp.message_contains)),
                 "{name}: expected {exp:?} in {diags:#?}"
@@ -283,7 +286,7 @@ fn fake_compiler_cancel_kills_process_tree_without_strays() {
 
 #[test]
 fn bad_reference_has_two_warnings_not_errors() {
-    let diags = parse_diagnostics(fake_latexmk::scenario::LOG_BAD_REFERENCE, "", "", "main.tex", None);
+    let diags = diagnostics::parse(fake_latexmk::scenario::LOG_BAD_REFERENCE, "", "", Path::new("/project"), None);
     assert_eq!(diags.len(), 2);
     assert!(diags.iter().all(|d| d.severity == Severity::Warning));
 }

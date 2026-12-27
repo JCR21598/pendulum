@@ -3,9 +3,9 @@
 import { act, cleanup, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { PlatformProvider } from "../platform/context";
-import type { QaReply, QaUiCommand } from "../platform/bindings";
+import type { BuildReport, QaReply, QaUiCommand } from "../platform/bindings";
 import { PlatformError } from "../platform/platform";
-import { type FakePlatform, fakePlatform, SAMPLE_SOURCE, sampleWorkspace, versionOf } from "../test/fakePlatform";
+import { type FakePlatform, fakePlatform, SAMPLE_SOURCE, sampleBuild, sampleWorkspace, versionOf } from "../test/fakePlatform";
 import { Workspace } from "../workspace/Workspace";
 
 const viewer = vi.hoisted(() => ({
@@ -101,7 +101,7 @@ describe("QA bridge", () => {
       unsavedChanges: false,
       recovery: { edits: [], stranded: [] },
       toolchain: { status: "checked" },
-      compile: { status: "notCompiled" },
+      compile: { status: "notCompiled", message: null },
       diagnostics: [],
       pdf: { status: "ready", file: "main.pdf", pages: 31, currentPage: 4, message: null },
       window: { visible: true, rendering: true },
@@ -194,6 +194,59 @@ describe("QA bridge", () => {
     await send({ command: "edit", args: { path: "main.tex", line: 1, text: "x" } });
     expect((await send({ command: "save", args: { path: "main.tex" } })).error?.code).toBe("pathRejected");
     expect((await send({ command: "save", args: { path: "other.tex" } })).error?.code).toBe("invalidRequest");
+  });
+
+  it("compiles and waits for that build's result and PDF", async () => {
+    const error = { severity: "error" as const, message: "Undefined control sequence.", file: "main.tex", line: 3 };
+    const reports: Partial<BuildReport>[] = [{}, { outcome: "failed", built: null, diagnostics: [error] }, { outcome: "timedOut", built: null, message: "Too long." }];
+    const { send, readyState, writeText } = qaPlatform({ build: async () => sampleBuild(reports.shift()) });
+    await readyState();
+    await send({ command: "edit", args: { path: "main.tex", line: 3, text: "Edited" } });
+    const compile = async () => (await send({ command: "compile", args: { wait: true } })).state!;
+    expect(await compile()).toMatchObject({
+      compile: { status: "succeeded", message: null },
+      diagnostics: [],
+      unsavedChanges: false,
+      workspace: { builtPdf: { build: 1 } },
+      pdf: { status: "ready" },
+    });
+    expect(writeText).toHaveBeenCalledTimes(1);
+    expect(await compile()).toMatchObject({
+      compile: { status: "failed", message: "main.tex, line 3: Undefined control sequence." },
+      diagnostics: [error],
+      pdf: { status: "ready" }, // the one from before
+    });
+    expect(await compile()).toMatchObject({ compile: { status: "timedOut", message: "Too long." }, diagnostics: [] });
+  });
+
+  it("tells a build that was cancelled or replaced from one that failed", async () => {
+    const ends: Array<(report: BuildReport) => void> = [];
+    const { send, readyState } = qaPlatform({ build: () => new Promise((resolve) => ends.push(resolve)) });
+    await readyState();
+    const wait = { command: "compile", args: { wait: true } } as const;
+    const first = send(wait);
+    await waitFor(() => expect(ends).toHaveLength(1));
+    await send({ command: "edit", args: { path: "main.tex", line: 3, text: "Edited" } });
+    const { state } = await send({ command: "compile", args: { wait: false } });
+    expect(state!.compile.status).toBe("building");
+    expect((await first).state!.compile).toEqual({ status: "superseded", message: null });
+
+    const second = send(wait); // the same build: nothing changed since
+    await waitFor(() => expect(ends).toHaveLength(2));
+    await send({ command: "cancelCompile" });
+    expect((await second).state!.compile).toEqual({ status: "cancelled", message: null });
+  });
+
+  it("says why a build couldn't run", async () => {
+    const { send, readyState } = qaPlatform({
+      writeText: async () => {
+        throw new PlatformError("permissionDenied", "permission denied");
+      },
+    });
+    await readyState();
+    await send({ command: "edit", args: { path: "main.tex", line: 3, text: "Edited" } });
+    const { state } = await send({ command: "compile", args: { wait: true } });
+    expect(state!.compile).toMatchObject({ status: "notRun", message: expect.stringContaining("main.tex couldn't be saved") });
   });
 
   it("reloads the workspace, dropping unsaved edits", async () => {

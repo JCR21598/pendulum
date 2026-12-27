@@ -136,7 +136,7 @@ describe("Compile settings", () => {
     });
     renderWorkspace(fakePlatform({ setBuildTrust }));
     const dialog = await openSettings();
-    const trust = within(dialog).getByRole<HTMLInputElement>("checkbox");
+    const trust = within(dialog).getByRole<HTMLInputElement>("checkbox", { name: /Trust this project/ });
     await userEvent.click(trust);
     expect((await within(dialog).findByRole("alert")).textContent).toContain("could not be saved");
     expect(trust.checked).toBe(false);

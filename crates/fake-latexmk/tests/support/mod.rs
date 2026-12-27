@@ -1,5 +1,9 @@
 //! Builds test projects the way the app does: its latexmk command, inside its sandbox.
 
+#![allow(dead_code)] // each test file uses a part of it
+
+pub mod app;
+
 use fake_latexmk::projects::{Engine as ProjectEngine, mirror_subdirs};
 use pendulum_core::build::{self, Build, TexInstallation};
 use pendulum_core::process::ToolchainSearch;
@@ -48,6 +52,7 @@ pub fn build(project: &Path, main: &str, engine: ProjectEngine, trust_settings: 
         },
         bibliography: Bibliography::Auto,
         trust_settings,
+        afresh: false,
         output: folders.output.clone(),
         cache: folders.cache.clone(),
     }

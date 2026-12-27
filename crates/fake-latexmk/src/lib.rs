@@ -3,7 +3,6 @@
 //! This crate is never a runtime dependency of `pendulum-core` or `pendulum-desktop`, so it is
 //! excluded from release builds.
 
-pub mod diagnostics;
 pub mod projects;
 pub mod runner;
 pub mod scenario;
@@ -42,6 +41,16 @@ impl FakeLatexmk {
     pub fn stage(scenario: &FakeScenario) -> io::Result<Self> {
         let bin = find_fake_binary()?;
         Self::stage_from(&bin, scenario)
+    }
+
+    /// Stage a whole TeX installation around the fake `latexmk`, enough for the app to find and use it.
+    pub fn stage_installation_from(source_bin: &Path, scenario: &FakeScenario) -> io::Result<Self> {
+        let staged = Self::stage_from(source_bin, scenario)?;
+        for name in ["pdflatex", "xelatex", "lualatex", "kpsewhich"] {
+            let name = format!("{name}{}", std::env::consts::EXE_SUFFIX);
+            stage_executable(source_bin, &staged.dir.path().join(name))?;
+        }
+        Ok(staged)
     }
 
     /// Replace the staged scenario JSON without re-copying the binary.

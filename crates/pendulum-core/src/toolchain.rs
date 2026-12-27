@@ -273,12 +273,18 @@ impl Toolchain {
     /// Check that builds with this installation can be isolated, by trying the sandbox and finding
     /// the folders to open to it.
     pub fn check_isolation(&self, search: &ToolchainSearch) -> Result<(), CoreError> {
+        self.isolate(search).map(drop)
+    }
+
+    /// [`Self::check_isolation`], returning what builds need of the installation, if it can build.
+    pub(crate) fn isolate(&self, search: &ToolchainSearch) -> Result<Option<TexInstallation>, CoreError> {
         sandbox::check_until(search.cancel.flag())?;
-        if self.ready(Program::Latexmk) {
-            let tex = TexInstallation::locate(self, search)?;
-            sandbox::check_programs(&tex.folders)?;
+        if !self.ready(Program::Latexmk) {
+            return Ok(None);
         }
-        Ok(())
+        let tex = TexInstallation::locate(self, search)?;
+        sandbox::check_programs(&tex.folders)?;
+        Ok(Some(tex))
     }
 
     /// Whether the engines come from MiKTeX, which the sandbox doesn't support yet: it installs

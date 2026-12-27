@@ -1,8 +1,9 @@
 //! The single entry point for every transport: validate a request, run it, return a typed reply.
 
+use crate::builds::{BuildRequest, BuildStore, needs_trust, pdf_for};
 use crate::contract::{
-    CloseStep, DiagnosticsReport, FolderEntry, FolderListing, ProjectChanges, ProjectEvent, Recovery, Reply, Request,
-    Response, SessionId, TextFile, ToolchainProgress, WorkspaceInfo, WrittenFile, parse_request,
+    BuildTrigger, CloseStep, DiagnosticsReport, FolderEntry, FolderListing, ProjectChanges, ProjectEvent, Recovery,
+    Reply, Request, Response, SessionId, TextFile, ToolchainProgress, WorkspaceInfo, WrittenFile, parse_request,
 };
 use crate::error::{CoreError, ErrorCode};
 use crate::files::{MAX_PDF_BYTES, MAX_TEXT_BYTES, read_pdf, read_text, version_of, write_text};
@@ -88,28 +89,24 @@ impl Project {
 
     /// The workspace as it is on disk now. Settings are read each time, so a rename or an edit to
     /// `pendulum.json` shows up in the next reply.
-    fn info(&self, trust: Option<&TrustStore>, read_only: bool) -> WorkspaceInfo {
+    fn info(&self, trust: Option<&TrustStore>, builds: Option<&BuildStore>, read_only: bool) -> WorkspaceInfo {
         let settings = settings::load(&self.sources, self.config.main_file.as_deref());
         let pdf_file = settings.main_file.as_deref().map(pdf_for);
+        let built_pdf = builds.zip(settings.main_file.as_deref());
+        let built_pdf = built_pdf.and_then(|(builds, main)| builds.project(&self.sources).latest(main));
         WorkspaceInfo {
             session: self.session.id(),
             name: self.config.name.clone(),
             location: self.config.project_root.to_string_lossy().into_owned(),
             main_file: settings.main_file.clone(),
             pdf_file,
+            built_pdf,
             settings,
             build_trusted: trust.is_some_and(|store| store.is_trusted(&self.config.project_root)),
             read_only,
             autosave: self.config.autosave,
         }
     }
-}
-
-/// latexmk writes `<stem>.pdf` into the folder it runs in, whatever folder the main file is in.
-fn pdf_for(main_file: &str) -> String {
-    let name = main_file.rsplit('/').next().unwrap_or(main_file);
-    let stem = name.len().checked_sub(4).filter(|&i| name.is_char_boundary(i)).map_or(name, |i| &name[..i]);
-    format!("{stem}.pdf")
 }
 
 pub struct Core {
@@ -125,6 +122,7 @@ pub struct Core {
     trust: Option<TrustStore>,
     recovery: Option<RecoveryStore>,
     owners: Option<Owners>,
+    builds: Option<Arc<BuildStore>>,
     /// Serializes changes to the project's files. `pendulum.json` is read, changed and written
     /// whole, and a save must not land halfway through a move or trash of the same file: its last
     /// step would bring the file back under its old name.
@@ -147,6 +145,7 @@ impl Core {
             trust: None,
             recovery: None,
             owners: None,
+            builds: None,
             changes: Mutex::new(()),
             trash: Box::new(os_trash),
         })
@@ -202,6 +201,12 @@ impl Core {
         self
     }
 
+    /// Keep builds in an app data folder, and enable building.
+    pub fn with_builds(mut self, store: BuildStore) -> Self {
+        self.builds = Some(Arc::new(store));
+        self
+    }
+
     /// Leave a project that another running app has open to that one: it is read-only here. Without
     /// this, every project can be changed.
     pub fn with_owners(mut self, owners: Owners) -> Self {
@@ -250,7 +255,7 @@ impl Core {
     }
 
     fn info(&self, project: &Project) -> WorkspaceInfo {
-        project.info(self.trust.as_ref(), self.is_read_only(project))
+        project.info(self.trust.as_ref(), self.builds.as_deref(), self.is_read_only(project))
     }
 
     fn is_read_only(&self, project: &Project) -> bool {
@@ -436,6 +441,9 @@ impl Core {
                     .ok_or_else(|| CoreError::new(ErrorCode::Forbidden, "build trust can't be changed here"))?;
                 let project = self.project_in(session)?;
                 store.set(&project.config.project_root, args.trusted)?;
+                if !args.trusted {
+                    project.session.cancel(TaskKind::Build); // it may be running the project's own programs
+                }
                 json(Response::Workspace(self.info(&project)))
             }
             Request::ProjectWatch(args) => {
@@ -453,9 +461,42 @@ impl Core {
                 let project = self.project_in(session)?;
                 let settings = settings::load(&project.sources, project.config.main_file.as_deref());
                 let search = project.config.toolchain.clone();
-                let work = move |task: &Task| Ok(detect_toolchain(task, search, &settings));
+                let builds = self.builds.clone();
+                let work = move |task: &Task| Ok(detect_toolchain(task, search, &settings, builds.as_deref()));
                 project.session.start(TaskKind::Toolchain, args.task, work)?;
                 json(Response::Ack)
+            }
+            Request::BuildStart(args) => {
+                let project = self.project_in(session)?;
+                let request = BuildRequest {
+                    store: Arc::clone(self.build_store()?),
+                    ownership: project.ownership.get().cloned(),
+                    project: project.sources.root().to_path_buf(),
+                    main_file: project.config.main_file.clone(),
+                    trust: self.trust.clone(),
+                    trigger: args.trigger,
+                    toolchain: project.config.toolchain.clone(),
+                };
+                // Again when it is its turn; this one leaves a build that is running alone.
+                if args.trigger == BuildTrigger::Automatic
+                    && !self.trust.as_ref().is_some_and(|trust| trust.is_trusted(&project.config.project_root))
+                {
+                    return Err(needs_trust());
+                }
+                project.session.start(TaskKind::Build, args.task, move |task: &Task| request.run(task))?;
+                json(Response::Ack)
+            }
+            Request::BuildCancel(args) => {
+                self.project_in(session)?.session.cancel_task(TaskKind::Build, args.task);
+                json(Response::Ack)
+            }
+            Request::BuildReadPdf(pdf) => {
+                let project = self.project_in(session)?;
+                Ok(Reply::Bytes(self.build_store()?.project(&project.sources).read_pdf(pdf.build)?))
+            }
+            Request::BuildReadLog(args) => {
+                let project = self.project_in(session)?;
+                json(Response::BuildLog(self.build_store()?.project(&project.sources).read_log(args.log, args.offset)?))
             }
             Request::AppClose(args) => {
                 let sink = self
@@ -485,6 +526,10 @@ impl Core {
         self.changes.lock().unwrap_or_else(|e| e.into_inner())
     }
 
+    fn build_store(&self) -> Result<&Arc<BuildStore>, CoreError> {
+        self.builds.as_ref().ok_or_else(|| CoreError::new(ErrorCode::Forbidden, "builds are not available"))
+    }
+
     fn recovery_store(&self) -> Result<&RecoveryStore, CoreError> {
         self.recovery.as_ref().ok_or_else(|| CoreError::new(ErrorCode::Forbidden, "recovery is not available"))
     }
@@ -499,13 +544,22 @@ fn read_only() -> CoreError {
 }
 
 /// What `toolchain.detect` does in the background.
-fn detect_toolchain(task: &Task, mut search: ToolchainSearch, settings: &ProjectSettings) -> ProjectEvent {
+fn detect_toolchain(
+    task: &Task,
+    mut search: ToolchainSearch,
+    settings: &ProjectSettings,
+    builds: Option<&BuildStore>,
+) -> ProjectEvent {
     search.cancel = task.cancel_token().clone();
     let found = toolchain::detect_with(&search, &|checked, total| {
         task.send(ProjectEvent::ToolchainProgress(ToolchainProgress { checked, total }));
     });
-    let isolation = found.check_isolation(&search);
-    ProjectEvent::ToolchainDetected(found.status(settings, &isolation))
+    let isolation = found.isolate(&search);
+    // What a cancelled search found out is only half of it.
+    if let Some(builds) = builds.filter(|_| !search.cancel.is_cancelled()) {
+        builds.found(&found, isolation.as_ref().ok().and_then(Option::as_ref));
+    }
+    ProjectEvent::ToolchainDetected(found.status(settings, &isolation.map(drop)))
 }
 
 /// The main file, at its real location, if `pendulum.json` names it (rather than it being the

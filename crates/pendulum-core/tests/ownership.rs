@@ -171,6 +171,7 @@ fn requests() -> Vec<Value> {
     let args = json!({
         "id": id, "path": "main.tex", "text": "new", "version": version, "from": "main.tex", "to": "new.tex",
         "trusted": true, "task": 1, "step": "ready", "mainFile": null, "engine": "lualatex", "bibliography": null,
+        "trigger": "manual", "build": 1, "offset": 0,
     });
     variants
         .iter()
@@ -206,7 +207,7 @@ fn nothing_that_changes_a_project_works_without_owning_it() {
         assert_eq!(read_only, parsed.needs_ownership() || parsed == Request::ProjectClaim, "{parsed:?}");
         refused.extend(read_only.then_some(parsed));
     }
-    assert_eq!(refused.len(), 13);
+    assert_eq!(refused.len(), 15);
     assert_eq!(info(&second), before);
     let names: Vec<_> = fs::read_dir(dir.path()).unwrap().map(|e| e.unwrap().file_name()).collect();
     assert_eq!(names, ["main.tex"]);

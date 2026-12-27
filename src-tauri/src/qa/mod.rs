@@ -14,7 +14,10 @@ mod macos;
 use pendulum_core::dispatch::{Core, CoreConfig, QaSink};
 use pendulum_core::error::CoreError;
 use pendulum_core::process::ToolchainSearch;
-use pendulum_core::qa::{QaEditArgs, QaRecoverArgs, QaReply, QaSaveArgs, QaState, QaStateArgs, QaUiCommand};
+use pendulum_core::qa::{
+    QaCompileArgs, QaEditArgs, QaRecoverArgs, QaReply, QaSaveArgs, QaState, QaStateArgs, QaUiCommand,
+};
+use pendulum_core::sandbox::Limits;
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use std::io::{BufRead, BufReader, Read, Write};
@@ -30,6 +33,8 @@ use tauri::{AppHandle, Manager, WebviewWindow, WebviewWindowBuilder, Wry};
 const UI_TIMEOUT: Duration = Duration::from_secs(20);
 /// Opening a project reloads the workspace, including the PDF's first page.
 const OPEN_TIMEOUT: Duration = Duration::from_secs(90);
+/// How much longer than a build may take the app gets to save files before it, and show the PDF after it.
+const COMPILE_MARGIN: Duration = Duration::from_secs(60);
 /// The main window's width, as `lib.rs` builds it.
 const WIDTH: f64 = 1280.0;
 /// Largest request line accepted from a client: an edit can carry a long line of text.
@@ -61,6 +66,8 @@ pub struct QaSettings {
     pub window: WindowMode,
     /// The app exits after this long without a QA command.
     pub idle: Duration,
+    /// How long a build may take, if not as long as usual.
+    pub build_limit: Option<Duration>,
     /// The project to open first, if not the bundled sample.
     pub project: Option<PathBuf>,
 }
@@ -93,9 +100,21 @@ impl QaSettings {
             None => Duration::from_secs(30 * 60),
             Some(secs) => Duration::from_secs(secs.parse().map_err(|_| "PENDULUM_QA_IDLE_SECS must be a number")?),
         };
+        let build_limit = match var("PENDULUM_QA_BUILD_LIMIT_SECS").filter(|secs| !secs.is_empty()) {
+            None => None,
+            Some(secs) => {
+                let secs = secs.parse().map_err(|_| "PENDULUM_QA_BUILD_LIMIT_SECS must be a number")?;
+                Some(Duration::from_secs(secs))
+            }
+        };
         let branch = var("PENDULUM_QA_BRANCH").filter(|b| !b.is_empty()).unwrap_or_else(|| "unknown branch".into());
         let project = var("PENDULUM_QA_PROJECT").filter(|p| !p.is_empty()).map(PathBuf::from);
-        Ok(Some(Self { run_dir, token, branch, window, idle, project }))
+        Ok(Some(Self { run_dir, token, branch, window, idle, build_limit, project }))
+    }
+
+    pub fn build_limits(&self) -> Limits {
+        let usual = Limits::default();
+        Limits { time: self.build_limit.unwrap_or(usual.time), ..usual }
     }
 
     /// The window title: "QA" and the branch, so parallel runs from different checkouts can be told apart.
@@ -244,7 +263,8 @@ impl Bridge {
     ) -> Result<QaState, QaError> {
         let id = self.next_id.fetch_add(1, Ordering::Relaxed).wrapping_add(1);
         let (sender, receiver) = sync_channel(1);
-        let changes = !matches!(command, QaUiCommand::State(_));
+        // What a build saves first carries its session, so the core refuses it once that is over.
+        let changes = !matches!(command, QaUiCommand::State(_) | QaUiCommand::Compile(_) | QaUiCommand::CancelCompile);
         self.pending.lock().unwrap_or_else(|e| e.into_inner()).insert(id, Pending { reply: sender, changes });
         let forget = || self.pending.lock().unwrap_or_else(|e| e.into_inner()).remove(&id);
         let json = serde_json::to_string(command).map_err(|e| QaError::new("io", e.to_string()))?;
@@ -273,9 +293,11 @@ impl Bridge {
 
 /// Wait for the commands before this one to finish, so a project switch never lands in the middle of
 /// an edit or save. `ping` and `stop` don't wait, so a stuck app can still be inspected and stopped.
+/// Nor do the commands about compiling: one can wait for minutes, and others are what cancels it or takes
+/// its place.
 fn take_turn<'a>(turns: &'a Mutex<()>, command: &QaCommand) -> Option<MutexGuard<'a, ()>> {
     match command {
-        QaCommand::Ping | QaCommand::Stop => None,
+        QaCommand::Ping | QaCommand::Stop | QaCommand::Compile(_) | QaCommand::CancelCompile => None,
         _ => Some(turns.lock().unwrap_or_else(|e| e.into_inner())),
     }
 }
@@ -316,6 +338,8 @@ enum QaCommand {
     Save(QaSaveArgs),
     /// Settle something the recovery dialog offers.
     Recover(QaRecoverArgs),
+    Compile(QaCompileArgs),
+    CancelCompile,
     /// Switch to another project folder and wait until it is on screen.
     Open(OpenArgs),
     /// Save a PNG of the web view.
@@ -469,6 +493,11 @@ impl Server {
             QaCommand::Edit(args) => json(self.ask(&QaUiCommand::Edit(args), UI_TIMEOUT)?),
             QaCommand::Save(args) => json(self.ask(&QaUiCommand::Save(args), UI_TIMEOUT)?),
             QaCommand::Recover(args) => json(self.ask(&QaUiCommand::Recover(args), UI_TIMEOUT)?),
+            QaCommand::Compile(args) => {
+                let timeout = if args.wait { self.settings.build_limits().time + COMPILE_MARGIN } else { UI_TIMEOUT };
+                json(self.ask(&QaUiCommand::Compile(args), timeout)?)
+            }
+            QaCommand::CancelCompile => json(self.ask(&QaUiCommand::CancelCompile, UI_TIMEOUT)?),
             QaCommand::Open(args) => {
                 let config = project_config(Path::new(&args.dir), args.main.as_deref())?;
                 ensure_settled(&self.bridge)?;
@@ -562,7 +591,7 @@ mod tests {
             unsaved_changes: false,
             recovery: Recovery { edits: vec![], stranded: vec![] },
             toolchain: QaToolchain { status: QaToolchainStatus::Checking },
-            compile: QaCompile { status: QaCompileStatus::NotCompiled },
+            compile: QaCompile { status: QaCompileStatus::NotCompiled, message: None },
             diagnostics: vec![],
             pdf: QaPdf { status: QaPdfStatus::Loading, file: None, pages: 0, current_page: 0, message: None },
             window: QaWindow { visible: true, rendering: true },
@@ -646,7 +675,12 @@ mod tests {
         let save = take_turn(&turns, &command(r#"{"token":"t","command":"save","args":{"path":null}}"#));
         assert!(save.is_some());
         assert!(turns.try_lock().is_err(), "an open would wait here");
-        for free in [r#"{"token":"t","command":"ping"}"#, r#"{"token":"t","command":"stop"}"#] {
+        for free in [
+            r#"{"token":"t","command":"ping"}"#,
+            r#"{"token":"t","command":"stop"}"#,
+            r#"{"token":"t","command":"compile","args":{"wait":true}}"#,
+            r#"{"token":"t","command":"cancelCompile"}"#,
+        ] {
             assert!(take_turn(&turns, &command(free)).is_none(), "{free} must not wait");
         }
         drop(save);
@@ -676,6 +710,9 @@ mod tests {
         assert_eq!(settings.window, default);
         assert_eq!(settings.app_data_dir(), run.path().join("app-data"));
         assert_eq!(settings.idle, Duration::from_secs(1800));
+        assert_eq!(settings.build_limits(), Limits::default());
+        let brief = QaSettings::from_vars(vars(&[("PENDULUM_QA_BUILD_LIMIT_SECS", "3")])).unwrap().unwrap();
+        assert_eq!(brief.build_limits().time, Duration::from_secs(3));
 
         let visible = QaSettings::from_vars(vars(&[("PENDULUM_QA_WINDOW", "visible")])).unwrap().unwrap();
         assert_eq!(visible.window, WindowMode::Visible);

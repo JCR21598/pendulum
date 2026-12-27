@@ -56,6 +56,17 @@ export async function openPdf(data: Uint8Array, options: OpenOptions = {}): Prom
   return loadPdf(data, options).promise;
 }
 
+/** A place in a document, for going back to it in a newer version of the same one. */
+export interface PdfPlace {
+  /** 1-based. */
+  page: number;
+  /** How far down that page the top of the preview is, as a share of its height. */
+  offset: number;
+  left: number;
+  scale: number;
+  fitWidth: boolean;
+}
+
 interface PageSlot {
   index: number;
   page: PDFPageProxy;
@@ -118,8 +129,19 @@ export class PdfViewer {
     this.#resize.observe(container);
   }
 
-  static async create(container: HTMLElement, doc: PDFDocumentProxy): Promise<PdfViewer> {
+  /**
+   * Show `doc` in `container`. In place of `previous`, an earlier version of the same document, it opens
+   * at the same place and zoom, and the pages in view stay until the new ones are drawn. Resolves `null`,
+   * and shows nothing, if it is no longer `wanted` once it could be shown.
+   */
+  static async create(
+    container: HTMLElement,
+    doc: PDFDocumentProxy,
+    { previous, wanted = () => true }: { previous?: () => PdfViewer | null; wanted?: () => boolean } = {},
+  ): Promise<PdfViewer | null> {
     const pages = await Promise.all(Array.from({ length: doc.numPages }, (_, i) => doc.getPage(i + 1)));
+    if (!wanted()) return null;
+    const before = previous?.();
     const pagesEl = document.createElement("div");
     pagesEl.className = "pdf-pages";
     const slots = pages.map((page, index): PageSlot => {
@@ -132,9 +154,13 @@ export class PdfViewer {
       pagesEl.append(element);
       return { index, page, width, height, element, canvas: null, renderedScale: null, failedScale: null, task: null, pending: null };
     });
+    const place = before?.place;
     container.replaceChildren(pagesEl);
     const viewer = new PdfViewer(container, slots, pagesEl);
-    viewer.#applyScale(viewer.#fitWidthScale());
+    if (before) viewer.#borrow(before);
+    viewer.#fitWidth = place?.fitWidth ?? true;
+    viewer.#applyScale(place && !place.fitWidth ? place.scale : viewer.#fitWidthScale());
+    if (place) viewer.#goTo(place);
     return viewer;
   }
 
@@ -156,6 +182,14 @@ export class PdfViewer {
     const top = this.#container.getBoundingClientRect().top;
     const slot = this.#slots.find((s) => s.element.getBoundingClientRect().bottom > top + 1);
     return slot ? slot.index + 1 : this.pageCount;
+  }
+
+  get place(): PdfPlace {
+    const page = this.currentPage;
+    const { top } = this.#container.getBoundingClientRect();
+    const box = this.#slots[page - 1]?.element.getBoundingClientRect();
+    const offset = box && box.height > 0 ? (top - box.top) / box.height : 0;
+    return { page, offset, left: this.#container.scrollLeft, scale: this.#scale, fitWidth: this.#fitWidth };
   }
 
   /** Subscribe to scale changes. Returns an unsubscribe function. */
@@ -181,7 +215,7 @@ export class PdfViewer {
 
   scrollToPage(pageNumber: number) {
     const slot = this.#slots[pageNumber - 1];
-    if (slot) this.#container.scrollTop = slot.element.offsetTop - PAGE_GAP_PX;
+    if (slot) this.#container.scrollTop = this.#topOf(slot) - PAGE_GAP_PX;
   }
 
   /** Render one page at the current scale now (cache hits return 0). Used by measurement runs. */
@@ -206,6 +240,30 @@ export class PdfViewer {
     }
     this.#listeners.clear();
     this.#pagesEl.remove();
+  }
+
+  /** How far down in the preview a page starts, wherever the preview itself is in the window. */
+  #topOf({ element }: PageSlot): number {
+    return element.getBoundingClientRect().top - this.#container.getBoundingClientRect().top + this.#container.scrollTop;
+  }
+
+  /** Scroll to `place`, or to the end if the document has become shorter than that. */
+  #goTo({ page, offset, left }: PdfPlace) {
+    const slot = this.#slots[page - 1];
+    this.#container.scrollTop = slot ? this.#topOf(slot) + offset * slot.element.getBoundingClientRect().height : this.#container.scrollHeight;
+    this.#container.scrollLeft = left;
+  }
+
+  /** Show what `previous` has drawn of the pages in view, until they are drawn anew. */
+  #borrow(previous: PdfViewer) {
+    for (const index of previous.#visible) {
+      const [from, to] = [previous.#slots[index]!, this.#slots[index]];
+      if (!to || !from.canvas || from.width !== to.width || from.height !== to.height) continue;
+      to.canvas = from.canvas;
+      to.element.append(from.canvas);
+      from.canvas = null;
+      from.renderedScale = null;
+    }
   }
 
   #fitWidthScale(): number {

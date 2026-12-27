@@ -12,7 +12,7 @@ use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
 use std::os::unix::ffi::OsStrExt;
 use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
-use std::process::{Child, ChildStderr, ChildStdout};
+use std::process::{Child, ChildStderr, ChildStdout, Command, Stdio};
 use std::time::{Duration, Instant};
 
 /// Runtime libraries and programs every build may read and run. Missing ones are skipped.
@@ -340,6 +340,7 @@ fn filter(arch: u32) -> Vec<libc::sock_filter> {
 
 pub struct Tree {
     child: Child,
+    watchdog: Watchdog,
 }
 
 impl Tree {
@@ -350,7 +351,8 @@ impl Tree {
         })?;
         let mut program = filter(ARCH.expect("check_support requires a known architecture"));
         let limits = *limits;
-        let mut cmd = unix::command(&job.program, job);
+        let watchdog = Watchdog::start()?;
+        let mut cmd = unix::command(&job.program, job, watchdog.group());
         cmd.args(&job.args);
         // SAFETY: the closure runs between fork and exec, and only makes system calls on memory
         // prepared before the fork.
@@ -365,7 +367,7 @@ impl Tree {
         let child = cmd.spawn().map_err(|e| {
             CoreError::new(ErrorCode::ProcessFailed, format!("the sandboxed build could not be started ({e})"))
         })?;
-        Ok(Self { child })
+        Ok(Self { child, watchdog })
     }
 
     pub fn take_stdout(&mut self) -> ChildStdout {
@@ -383,22 +385,71 @@ impl Tree {
     pub fn usage(&self) -> Usage {
         // SAFETY: sysconf has no preconditions.
         let page = u64::try_from(unsafe { libc::sysconf(libc::_SC_PAGESIZE) }).unwrap_or(4096);
-        let pages = group_members(self.child.id());
+        let watchdog = self.watchdog.group();
+        let pages = group_members(watchdog, Some(watchdog));
         Usage { memory: pages.iter().sum::<u64>() * page, processes: pages.len() }
     }
 
     /// Kill every process of the build, reap the first one and return its exit code. The filter
     /// keeps them all in one process group, so a signal to it reaches every one.
     pub fn kill(&mut self) -> Option<i32> {
-        let pgid = self.child.id();
-        unix::kill_group(pgid as i32);
+        let pgid = self.watchdog.group();
+        kill_group(pgid);
         let deadline = Instant::now() + Duration::from_secs(5);
-        while !group_members(pgid).is_empty() && Instant::now() < deadline {
-            unix::kill_group(pgid as i32);
+        while !group_members(pgid, None).is_empty() && Instant::now() < deadline {
+            kill_group(pgid);
             std::thread::sleep(Duration::from_millis(2));
         }
         self.child.wait().ok().and_then(|status| status.code())
     }
+}
+
+impl Drop for Tree {
+    /// Also when the thread that runs the build panics. Ending it twice does no harm.
+    fn drop(&mut self) {
+        self.kill();
+    }
+}
+
+/// Leads the process group that a build runs in, and kills all of it when the app is gone, if it crashes
+/// in the middle of a build, say. It is there before the build, so nothing ever runs without it.
+struct Watchdog(Child);
+
+impl Watchdog {
+    fn start() -> Result<Self, Unavailable> {
+        // `read` returns once nobody can write to the pipe any more, which only the app can. A build that is
+        // just being started still has the app's end, until it is in the group and its program runs.
+        let started = Command::new("/bin/sh")
+            .args(["-c", "read -r _; kill -s KILL -- \"-$$\""])
+            .env_clear()
+            .current_dir("/")
+            .stdin(Stdio::piped())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .process_group(0)
+            .spawn();
+        started.map(Self).map_err(|e| {
+            let why = format!("The program that ends a build when Pendulum crashes could not be started ({e}).");
+            Unavailable::new(IsolationCapability::Processes, why)
+        })
+    }
+
+    /// The group's number. No other group gets it while this is here.
+    fn group(&self) -> libc::pid_t {
+        self.0.id() as libc::pid_t
+    }
+}
+
+impl Drop for Watchdog {
+    fn drop(&mut self) {
+        let _ = self.0.kill();
+        let _ = self.0.wait();
+    }
+}
+
+fn kill_group(pgid: libc::pid_t) {
+    // SAFETY: killpg only sends a signal. The group's leader, the watchdog, hasn't been reaped, so the id is ours.
+    unsafe { libc::killpg(pgid, libc::SIGKILL) };
 }
 
 /// Apply the sandbox to the calling process. Only makes system calls.
@@ -409,7 +460,8 @@ fn confine(rules: &OwnedFd, program: &mut [libc::sock_filter]) -> io::Result<()>
         // Files the app has open must not reach the build: Landlock doesn't check open files.
         done(libc::syscall(libc::SYS_close_range, 3u32, u32::MAX, libc::CLOSE_RANGE_CLOEXEC))?;
         done(libc::prctl(libc::PR_SET_NO_NEW_PRIVS, 1, 0, 0, 0) as i64)?;
-        // latexmk doesn't outlive the app if that crashes, so it starts nothing more.
+        // latexmk doesn't outlive the app if that crashes, so it starts nothing more. The watchdog ends
+        // what it had started.
         done(libc::prctl(libc::PR_SET_PDEATHSIG, libc::SIGKILL, 0, 0, 0) as i64)?;
         done(libc::syscall(libc::SYS_landlock_restrict_self, rules.as_raw_fd(), 0u32))?;
         let filter = libc::sock_fprog { len: program.len() as u16, filter: program.as_mut_ptr() };
@@ -417,12 +469,13 @@ fn confine(rules: &OwnedFd, program: &mut [libc::sock_filter]) -> io::Result<()>
     }
 }
 
-/// The resident memory, in pages, of each live process in a group.
-fn group_members(pgid: u32) -> Vec<u64> {
+/// The resident memory, in pages, of each live process in a group, but for `except`.
+fn group_members(pgid: libc::pid_t, except: Option<libc::pid_t>) -> Vec<u64> {
     let Ok(entries) = std::fs::read_dir("/proc") else { return vec![] };
     entries
         .flatten()
         .filter(|entry| entry.file_name().as_bytes().iter().all(u8::is_ascii_digit))
+        .filter(|entry| except.is_none_or(|pid| *entry.file_name() != *pid.to_string()))
         .filter_map(|entry| std::fs::read_to_string(entry.path().join("stat")).ok())
         .filter_map(|stat| {
             // `pid (name) state ppid pgrp ...`, where the name may hold spaces and parentheses.

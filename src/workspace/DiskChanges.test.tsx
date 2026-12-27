@@ -450,7 +450,7 @@ describe("a project another window has open", () => {
     await userEvent.click(button(/LaTeX|TeX Live/));
     const settings = await screen.findByRole("dialog", { name: "Compile Settings" });
     expect(within(settings).getByText(/open in another Pendulum window/)).toBeTruthy();
-    expect(within(settings).getByRole("checkbox")).toHaveProperty("disabled", true);
+    expect(within(settings).getByRole("checkbox", { name: /Trust this project/ })).toHaveProperty("disabled", true);
   });
 
   it("can be edited here once the other window is gone, with what it left behind", async () => {

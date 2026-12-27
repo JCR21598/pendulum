@@ -279,7 +279,7 @@ describe("a session's own background work", () => {
     });
     const { core, view } = await start();
     const before = new Map(listeners);
-    expect(before.get("pendulum:session-event")).toBe(2); // for the toolchain and for the files
+    expect(before.get("pendulum:session-event")).toBe(3); // for the toolchain, the files and the builds
     for (const stop of ["B", "A", "A", "B", "A"]) await openProject(core, stop);
     for (const [type, n] of before) if (type.startsWith("pendulum:")) expect(listeners.get(type), type).toBe(n);
     view.unmount();

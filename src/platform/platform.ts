@@ -1,4 +1,6 @@
 import type {
+  BuildLog,
+  BuildTrigger,
   ErrorCode,
   FolderListing,
   QaReply,
@@ -102,6 +104,21 @@ export interface ProjectPlatform {
    * started; how it goes comes as `toolchain.*` events with this `task` number, a new one each time.
    */
   detectToolchain(task: number): Promise<void>;
+  /**
+   * Build the project from what is on disk, in place of a build under way. Resolves once it has
+   * started; how it goes comes as `build.*` events with this `task` number, a new one each time. An
+   * `automatic` build fails with `forbidden` unless the user trusts the project.
+   */
+  startBuild(task: number, trigger: BuildTrigger): Promise<void>;
+  /** Stop the build with this number, if it is still under way. It sends no more events. */
+  cancelBuild(task: number): Promise<void>;
+  /** The PDF of the build with this number. Fails with `notFound` once a newer one has replaced it. */
+  readBuiltPdf(build: number): Promise<Uint8Array>;
+  /**
+   * Everything the last build printed, in parts: the one that starts at `offset` of log number `log`, or the
+   * first one for `null`. When a newer build has replaced that log, it is the first part of the new one.
+   */
+  readBuildLog(log: number | null, offset: number): Promise<BuildLog>;
   /**
    * From now on, call `handler` with what the core says about background work of this session, and
    * of no other. Returns a function that stops listening.

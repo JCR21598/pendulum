@@ -7,7 +7,7 @@ use pendulum_core::sandbox::{self, Access, End, Finished, Job, Limits, plain_pat
 use std::fs;
 use std::net::{TcpListener, UdpSocket};
 use std::path::{Path, PathBuf};
-use std::process::Command;
+use std::process::{Child, Command, Stdio};
 use std::sync::OnceLock;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
@@ -28,6 +28,9 @@ const SECRET: &str = "pendulum outside secret 7702";
 fn probe() -> &'static Path {
     static PROBE: OnceLock<PathBuf> = OnceLock::new();
     PROBE.get_or_init(|| {
+        if let Some(probe) = std::env::var_os("TEST_PROBE") {
+            return probe.into(); // of the test that runs this one as a child process
+        }
         let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join("sandbox-probe");
         let _ = fs::remove_dir_all(&dir); // never overwritten in place: macOS remembers its last check
         fs::create_dir_all(&dir).unwrap();
@@ -392,13 +395,14 @@ fn wait_for_beats(dir: &Path) {
 
 #[track_caller]
 fn assert_no_beats(dir: &Path, done: &Finished) {
+    assert_silent(dir, &String::from_utf8_lossy(&done.stdout));
+}
+
+#[track_caller]
+fn assert_silent(dir: &Path, output: &str) {
     let sizes = || ["child", "escapee"].map(|name| fs::metadata(dir.join(name)).map(|m| m.len()).unwrap_or(0));
     let before = sizes();
-    assert!(
-        before.iter().all(|&size| size > 0),
-        "both processes ran: {before:?} {}",
-        String::from_utf8_lossy(&done.stdout)
-    );
+    assert!(before.iter().all(|&size| size > 0), "both processes ran: {before:?} {output}");
     std::thread::sleep(Duration::from_millis(300));
     assert_eq!(sizes(), before, "a process survived");
 }
@@ -425,6 +429,99 @@ fn timeouts_and_cancelling_stop_every_process() {
         assert_eq!(done.end, End::Cancelled);
         assert_no_beats(&bench.output, &done);
     });
+}
+
+#[test]
+#[ignore = "run by another test as a child process"]
+fn app_that_crashes() {
+    let bench = Bench { output: std::env::var_os("TEST_OUTPUT").unwrap().into(), ..Bench::new() };
+    let actions = [action("tree", &bench.output), "sleep=30000".into()];
+    bench.run_with(&actions, &Limits::default(), &AtomicBool::new(false));
+}
+
+/// Run a build in another copy of these tests, end that copy with `end`, and expect the build to stop.
+#[track_caller]
+fn assert_build_ends_with_the_app(end: impl FnOnce(&mut Child, &Path)) {
+    let bench = Bench::new();
+    let mut app = Command::new(std::env::current_exe().unwrap())
+        .args(["--ignored", "--exact", "app_that_crashes"])
+        .envs([("TEST_OUTPUT", &*bench.output), ("TEST_PROBE", probe())])
+        .stdout(Stdio::null())
+        .spawn()
+        .unwrap();
+    wait_for_beats(&bench.output);
+    end(&mut app, &bench.output);
+    app.wait().unwrap();
+    std::thread::sleep(Duration::from_millis(500)); // the app can't tell when it is done
+    assert_silent(&bench.output, "");
+}
+
+#[test]
+fn a_crash_of_the_app_stops_every_process() {
+    assert_build_ends_with_the_app(|app, _| app.kill().unwrap());
+}
+
+/// As `killall` does. The process that ends the build after a crash has the app's name here.
+#[cfg(target_os = "macos")]
+#[test]
+fn ending_everything_with_the_apps_name_stops_every_process() {
+    assert_build_ends_with_the_app(|app, _| {
+        let id = app.id().to_string();
+        let helper = Command::new("/usr/bin/pkill").args(["-TERM", "-P", &id, "-f", "app_that_crashes"]).status();
+        assert!(helper.unwrap().success(), "the app has a process with its name");
+        assert!(Command::new("/bin/kill").args(["-TERM", &id]).status().unwrap().success());
+    });
+}
+
+/// So that nothing survives if the app crashes in the middle of ending a build.
+#[cfg(target_os = "macos")]
+#[test]
+fn the_process_that_ends_a_build_after_a_crash_is_the_last_to_go() {
+    assert_build_ends_with_the_app(|app, output| {
+        let id = app.id().to_string();
+        let only = |args: &[&str]| -> usize {
+            let found = Command::new("/usr/bin/pgrep").args(args).output().unwrap();
+            String::from_utf8(found.stdout).unwrap().trim().parse().expect("one process")
+        };
+        let build = only(&["-P", &id, "-f", "tree="]);
+        let helper = only(&["-P", &id, "-f", "app_that_crashes"]);
+        let escapee = only(&["-f", &action("beat", &output.join("escapee"))]);
+        // SAFETY: plain data, a queue of our own, and buffers that outlive the calls.
+        unsafe {
+            let queue = libc::kqueue();
+            let mut event: libc::kevent = std::mem::zeroed();
+            for id in [helper, escapee] {
+                event.ident = id;
+                event.filter = libc::EVFILT_PROC;
+                event.flags = libc::EV_ADD | libc::EV_ONESHOT;
+                event.fflags = libc::NOTE_EXIT;
+                assert_eq!(libc::kevent(queue, &event, 1, std::ptr::null_mut(), 0, std::ptr::null()), 0);
+            }
+            // The app ends what a build leaves running.
+            libc::kill(build as libc::pid_t, libc::SIGKILL);
+            let limit = libc::timespec { tv_sec: 10, tv_nsec: 0 };
+            let ended = [(); 2].map(|()| {
+                assert_eq!(libc::kevent(queue, std::ptr::null(), 0, &mut event, 1, &limit), 1, "both end");
+                event.ident
+            });
+            assert_eq!(ended, [escapee, helper]);
+            libc::close(queue);
+        }
+    });
+}
+
+#[test]
+fn a_panic_in_the_app_stops_every_process() {
+    let bench = Bench::new();
+    let actions = [action("tree", &bench.output), "sleep=30000".into()];
+    // Panics once the build runs: there is no such time.
+    let limits = Limits { time: Duration::MAX, ..Limits::default() };
+    let run = || bench.run_with(&actions, &limits, &AtomicBool::new(false));
+    assert!(std::panic::catch_unwind(std::panic::AssertUnwindSafe(run)).is_err());
+    let beats = || fs::read_dir(&bench.output).unwrap().map(|f| f.unwrap().metadata().unwrap().len()).sum::<u64>();
+    let before = beats();
+    std::thread::sleep(Duration::from_secs(1));
+    assert_eq!(beats(), before, "a process survived");
 }
 
 #[test]
@@ -477,6 +574,27 @@ fn a_chatty_build_neither_blocks_nor_fills_memory() {
     let done = bench.run_with(&["print=6000".into()], &Limits::default(), &AtomicBool::new(false));
     assert_eq!(done.end, End::Exited(Some(0)));
     assert_eq!(done.stdout.len(), sandbox::MAX_OUTPUT_BYTES);
+}
+
+#[test]
+fn everything_a_build_prints_is_kept_in_its_log() {
+    let bench = Bench::new();
+    let path = bench.tools.parent().unwrap().join("log.txt");
+    let run = |kilobytes: u64, output: u64| {
+        let limits = Limits { time: Duration::from_secs(30), output, ..Limits::default() };
+        let job = bench.job(&[format!("print={kilobytes}"), "sleep=300".into(), "print=1".into()]);
+        let log = Some(fs::File::create(&path).unwrap());
+        let done = sandbox::run_logged(&job, &bench.access(), &limits, &AtomicBool::new(false), log).unwrap();
+        (done, fs::metadata(&path).unwrap().len())
+    };
+    // Far more than a pipe holds, or than is kept in memory.
+    let (done, logged) = run(20 * 1024, u64::MAX);
+    assert_eq!(done.end, End::Exited(Some(0)));
+    assert_eq!(done.stdout.len(), sandbox::MAX_OUTPUT_BYTES);
+    assert!(logged >= (20 * 1024 + 1) * 1024, "{logged}");
+    // One that never stops printing doesn't fill the disk.
+    let (done, _) = run(2 * 1024, 1024 * 1024);
+    assert_eq!(done.end, End::TooMuchOutput);
 }
 
 #[test]

@@ -19,9 +19,10 @@
 
 use crate::error::{CoreError, ErrorCode};
 use std::ffi::OsString;
-use std::io::Read;
+use std::fs::File;
+use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, mpsc};
 use std::time::{Duration, Instant};
 
@@ -130,6 +131,8 @@ pub struct Limits {
     pub processes: usize,
     /// Largest file a process may write, in bytes. Windows has no such limit.
     pub file_size: u64,
+    /// The most the tree may print, in bytes, when all of it is kept (see [`run_logged`]).
+    pub output: u64,
 }
 
 impl Default for Limits {
@@ -137,7 +140,7 @@ impl Default for Limits {
     /// enough that a runaway build can't take the computer down.
     fn default() -> Self {
         const GIB: u64 = 1024 * 1024 * 1024;
-        Self { time: Duration::from_secs(300), memory: 4 * GIB, processes: 64, file_size: 2 * GIB }
+        Self { time: Duration::from_secs(300), memory: 4 * GIB, processes: 64, file_size: 2 * GIB, output: GIB / 4 }
     }
 }
 
@@ -151,6 +154,8 @@ pub enum End {
     OutOfMemory,
     /// Stopped: over [`Limits::processes`].
     TooManyProcesses,
+    /// Stopped: over [`Limits::output`].
+    TooMuchOutput,
     /// Stopped by the caller.
     Cancelled,
 }
@@ -179,14 +184,27 @@ const MEASURE: Duration = Duration::from_millis(100);
 
 /// Run `job` in the sandbox and wait for it. However it ends, no process it started is left.
 pub fn run(job: &Job, access: &Access, limits: &Limits, cancel: &AtomicBool) -> Result<Finished, CoreError> {
+    run_logged(job, access, limits, cancel, None)
+}
+
+/// [`run`], writing everything the job prints to `log` as it comes, both streams together. A job that
+/// prints more than [`Limits::output`] is stopped, so the log is never missing its end without a word.
+pub fn run_logged(
+    job: &Job,
+    access: &Access,
+    limits: &Limits,
+    cancel: &AtomicBool,
+    log: Option<File>,
+) -> Result<Finished, CoreError> {
     if cancel.load(Ordering::SeqCst) {
         return Ok(Finished { end: End::Cancelled, stdout: vec![], stderr: vec![], elapsed: Duration::ZERO });
     }
     check_access(access)?;
     let started = Instant::now();
     let mut tree = platform::Tree::spawn(job, access, limits)?;
-    let stdout = collect(tree.take_stdout());
-    let stderr = collect(tree.take_stderr());
+    let log = log.map(|file| Arc::new(Log { file, written: AtomicU64::new(0) }));
+    let stdout = collect(tree.take_stdout(), log.clone());
+    let stderr = collect(tree.take_stderr(), log.clone());
 
     let deadline = started + limits.time;
     let mut measured = started;
@@ -204,6 +222,9 @@ pub fn run(job: &Job, access: &Access, limits: &Limits, cancel: &AtomicBool) -> 
         }
         if Instant::now() >= deadline {
             break Some(End::TimedOut);
+        }
+        if log.as_ref().is_some_and(|log| log.written.load(Ordering::Relaxed) > limits.output) {
+            break Some(End::TooMuchOutput);
         }
         if measured.elapsed() >= MEASURE {
             measured = Instant::now();
@@ -229,13 +250,30 @@ struct Collected {
     ended: mpsc::Receiver<()>,
 }
 
-fn collect(mut stream: impl Read + Send + 'static) -> Collected {
+/// Where all output goes.
+struct Log {
+    file: File,
+    written: AtomicU64,
+}
+
+impl Log {
+    /// Best effort: a full disk must not hold up the build. It still counts, so there is an end to it.
+    fn write(&self, text: &[u8]) {
+        let _ = (&self.file).write_all(text);
+        self.written.fetch_add(text.len() as u64, Ordering::Relaxed);
+    }
+}
+
+fn collect(mut stream: impl Read + Send + 'static, log: Option<Arc<Log>>) -> Collected {
     let kept = Arc::new(Mutex::new(Vec::new()));
     let (tx, ended) = mpsc::channel();
     let buffer = Arc::clone(&kept);
     std::thread::spawn(move || {
         let mut chunk = [0; 16 * 1024];
         while let Ok(n @ 1..) = stream.read(&mut chunk) {
+            if let Some(log) = &log {
+                log.write(&chunk[..n]);
+            }
             let mut kept = buffer.lock().unwrap_or_else(|e| e.into_inner());
             let room = MAX_OUTPUT_BYTES.saturating_sub(kept.len());
             kept.extend_from_slice(&chunk[..n.min(room)]);
@@ -441,7 +479,7 @@ impl Drop for TempDir {
 }
 
 /// 128 random bits as hex, from the standard library's randomly seeded hasher.
-fn random_name() -> String {
+pub(crate) fn random_name() -> String {
     use std::hash::{BuildHasher, RandomState};
     format!("{:016x}{:016x}", RandomState::new().hash_one(0), RandomState::new().hash_one(std::process::id()))
 }

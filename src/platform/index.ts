@@ -4,6 +4,8 @@ import { createTauriPlatform } from "./tauri";
 
 export type {
   Bibliography,
+  BuildReport,
+  BuildTrigger,
   DiskState,
   Distribution,
   Engine,

@@ -147,6 +147,25 @@ describe("Tauri platform adapter", () => {
     ]);
   });
 
+  it("starts and stops builds, and reads what they made", async () => {
+    const pdf = new TextEncoder().encode("%PDF-1.7");
+    const { invoke, calls } = fakeInvoke((request) => {
+      if (request.command === "build.readPdf") return pdf;
+      return request.command === "build.readLog" ? { kind: "buildLog", data: { log: 4, text: "log", next: 3 } } : { kind: "ack" };
+    });
+    const project = createTauriPlatform(invoke, "off").project(7);
+    await project.startBuild(5, "automatic");
+    await project.cancelBuild(5);
+    await expect(project.readBuiltPdf(2)).resolves.toEqual(pdf);
+    await expect(project.readBuildLog(4, 9)).resolves.toEqual({ log: 4, text: "log", next: 3 });
+    expect(calls.map(([, args]) => args)).toEqual([
+      { session: 7, request: { command: "build.start", args: { task: 5, trigger: "automatic" } } },
+      { session: 7, request: { command: "build.cancel", args: { task: 5 } } },
+      { session: 7, request: { command: "build.readPdf", args: { build: 2 } } },
+      { session: 7, request: { command: "build.readLog", args: { log: 4, offset: 9 } } },
+    ]);
+  });
+
   it("answers QA commands only in QA mode", async () => {
     const reply = { id: 3, state: null, error: { code: "notFound" as const, message: "x.tex does not exist" } };
     const { invoke, calls } = fakeInvoke(() => ({ kind: "ack" }));

@@ -4,8 +4,8 @@ A local-first LaTeX editor for the desktop (macOS, Windows and Linux), built wit
 TypeScript/React UI with CodeMirror 6 and PDF.js.
 
 **Status:** early foundation. Open any folder as a project (Open Folder…, or Recent), browse and organize its
-files in a tree, and edit and save them next to the compiled PDF. On first launch, and whenever the last project's
-folder is gone, the app opens a bundled sample project. Compiling comes in a later story.
+files in a tree, edit them, and compile them with the LaTeX installed on your computer, with the PDF alongside. On
+first launch, and whenever the last project's folder is gone, the app opens a bundled sample project.
 
 ## Projects
 
@@ -46,19 +46,37 @@ A project is an ordinary folder of LaTeX sources; Pendulum never moves its files
   start a document, or the project is too large to search in full (over 200 `.tex` files or 1,000 folders), the app
   asks which one to build and saves the choice here. `engine` is
   `pdflatex`, `xelatex` or `lualatex` (default `pdflatex`); `bibliography` is `auto`, `bibtex`, `biber` or `none`
-  (default `auto`: latexmk runs what the document needs). Missing or invalid values fall back to the defaults and are
+  (default `auto`: latexmk runs what the document needs; a build says so when the document needs the other one than
+  was chosen). Missing or invalid values fall back to the defaults and are
   listed under the header. A file Pendulum can't fully read (invalid JSON, or a newer `version`) is never rewritten.
   Unknown keys are kept when the app updates the file. Moving the main file updates `mainFile`.
 - **Build trust** is off for every project until it is turned on in **Compile Settings**. It is kept on this machine
   only (`trusted-projects.json` in the app's data folder), so a project can't declare itself trusted. See
   [How builds are isolated](#how-builds-are-isolated).
 
+## Compiling
+
+- **Compile** (⌘↩, or Ctrl+Enter on Windows and Linux) saves every open file and builds the main file with the
+  project's engine and bibliography tool. If a file can't be saved, nothing is built and the app says which one.
+- **Trusted projects also compile by themselves**: when opened, and one second after the last change. Compile Settings
+  has a switch and a longer wait. Untrusted projects compile only when you ask.
+- **Changing something during a build** lets it finish, then builds once more with the latest text. A build stops early
+  when you press **Cancel**, press Compile after a change, change the settings it was built with, or close the project.
+- **The last good PDF stays** when a build fails, is cancelled or runs out of time. The status bar gives the first
+  error with its file and line, and clicking the build status opens the complete log. A new PDF keeps your place and
+  zoom.
+- **Nothing is written to the project.** PDFs, logs and LaTeX's working files are kept in the `builds` folder of the
+  app's data folder, and removed for projects that haven't been built in 90 days. Until a project has been compiled
+  here, the app shows the PDF next to its main file, if there is one, marked "From your project folder".
+- A build may take up to 5 minutes. See [How builds are isolated](#how-builds-are-isolated).
+
 ## Changes from elsewhere
 
 - **Files changed by another program show up by themselves.** Pendulum watches the project folder and everything in it.
   An open file without unsaved changes takes in the new text, with the cursor, the selection and the place on screen
   left where they were in the rest of it; Undo brings the earlier text back. The Files tree and the settings in
-  `pendulum.json` follow too. A PDF already on screen is not reloaded yet.
+  `pendulum.json` follow too, and a trusted project compiles again. Only a PDF from the project folder itself, shown
+  until the app has compiled the project, is not reloaded.
 - **Unsaved changes are never replaced.** If their file changes, or is deleted, a banner lets you choose; see below.
   A deleted file without unsaved changes stays open too, until you close it or the file is back.
 - Where the system can't tell about changes (some network drives, or more folders than it can watch), Pendulum looks
@@ -166,10 +184,12 @@ npm run qa:stop
 
 | Command | Arguments | Reply |
 |---|---|---|
-| (none) / `start` | `--window invisible\|visible`, `--project <dir>`, `--idle <seconds>`, `--no-build` | The app's details and its state once ready. Returns the running app if there already is one. |
+| (none) / `start` | `--window invisible\|visible`, `--project <dir>`, `--idle <seconds>`, `--build-limit <seconds>` (stop a build after this long; default 5 minutes), `--no-build` | The app's details and its state once ready. Returns the running app if there already is one. |
 | `state` | `--text` | The state (below). |
 | `edit` | `<file> <line> <text>` | The state after the edit. Opens and shows the file first. |
 | `save` | `[<file>]` | The state after saving. Without a file, saves every file with unsaved changes. |
+| `compile` | `--no-wait` | The state once this build has ended, whichever way: see `compile.status` below. Exits with 1 unless it succeeded. With `--no-wait`, the state once it has been asked for. |
+| `cancel` | | The state after stopping the build under way. |
 | `open` | `<dir>`, `--main <file>` (default: the project's `pendulum.json`, else the one file that starts a document, `main.tex` or the only top-level `.tex` file) | The state once the project is on screen. Unsaved edits are dropped. |
 | `recover` | `<id> <restore\|keepBoth\|discard>` | The state after settling that entry of `recovery`. An interrupted move to the Trash is put back by any action. |
 | `close` | `--via window\|quit` (default `window`; `quit` is macOS only) | `{ asked }`. Closes the window, or quits, as the user would, so the app asks first when there are unsaved changes. |
@@ -181,13 +201,14 @@ npm run qa:stop
 
 Each reply is JSON on stdout. Errors are `{ "error": { "code", "message" } }` on stderr with exit code 1; the codes
 are the core's (`notFound`, `pathRejected`, …) plus `timeout`, `notRendering`, `notRunning`, `busy` and `unsupported`.
-The app runs commands one at a time, and `open` fails with `busy` while an edit, save or reload that timed out may
+The app runs commands one at a time, except that `compile` and `cancel` don't wait for others or hold them up. `open` fails with `busy` while an edit, save or reload that timed out may
 still be writing to the current project.
 
 The state has `ready`, `workspace`, `error`, `activeFile`, `openFiles` (path, line count, `dirty`, `conflict`, and the
 text with `--text`), `unsavedChanges`, `recovery` (`edits` and `stranded`, each with the `id` that `recover` takes), `toolchain.status` (the search for LaTeX: `checking`, `checked` or `failed`), `compile.status`, `diagnostics`, `pdf` (status, file, page count, current page) and
-`window` (`visible`, `rendering`). The app can't compile yet, so `compile.status` is always `notCompiled` and
-`diagnostics` is empty for now. The types are `QaState` in `src/platform/bindings.ts`, generated from
+`window` (`visible`, `rendering`). `compile.status` is `notCompiled`, `building`, `succeeded`, `failed`, `timedOut`,
+`cancelled`, `superseded` (another build took its place) or `notRun` (a file couldn't be saved, say, or LaTeX isn't
+installed), with the reason in `compile.message`. `diagnostics` has the last build's errors and warnings. The types are `QaState` in `src/platform/bindings.ts`, generated from
 `crates/pendulum-core/src/qa.rs`.
 
 How it works:
@@ -209,7 +230,7 @@ How it works:
   after 30 idle minutes.
 - **No silent hangs.** Web views stop drawing on a locked or sleeping screen. Then `state` reports
   `window.rendering: false`, `screenshot` fails with `notRendering`, and commands that wait for the UI fail with
-  `timeout` after 20 s.
+  `timeout` after 20 s. `compile` waits as long as a build may take, and a minute more.
 
 ## Layout
 
@@ -298,7 +319,8 @@ The one step that isn't cancelled is unpacking Biber on Windows (see below), bec
 ## How builds are isolated
 
 A LaTeX project is a program: it can read files into its PDF, and its `.latexmkrc` is Perl code. Two separate
-protections apply to every build. The code is in `build.rs` and `sandbox/`, both in `crates/pendulum-core/src/`.
+protections apply to every build. The code is in `build.rs` and `sandbox/`, both in `crates/pendulum-core/src/`;
+`builds.rs` there queues a project's builds and keeps their results.
 
 **Build trust** decides whether a project's own settings run. By default latexmk ignores the project's `.latexmkrc`
 (`-norc`) and LaTeX can't start other programs (`shell_escape=f`). Trusting the project turns both on.
@@ -319,7 +341,7 @@ protections apply to every build. The code is in `build.rs` and `sandbox/`, both
 - **Network:** none, including programs on this computer.
 - **Environment:** built from scratch, so tokens and other variables from the user's session are never passed on.
 - **Limits:** 5 minutes, 4 GiB of memory and 64 processes, plus 2 GiB per file on macOS and Linux. Reaching one, or
-  cancelling, stops the whole process tree.
+  cancelling, stops the whole process tree. So does a crash of the app, and what that build left isn't used again.
 
 If any part can't be set up, the build is blocked and the message says which protection is missing. There is no
 unsandboxed fallback. The app checks this when it looks for TeX, by trying to read a forbidden file from inside the
