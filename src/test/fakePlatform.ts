@@ -74,6 +74,7 @@ export function sampleTex(overrides: Partial<ManagedTexStatus> = {}): ManagedTex
     work: null,
     busyElsewhere: false,
     problem: null,
+    finished: null,
     ...overrides,
   };
 }

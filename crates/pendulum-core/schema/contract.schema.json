@@ -581,10 +581,28 @@
       ],
       "type": "object"
     },
+    "ManagedTexFinished": {
+      "properties": {
+        "id": {
+          "description": "The [`ManagedTexWork::id`] it had.",
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "outcome": {
+          "$ref": "#/$defs/ManagedTexOutcome"
+        }
+      },
+      "required": [
+        "id",
+        "outcome"
+      ],
+      "type": "object"
+    },
     "ManagedTexInstallation": {
       "properties": {
         "damaged": {
-          "description": "Its programs are gone, so it has to be installed again.",
+          "description": "Some of its files are gone, so it has to be installed again.",
           "type": "boolean"
         },
         "diskBytes": {
@@ -660,6 +678,22 @@
       ],
       "type": "object"
     },
+    "ManagedTexOutcome": {
+      "oneOf": [
+        {
+          "enum": [
+            "done",
+            "cancelled"
+          ],
+          "type": "string"
+        },
+        {
+          "const": "failed",
+          "description": "[`ManagedTexStatus::problem`] says why.",
+          "type": "string"
+        }
+      ]
+    },
     "ManagedTexStatus": {
       "description": "The app's own TeX Live, as the UI shows it.",
       "properties": {
@@ -670,6 +704,17 @@
         "busyElsewhere": {
           "description": "Another running app is working on it.",
           "type": "boolean"
+        },
+        "finished": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ManagedTexFinished"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "How the last thing asked for here ended."
         },
         "installed": {
           "anyOf": [
@@ -725,6 +770,11 @@
           "type": "string"
         },
         {
+          "const": "waiting",
+          "description": "For documents that are being compiled, before the installation they use is changed.",
+          "type": "string"
+        },
+        {
           "const": "finishing",
           "description": "Preparing and trying out the programs, or cleaning up.",
           "type": "string"
@@ -749,6 +799,10 @@
     },
     "ManagedTexWork": {
       "properties": {
+        "cancellable": {
+          "description": "Whether it can be cancelled now. Not while an installation that is in use is being changed.",
+          "type": "boolean"
+        },
         "cancelling": {
           "description": "It was cancelled and is about to stop.",
           "type": "boolean"
@@ -756,6 +810,12 @@
         "done": {
           "description": "Bytes downloaded, or packages installed. Zero of zero while that can't be told.",
           "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "id": {
+          "description": "Tells it from everything else asked for while this app runs.",
+          "format": "uint32",
           "minimum": 0,
           "type": "integer"
         },
@@ -779,11 +839,13 @@
         }
       },
       "required": [
+        "id",
         "kind",
         "step",
         "done",
         "total",
         "packages",
+        "cancellable",
         "cancelling"
       ],
       "type": "object"

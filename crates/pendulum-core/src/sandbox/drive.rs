@@ -7,25 +7,65 @@
 //! is also short, and in plain letters whatever the user is called.
 //!
 //! The letter gives no access. What builds can open is still up to the access lists of the real folders.
+//!
+//! Running apps share a letter for the same folder. Only one of them at a time looks for one, makes one or gives
+//! one back ([`Turn`]), and the last one that uses it gives it back, if the app made it.
 
 use super::plain_path;
-use crate::locks::{self, Held};
+use crate::locks::{self, Held, Kind, NoLock};
+use std::fs;
 use std::io;
+use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
 use std::path::{Path, PathBuf};
 use std::sync::{Mutex, MutexGuard, PoisonError};
+use windows_sys::Win32::Foundation::{WAIT_ABANDONED, WAIT_OBJECT_0};
 use windows_sys::Win32::Storage::FileSystem::{
     DDD_EXACT_MATCH_ON_REMOVE, DDD_NO_BROADCAST_SYSTEM, DDD_RAW_TARGET_PATH, DDD_REMOVE_DEFINITION, DefineDosDeviceW,
     GetLogicalDrives, QueryDosDeviceW,
 };
+use windows_sys::Win32::System::Threading::{CreateMutexW, ReleaseMutex, WaitForSingleObject};
 
 /// Held by every running app that uses the letter of the folder it is in.
 const LOCK: &str = "drive.lock";
+/// The letter that an app made for the folder it is in. One that isn't named here is someone else's.
+const MADE: &str = "drive-letter";
+/// How long to wait for another app that is making or giving back a letter, which takes it a moment.
+const TURN_MS: u32 = 10_000;
 
 struct Drive {
     /// The folder, without links.
     root: PathBuf,
     letter: char,
-    _shared: Option<Held>,
+    /// Keeps the others from giving it back.
+    shared: Held,
+}
+
+/// The right to change drive letters, which one running app of this session has at a time.
+struct Turn(OwnedHandle);
+
+impl Turn {
+    fn wait() -> io::Result<Self> {
+        // SAFETY: default security, and the name is NUL-terminated. The returned handle is new and ours.
+        let mutex = unsafe {
+            let raw = CreateMutexW(std::ptr::null(), 0, wide(r"Local\PendulumDriveLetters").as_ptr());
+            if raw.is_null() {
+                return Err(io::Error::last_os_error());
+            }
+            OwnedHandle::from_raw_handle(raw)
+        };
+        // SAFETY: the handle is open. An app that died with it in hand left no more than a letter behind.
+        match unsafe { WaitForSingleObject(mutex.as_raw_handle(), TURN_MS) } {
+            WAIT_OBJECT_0 | WAIT_ABANDONED => Ok(Self(mutex)),
+            _ => Err(io::Error::other("another Pendulum window is changing drive letters")),
+        }
+    }
+}
+
+impl Drop for Turn {
+    fn drop(&mut self) {
+        // SAFETY: this thread took it, and a guard like this doesn't leave its thread.
+        unsafe { ReleaseMutex(self.0.as_raw_handle()) };
+    }
 }
 
 static DRIVES: Mutex<Vec<Drive>> = Mutex::new(Vec::new());
@@ -56,38 +96,52 @@ pub fn root_for(dir: &Path) -> io::Result<PathBuf> {
     let root = plain_path(&dir.canonicalize()?);
     let wanted = record(&root);
     let mut drives = drives();
-    drives.retain(|drive| drive.root != root || target(drive.letter).as_deref() == Some(&*wanted));
+    let is_ours = |letter: char| target(letter).as_deref() == Some(&*wanted);
+    drives.retain(|drive| drive.root != root || is_ours(drive.letter));
     if let Some(drive) = drives.iter().find(|drive| drive.root == root) {
         return Ok(format!(r"{}:\", drive.letter).into());
     }
+    let _turn = Turn::wait()?;
+    // Before looking, so a letter that is found stays.
+    let shared = locks::strictly(&root.join(LOCK), Kind::Shared, &|_| false).map_err(|e| match e {
+        NoLock::Taken => io::Error::other("another program has the lock of its drive letter"),
+        NoLock::Unusable(e) => e,
+    })?;
     // From the end of the alphabet, where nobody's disks and sticks go.
     let letters = || ('D'..='Z').rev();
-    let known = letters().find(|letter| target(*letter).as_deref() == Some(&*wanted));
-    // SAFETY: takes no arguments.
-    let taken = unsafe { GetLogicalDrives() };
-    let free =
-        || letters().find(|&letter| taken & (1 << (letter as u32 - 'A' as u32)) == 0 && target(letter).is_none());
-    let letter = match known {
+    let letter = match letters().find(|&letter| is_ours(letter)) {
         Some(letter) => letter,
         None => {
-            let letter = free().ok_or_else(|| io::Error::other("every drive letter is taken"))?;
-            // SAFETY: both strings are NUL-terminated.
-            let made = unsafe {
-                DefineDosDeviceW(
-                    DDD_RAW_TARGET_PATH | DDD_NO_BROADCAST_SYSTEM,
-                    wide(&format!("{letter}:")).as_ptr(),
-                    wide(&wanted).as_ptr(),
-                )
-            };
-            if made == 0 {
-                return Err(io::Error::last_os_error());
+            // SAFETY: takes no arguments.
+            let taken = unsafe { GetLogicalDrives() };
+            let is_free = |letter: char| taken & (1 << (letter as u32 - 'A' as u32)) == 0 && target(letter).is_none();
+            let letter = letters().find(|&letter| is_free(letter));
+            let letter = letter.ok_or_else(|| io::Error::other("every drive letter is taken"))?;
+            // Before making it, so it is never taken for someone else's.
+            fs::write(root.join(MADE), letter.to_string())?;
+            define(letter, &wanted, 0)?;
+            // Another program may have taken it in the same moment.
+            if !is_ours(letter) {
+                let _ = define(letter, &wanted, DDD_REMOVE_DEFINITION | DDD_EXACT_MATCH_ON_REMOVE);
+                return Err(io::Error::other(format!("another program took the drive letter {letter}")));
             }
             letter
         }
     };
-    let _shared = locks::try_share(&root.join(LOCK));
-    drives.push(Drive { root, letter, _shared });
+    drives.push(Drive { root, letter, shared });
     Ok(format!(r"{letter}:\").into())
+}
+
+fn define(letter: char, target: &str, how: u32) -> io::Result<()> {
+    // SAFETY: both strings are NUL-terminated.
+    let done = unsafe {
+        DefineDosDeviceW(
+            how | DDD_RAW_TARGET_PATH | DDD_NO_BROADCAST_SYSTEM,
+            wide(&format!("{letter}:")).as_ptr(),
+            wide(target).as_ptr(),
+        )
+    };
+    if done == 0 { Err(io::Error::last_os_error()) } else { Ok(()) }
 }
 
 /// The folder with a drive letter that `dir` is in.
@@ -95,18 +149,55 @@ pub fn root_above(dir: &Path) -> Option<PathBuf> {
     drives().iter().map(|drive| &drive.root).find(|root| dir.starts_with(root)).cloned()
 }
 
-/// Give the letters back, except those that another running app uses.
+/// Give the letters back, except those that another running app uses or that the app didn't make.
 pub fn release() {
-    for Drive { root, letter, _shared } in drives().drain(..) {
-        drop(_shared);
-        let Some(_alone) = locks::try_hold(&root.join(LOCK)) else { continue };
-        // SAFETY: both strings are NUL-terminated.
-        unsafe {
-            DefineDosDeviceW(
-                DDD_REMOVE_DEFINITION | DDD_EXACT_MATCH_ON_REMOVE | DDD_RAW_TARGET_PATH | DDD_NO_BROADCAST_SYSTEM,
-                wide(&format!("{letter}:")).as_ptr(),
-                wide(&record(&root)).as_ptr(),
-            )
-        };
+    let mut drives = drives();
+    if drives.is_empty() {
+        return;
+    }
+    // Without a turn they stay until the user logs out, and the next app that runs uses them.
+    let turn = Turn::wait();
+    for Drive { root, letter, shared } in drives.drain(..) {
+        drop(shared);
+        let made = root.join(MADE);
+        if turn.is_err() || fs::read_to_string(&made).ok().as_deref() != Some(&*letter.to_string()) {
+            continue;
+        }
+        let Ok(_alone) = locks::strictly(&root.join(LOCK), Kind::Alone, &|_| false) else { continue };
+        if define(letter, &record(&root), DDD_REMOVE_DEFINITION | DDD_EXACT_MATCH_ON_REMOVE).is_ok() {
+            let _ = fs::remove_file(made);
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_letter_is_given_back_only_by_the_app_that_made_it() {
+        let dirs = [tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap()];
+        let [ours, theirs] = dirs.each_ref().map(|dir| plain_path(&dir.path().canonicalize().unwrap()));
+        fs::write(ours.join("a.txt"), "a").unwrap();
+        let root = root_for(&ours).unwrap();
+        assert_eq!(fs::read_to_string(root.join("a.txt")).unwrap(), "a");
+        assert_eq!(root_for(&ours).unwrap(), root);
+        assert_eq!(root_above(&ours.join("b")), Some(ours.clone()));
+
+        // Someone else's for a folder is used, but stays.
+        let taken = |letter: char| target(letter).is_some();
+        let letter = ('D'..='Z').find(|&letter| !taken(letter)).unwrap();
+        define(letter, &record(&theirs), 0).unwrap();
+        assert_eq!(root_for(&theirs).unwrap(), PathBuf::from(format!(r"{letter}:\")));
+
+        // As another app that still uses it.
+        let other = locks::strictly(&ours.join(LOCK), Kind::Shared, &|_| false).unwrap();
+        release();
+        assert!(root.join("a.txt").is_file() && taken(letter));
+        drop(other);
+        assert_eq!(root_for(&ours).unwrap(), root);
+        release();
+        assert!(!root.exists() && taken(letter));
+        define(letter, &record(&theirs), DDD_REMOVE_DEFINITION | DDD_EXACT_MATCH_ON_REMOVE).unwrap();
     }
 }

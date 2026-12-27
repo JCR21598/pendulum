@@ -454,19 +454,10 @@ impl BuildRequest {
         })?;
         task.send(ProjectEvent::BuildStarted(BuildStart { main_file: main_file.clone() }));
 
-        let mut search = ToolchainSearch { cancel: cancel.clone(), ..self.toolchain.clone() };
-        let _tex_stays = match &self.managed {
-            Some(tex) => {
-                let stays = tex.in_use().ok_or_else(|| {
-                    CoreError::new(
-                        ErrorCode::ProcessFailed,
-                        "Pendulum's LaTeX is being replaced or removed. Compile again once that is done.",
-                    )
-                })?;
-                search = tex.search(&search);
-                Some(stays)
-            }
-            None => None,
+        let search = ToolchainSearch { cancel: cancel.clone(), ..self.toolchain.clone() };
+        let (search, _tex_stays) = match &self.managed {
+            Some(tex) => tex.use_in(&search).map(|(search, stays)| (search, Some(stays)))?,
+            None => (search, None),
         };
         let installation = self.store.installation(&search)?;
         check_tools(&installation.toolchain, &settings)?;

@@ -22,6 +22,8 @@ function describe({ kind, step, done, total, cancelling }: ManagedTexWork): stri
   switch (step) {
     case "downloading":
       return total > 0 ? `Downloading: ${size(done)} of ${size(total)}` : "Downloading…";
+    case "waiting":
+      return "Waiting for a document that is being compiled…";
     case "installing":
       return kind === "install" && total > 0 ? `Installing: ${done} of ${total} packages` : "Installing…";
     case "finishing":
@@ -34,11 +36,16 @@ function Progress({ work, onCancel }: { work: ManagedTexWork; onCancel(): void }
   const text = describe(work);
   // Only counts while they mean something. Without a value, the bar just moves.
   const known = !work.cancelling && work.total > 0 && work.step !== "finishing";
+  // Read out once for each step, not for each megabyte.
+  const step = describe({ ...work, total: 0 });
   return (
     <div className="tex-progress">
-      <span>{text}</span>
+      <span aria-hidden="true">{text}</span>
+      <span className="visually-hidden" role="status">
+        {step}
+      </span>
       <progress aria-label={text} {...(known ? { value: work.done, max: work.total } : {})} />
-      {work.kind !== "remove" && (
+      {(work.cancellable || work.cancelling) && (
         <button type="button" disabled={work.cancelling} onClick={onCancel}>
           Cancel
         </button>
@@ -53,7 +60,9 @@ function Progress({ work, onCancel }: { work: ManagedTexWork; onCancel(): void }
  */
 export function ManagedTexPanel({ tex, helps }: { tex: ManagedTex; helps: boolean }) {
   const [removing, setRemoving] = useState(false);
-  const { status } = tex;
+  const { status, refresh } = tex;
+  // Compile Settings was just opened.
+  useEffect(refresh, [refresh]);
   if (!status) return null;
   const { installed, offer, work, busyElsewhere, problem } = status;
   const idle = work === null && !busyElsewhere;
@@ -99,7 +108,7 @@ export function ManagedTexPanel({ tex, helps }: { tex: ManagedTex; helps: boolea
           {installed.unfinished.length > 0 && !installed.damaged && !installed.outdated && (
             <p>Adding {list(installed.unfinished)} was interrupted.</p>
           )}
-          {installed.damaged && <p className="dialog-warning">Its programs are missing. Install it again to use it.</p>}
+          {installed.damaged && <p className="dialog-warning">Some of its files are missing. Install it again to repair it.</p>}
           {installed.outdated && !installed.damaged && (
             <p>
               TeX Live {offer.release} for this version of Pendulum is available: about {size(offer.downloadBytes)} to download. This one
@@ -157,22 +166,30 @@ export function MissingPackages({ platform, builds, tex }: { platform: Platform;
   const { report, status } = useSyncExternalStore(builds.subscribe, builds.state);
   const files = status === "failed" ? report?.missingFiles : undefined;
   /** What was found for which report. */
-  const [found, setFound] = useState<{ files: string[]; packages: TexPackage[] } | null>(null);
+  const [found, setFound] = useState<{ files: string[]; packages: TexPackage[]; error?: string } | null>(null);
   /** The packages the user had added here, until it is clear how that went. */
   const [adding, setAdding] = useState<string[] | null>(null);
   const [dismissed, setDismissed] = useState<string[] | null>(null);
 
+  const { refresh } = tex;
+  // Installing LaTeX again can bring back what is needed to look.
+  const installation = tex.status?.installed;
+  const which = installation && `${installation.location} ${installation.damaged}`;
   useEffect(() => {
     if (!files || files.length === 0) return;
     let current = true;
     platform.findTexPackages(files).then(
       (packages) => current && setFound({ files, packages }),
-      (error: unknown) => console.error("The missing packages couldn't be looked up:", error),
+      (error: unknown) => {
+        if (!current) return;
+        setFound({ files, packages: [], error: error instanceof Error ? error.message : String(error) });
+        refresh(); // Compile Settings then says what is wrong
+      },
     );
     return () => {
       current = false;
     };
-  }, [platform, files]);
+  }, [platform, files, which, refresh]);
 
   const work = tex.status?.work ?? null;
   if (adding && work?.kind === "addPackages") {
@@ -183,7 +200,23 @@ export function MissingPackages({ platform, builds, tex }: { platform: Platform;
       </div>
     );
   }
-  const packages = found && found.files === files && files !== dismissed ? found.packages : [];
+  if (!found || found.files !== files || files === dismissed) return null;
+  const { packages } = found;
+  const dismiss = (
+    <button type="button" className="link-button" aria-label="Dismiss missing packages" onClick={() => setDismissed(files)}>
+      ×
+    </button>
+  );
+  if (found.error !== undefined) {
+    return (
+      <div className="notice" role="status">
+        <span>
+          This document needs {list(files)}, which {files.length === 1 ? "isn't" : "aren't"} installed. {found.error}
+        </span>
+        {dismiss}
+      </div>
+    );
+  }
   if (packages.length === 0) return null;
   const names = packages.map(({ name }) => name);
   const bytes = packages.reduce((sum, { downloadBytes }) => sum + downloadBytes, 0);
@@ -207,9 +240,7 @@ export function MissingPackages({ platform, builds, tex }: { platform: Platform;
         <button type="button" className="link-button" disabled={work !== null || tex.status?.busyElsewhere} onClick={() => void add()}>
           Install and Compile ({size(bytes)})
         </button>
-        <button type="button" className="link-button" aria-label="Dismiss missing packages" onClick={() => setDismissed(files ?? null)}>
-          ×
-        </button>
+        {dismiss}
       </span>
     </div>
   );

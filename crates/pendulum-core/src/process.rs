@@ -15,6 +15,8 @@
 //! No command in the contract lets the UI name a program or pass arguments.
 
 use crate::error::{CoreError, ErrorCode};
+#[cfg(unix)]
+use crate::sandbox::unix::Watchdog;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use std::ffi::OsString;
@@ -301,12 +303,13 @@ pub(crate) fn texmf_trees(bins: &[PathBuf], search: &ToolchainSearch) -> Result<
 
 /// Run one of TeX Live's own setup programs, outside the sandbox: [`crate::managed`] checked that it is
 /// the one it expects, and it sees no project. Its environment is exactly `env`. `heard` gets each line it
-/// prints. There is no time limit, since computers differ too much, but it can be cancelled.
+/// prints. It ends when it is cancelled, when it takes longer than `limit`, and with the app, however that ends.
 pub(crate) fn run_setup(
     exe: &Path,
     args: &[OsString],
     env: &[(OsString, OsString)],
     cwd: &Path,
+    limit: Duration,
     cancel: &CancelToken,
     heard: &mut dyn FnMut(&str),
 ) -> Result<(), CoreError> {
@@ -316,11 +319,9 @@ pub(crate) fn run_setup(
     let mut cmd = Command::new(exe);
     cmd.args(args).env_clear().envs(env.iter().map(|(key, value)| (key, value))).current_dir(cwd);
     cmd.stdin(Stdio::null()).stderr(out_end.try_clone().map_err(not_started)?).stdout(out_end);
-    #[cfg(unix)]
-    std::os::unix::process::CommandExt::process_group(&mut cmd, 0);
     #[cfg(windows)]
     std::os::windows::process::CommandExt::creation_flags(&mut cmd, CREATE_NO_WINDOW);
-    let mut tree = Tree::spawn(&mut cmd).map_err(not_started)?;
+    let mut tree = Tree::spawn_guarded(&mut cmd).map_err(not_started)?;
     drop(cmd); // and with it this side's copies of the pipe's end
     let (tx, rx) = mpsc::channel();
     std::thread::spawn(move || {
@@ -333,10 +334,15 @@ pub(crate) fn run_setup(
             line.clear();
         }
     });
+    let started = Instant::now();
     let status = loop {
         if cancel.is_cancelled() {
             tree.kill();
             return Err(failed("TeX Live's setup was stopped".into()));
+        }
+        if started.elapsed() > limit {
+            tree.kill();
+            return Err(failed("TeX Live's setup took too long".into()));
         }
         match rx.recv_timeout(Duration::from_millis(50)) {
             Ok(line) => heard(&line),
@@ -352,6 +358,7 @@ pub(crate) fn run_setup(
             }
         }
     };
+    tree.kill(); // what it may have left running
     rx.try_iter().for_each(|line| heard(&line));
     if status.success() { Ok(()) } else { Err(failed(format!("TeX Live's setup ended with {status}"))) }
 }
@@ -442,6 +449,9 @@ fn run_program(
 /// A program and everything it started: TeX Live's latexmk, for one, is a launcher for Perl.
 struct Tree {
     child: Child,
+    /// Leads the process group, and ends it with the app. Without one, `child` leads it.
+    #[cfg(unix)]
+    watchdog: Option<Watchdog>,
     /// Holds the processes. Closing it ends any that are left. Without one, only `child` can be ended.
     #[cfg(windows)]
     job: Option<OwnedHandle>,
@@ -456,15 +466,39 @@ impl Tree {
         let job = job_with(&child);
         Ok(Self {
             child,
+            #[cfg(unix)]
+            watchdog: None,
             #[cfg(windows)]
             job,
         })
     }
 
+    /// The same for programs that must not outlive the app, not even when it crashes.
+    fn spawn_guarded(cmd: &mut Command) -> std::io::Result<Self> {
+        #[cfg(unix)]
+        {
+            let watchdog = Watchdog::start()?;
+            std::os::unix::process::CommandExt::process_group(cmd, watchdog.group());
+            Ok(Self { watchdog: Some(watchdog), ..Self::spawn(cmd)? })
+        }
+        #[cfg(windows)]
+        {
+            let mut tree = Self::spawn(cmd)?;
+            // The system closes the job with the app.
+            if tree.job.is_none() {
+                tree.kill();
+                return Err(std::io::Error::other("it couldn't be tied to the app"));
+            }
+            Ok(tree)
+        }
+    }
+
     /// End all of it, also what is left once `child` itself has ended.
     fn kill(&mut self) {
         #[cfg(unix)]
-        if let Ok(pid) = i32::try_from(self.child.id()) {
+        if self.watchdog.is_some() {
+            drop(self.watchdog.take());
+        } else if let Ok(pid) = i32::try_from(self.child.id()) {
             // SAFETY: killpg only sends a signal; the group id comes from a child we spawned.
             unsafe { libc::killpg(pid, libc::SIGKILL) };
         }

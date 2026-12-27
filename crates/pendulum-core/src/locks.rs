@@ -35,18 +35,43 @@ pub fn hold_within(path: &Path, limit: Duration) -> Result<Held, Taken> {
     if lock_within(&file, limit) { Ok(Held { _file: Some(file) }) } else { Err(Taken) }
 }
 
-/// Share the lock file at `path` with others who do, creating it if needed. `None` while someone holds it
-/// alone, which [`hold_within`] does only once nobody shares it.
-pub fn try_share(path: &Path) -> Option<Held> {
-    let Ok(file) = open(path) else { return Some(Held { _file: None }) };
+/// How [`strictly`] takes a lock.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Kind {
+    /// While nobody else has it in any way.
+    Alone,
+    /// Together with others who share it.
+    Shared,
+}
+
+/// Why there is no lock.
+#[derive(Debug)]
+pub enum NoLock {
+    /// Someone has it, and `go_on` said not to wait any longer.
+    Taken,
+    /// The file can't be opened, or the disk has no locks.
+    Unusable(io::Error),
+}
+
+/// Take the lock file at `path`, creating it if needed, waiting for it as long as `go_on` says. For what must
+/// not happen without the lock: unlike with [`hold_within`], one that can't be taken is an error.
+pub fn strictly(path: &Path, kind: Kind, go_on: &dyn Fn(Duration) -> bool) -> Result<Held, NoLock> {
+    let file = open(path).map_err(NoLock::Unusable)?;
     let started = Instant::now();
-    while let Err(TryLockError::WouldBlock) = file.try_lock_shared() {
-        if started.elapsed() >= GLANCE {
-            return None;
+    loop {
+        let taken = match kind {
+            Kind::Alone => file.try_lock(),
+            Kind::Shared => file.try_lock_shared(),
+        };
+        match taken {
+            Ok(()) => return Ok(Held { _file: Some(file) }),
+            Err(TryLockError::WouldBlock) if started.elapsed() < GLANCE || go_on(started.elapsed()) => {
+                std::thread::sleep(Duration::from_millis(1));
+            }
+            Err(TryLockError::WouldBlock) => return Err(NoLock::Taken),
+            Err(TryLockError::Error(e)) => return Err(NoLock::Unusable(e)),
         }
-        std::thread::sleep(Duration::from_millis(1));
     }
-    Some(Held { _file: Some(file) })
 }
 
 /// A lock that is held until this is dropped.
@@ -110,13 +135,23 @@ mod tests {
     fn a_shared_lock_keeps_out_only_who_wants_it_alone() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("a.lock");
-        let (one, two) = (try_share(&path).unwrap(), try_share(&path).unwrap());
-        assert!(try_hold(&path).is_none());
+        let take = |kind| strictly(&path, kind, &|_| false);
+        let (one, two) = (take(Kind::Shared).unwrap(), take(Kind::Shared).unwrap());
+        assert!(matches!(take(Kind::Alone), Err(NoLock::Taken)));
         drop((one, two));
-        let alone = try_hold(&path).unwrap();
-        assert!(try_share(&path).is_none());
+        let alone = take(Kind::Alone).unwrap();
+        assert!(matches!(take(Kind::Shared), Err(NoLock::Taken)));
         drop(alone);
-        assert!(try_share(&path).is_some());
+        assert!(take(Kind::Shared).is_ok());
+    }
+
+    #[test]
+    fn a_strict_lock_that_cannot_be_taken_is_no_lock() {
+        let dir = tempfile::tempdir().unwrap();
+        for kind in [Kind::Alone, Kind::Shared] {
+            // A folder can't be opened as a file.
+            assert!(matches!(strictly(dir.path(), kind, &|_| true), Err(NoLock::Unusable(_))));
+        }
     }
 
     #[test]

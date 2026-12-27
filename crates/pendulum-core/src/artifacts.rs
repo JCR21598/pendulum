@@ -11,8 +11,8 @@ use crate::contract::{
 use crate::diagnostics::Diagnostic;
 use crate::error::{CoreError, ErrorCode};
 use crate::managed::{
-    ManagedTexInstallation, ManagedTexOffer, ManagedTexStatus, ManagedTexStep, ManagedTexTask, ManagedTexWork,
-    TexPackage,
+    ManagedTexFinished, ManagedTexInstallation, ManagedTexOffer, ManagedTexOutcome, ManagedTexStatus, ManagedTexStep,
+    ManagedTexTask, ManagedTexWork, TexPackage,
 };
 use crate::process::Program;
 use crate::qa::{
@@ -90,6 +90,8 @@ pub fn typescript_bindings() -> String {
         BuildLog::decl(&cfg),
         ProjectChanges::decl(&cfg),
         ManagedTexStatus::decl(&cfg),
+        ManagedTexFinished::decl(&cfg),
+        ManagedTexOutcome::decl(&cfg),
         ManagedTexOffer::decl(&cfg),
         ManagedTexInstallation::decl(&cfg),
         ManagedTexWork::decl(&cfg),

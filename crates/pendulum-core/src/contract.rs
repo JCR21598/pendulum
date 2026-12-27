@@ -322,7 +322,7 @@ pub enum Response {
     Folder(FolderListing),
     RecentProjects(Vec<RecentProject>),
     BuildLog(BuildLog),
-    ManagedTex(ManagedTexStatus),
+    ManagedTex(Box<ManagedTexStatus>),
     TexPackages(Vec<TexPackage>),
     /// The user closed the folder picker without choosing a folder.
     Cancelled,

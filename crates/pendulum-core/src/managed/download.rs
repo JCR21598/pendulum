@@ -3,6 +3,7 @@
 //! A file being downloaded is called `<name>.part` and gets its name once its checksum is right, so a
 //! file without that ending is complete. It is still checked again before it is used.
 
+use super::folders::{self, remove};
 use super::snapshot::RemoteFile;
 use crate::error::{CoreError, ErrorCode};
 use crate::process::CancelToken;
@@ -96,7 +97,11 @@ pub fn sha512(path: &Path) -> io::Result<String> {
             n => hash.update(&chunk[..n]),
         }
     }
-    Ok(hash.finalize().iter().map(|byte| format!("{byte:02x}")).collect())
+    Ok(hex(&hash.finalize()))
+}
+
+pub fn hex(bytes: &[u8]) -> String {
+    bytes.iter().map(|byte| format!("{byte:02x}")).collect()
 }
 
 fn agent() -> ureq::Agent {
@@ -117,7 +122,7 @@ fn agent() -> ureq::Agent {
 impl Downloads<'_> {
     /// Have all of `files` here, complete and checked. What is there already isn't downloaded again.
     pub fn fetch(&self, files: &[RemoteFile]) -> Result<(), CoreError> {
-        fs::create_dir_all(self.dir).map_err(|e| disk(&e))?;
+        folders::have(self.dir)?;
         // The largest first, so that none of them is left for the end on its own.
         let mut files: Vec<&RemoteFile> = files.iter().collect();
         files.sort_by_key(|file| std::cmp::Reverse(file.bytes));
@@ -204,6 +209,10 @@ impl Downloads<'_> {
     ) -> Result<bool, Failed> {
         let source = |e: &dyn std::fmt::Display| Failed::Source(e.to_string());
         let part = part_of(kept);
+        // A link would lead to a file that isn't the app's.
+        if fs::symlink_metadata(&part).is_ok_and(|entry| !entry.is_file()) {
+            remove(&part)?;
+        }
         // Not opened to append: Windows doesn't let such a file be emptied.
         let mut out = File::options().write(true).create(true).truncate(false).open(&part)?;
         let mut have = out.seek(SeekFrom::End(0))?;

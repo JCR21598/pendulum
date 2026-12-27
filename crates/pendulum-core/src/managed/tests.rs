@@ -396,8 +396,11 @@ END
         // Of the downloads only the list of packages is still needed.
         assert_eq!(fs::read_dir(fake.dir().join("downloads")).unwrap().count(), 1);
         assert_eq!(tex.status().offer.kept_bytes, 0);
-        assert!(!fake.dir().join("work").exists());
+        assert_eq!(folders::owned(&fake.dir()).into_iter().collect::<Vec<_>>(), ["2025-1"]);
 
+        fs::remove_file(bin.join("synctex")).unwrap();
+        assert!(tex.status().installed.unwrap().damaged);
+        assert!(tex.search(&elsewhere).dirs.contains(&bin), "it still builds");
         fs::remove_dir_all(bin).unwrap();
         assert!(tex.status().installed.unwrap().damaged);
         assert_eq!(tex.search(&elsewhere).dirs, elsewhere.dirs);
@@ -474,14 +477,147 @@ END
         assert!(!fake.dir().exists());
         tex.install().unwrap();
         done(&tex);
-        for left in ["2025-7/bin", "work/repository", "mine", "2025"] {
+        assert_eq!(folders::claim(&fake.dir(), "2025").unwrap(), "2025-2");
+        assert_eq!(folders::claim(&fake.dir(), "work").unwrap(), "work-1");
+        for left in ["2025-2/bin", "work-1/repository", "2025-7", "work-2", "work", "mine"] {
             fs::create_dir_all(fake.dir().join(left)).unwrap();
         }
         assert_eq!(tex.status().installed.unwrap().location, fake.dir().join("2025-1").display().to_string());
         tex.tidy();
+        assert_eq!(fake.trees(), ["2025-1", "2025-7"], "the last one isn't the app's");
+        assert!(!fake.dir().join("work-1").exists());
+        assert!(["work-2", "work", "mine"].iter().all(|theirs| fake.dir().join(theirs).exists()));
+        assert_eq!(folders::owned(&fake.dir()).len(), 1);
+    }
+
+    fn make_old(file: &Path) {
+        let then = SystemTime::now() - KEEP_DOWNLOADS - Duration::from_secs(60);
+        fs::File::options().write(true).open(file).unwrap().set_modified(then).unwrap();
+    }
+
+    #[test]
+    fn old_downloads_are_deleted_but_not_what_the_installation_needs() {
+        let fake = Fake::new("basic", "units");
+        let tex = fake.tex();
+        tex.install().unwrap();
+        done(&tex);
+        let downloads = fake.dir().join("downloads");
+        let list = kept_at(&downloads, &fake.snapshot.database);
+        let part = downloads.join(format!("{}-units.tar.xz.part", "a".repeat(24)));
+        for file in [&part, &downloads.join("notes.txt")] {
+            fs::write(file, "x").unwrap();
+            make_old(file);
+        }
+        make_old(&list);
+        tex.tidy();
+        assert!(list.is_file() && downloads.join("notes.txt").is_file() && !part.exists());
+        // Without the list no package can be found, which installing again repairs.
+        fs::write(&list, "x").unwrap();
+        assert!(tex.status().installed.unwrap().damaged);
+        assert!(tex.find_packages(&["units.sty".into()]).unwrap_err().message.contains("again"));
+        assert!(!list.exists());
+        tex.install().unwrap();
+        assert!(!done(&tex).damaged);
+        assert_eq!(tex.find_packages(&["units.sty".into()]).unwrap().len(), 1);
+    }
+
+    #[test]
+    fn a_link_in_the_place_of_a_folder_is_not_followed() {
+        use std::os::unix::fs::symlink;
+        let theirs = tempfile::tempdir().unwrap();
+        let old = theirs.path().join(format!("{}-main.tex", "a".repeat(24)));
+        fs::write(&old, "Mine").unwrap();
+        make_old(&old);
+        // First the downloads, then all of it.
+        let fake = Fake::new("basic", "units");
+        let tex = fake.tex();
+        fs::create_dir(fake.dir()).unwrap();
+        symlink(theirs.path(), fake.dir().join("downloads")).unwrap();
+        tex.tidy();
+        tex.install().unwrap();
+        assert!(wait(&tex).problem.unwrap().message.contains("is a link"));
+        tex.remove().unwrap();
+        assert_eq!(wait(&tex).problem, None);
+
+        let fake = Fake::new("basic", "units");
+        let tex = fake.tex();
+        symlink(theirs.path(), fake.dir()).unwrap();
+        tex.tidy();
+        assert_eq!(tex.status().installed, None);
+        assert!(tex.install().unwrap_err().message.contains("is a link"));
+        assert!(tex.remove().unwrap_err().message.contains("is a link"));
+        assert_eq!(fs::read_to_string(&old).unwrap(), "Mine");
+        assert_eq!(fs::read_dir(theirs.path()).unwrap().count(), 1);
+    }
+
+    #[test]
+    fn a_record_that_cannot_be_understood_costs_nothing() {
+        let fake = Fake::new("basic", "units");
+        let tex = fake.tex();
+        tex.install().unwrap();
+        done(&tex);
+        let path = fake.dir().join(RECORD_FILE);
+        let text = fs::read_to_string(&path).unwrap();
+        // Of a newer version, which this one must not get in the way of.
+        fs::write(&path, r#"{ "version": 2, "else": true }"#).unwrap();
+        tex.tidy();
+        assert!(tex.status().problem.unwrap().message.contains("newer version"));
+        assert!(tex.install().is_err() && tex.remove().is_err());
         assert_eq!(fake.trees(), ["2025-1"]);
-        assert!(!fake.dir().join("work").exists());
-        assert!(fake.dir().join("mine").exists() && fake.dir().join("2025").exists(), "not the app's");
+        // Damaged: what is there stays until there is another one.
+        fs::write(&path, &text[..text.len() / 2]).unwrap();
+        tex.tidy();
+        let status = tex.status();
+        assert!(status.installed.is_none() && status.problem.unwrap().message.contains("damaged"));
+        assert_eq!(fake.trees(), ["2025-1"]);
+        tex.install().unwrap();
+        done(&tex);
+        assert_eq!(fake.trees(), ["2025-2"]);
+    }
+
+    #[test]
+    fn a_download_that_changed_after_it_was_checked_is_not_used() {
+        let fake = Fake::new("basic", "units");
+        let tex = fake.tex();
+        let database = Database::new(String::new());
+        let (downloads, work) = (fake.dir().join("downloads"), fake.dir().join("work-1"));
+        fs::create_dir_all(&downloads).unwrap();
+        fs::create_dir_all(&work).unwrap();
+        fs::write(kept_at(&downloads, &fake.snapshot.installer), "changed").unwrap();
+        let (cancel, log) = (CancelToken::default(), fake.dir().join(SETUP_LOG));
+        let setup = Setup {
+            snapshot: &tex.snapshot,
+            platform: snapshot::platform().unwrap(),
+            database: &database,
+            downloads: &downloads,
+            work: &work,
+            log: &log,
+            cancel: &cancel,
+        };
+        let failed = setup.install(&fake.dir().join("2025-1"), &[], &BTreeSet::new(), &mut |_, _| ()).unwrap_err();
+        assert!(failed.message.contains("installer changed"), "{failed:?}");
+        assert!(!work.join("installer").exists() && !log.exists());
+    }
+
+    #[test]
+    fn nothing_is_changed_without_its_lock() {
+        let fake = Fake::new("basic", "units");
+        let tex = fake.tex();
+        tex.install().unwrap();
+        done(&tex);
+        let instead = |lock: &str| {
+            remove(&fake.dir().join(lock)).unwrap();
+            fs::create_dir(fake.dir().join(lock)).unwrap(); // which can't be opened as a file
+        };
+        instead(USE_LOCK);
+        assert!(tex.use_in(&ToolchainSearch::new(vec![])).is_err());
+        tex.remove().unwrap();
+        assert!(wait(&tex).problem.is_some());
+        assert!(tex.status().installed.is_some());
+        instead(WORK_LOCK);
+        assert!(tex.remove().is_err() && tex.install().is_err());
+        tex.tidy();
+        assert_eq!(fake.trees(), ["2025-1"]);
     }
 
     #[test]
@@ -498,7 +634,9 @@ END
             download_bytes: 11, // with `graphs`
         };
         assert_eq!(found, [units]);
-        assert_eq!(tex.add_packages(vec!["nope".into()]).unwrap_err().code, ErrorCode::NotFound);
+        for not_offered in ["nope", SCHEME] {
+            assert_eq!(tex.add_packages(vec![not_offered.into()]).unwrap_err().code, ErrorCode::NotFound);
+        }
         tex.add_packages(vec!["units".into()]).unwrap();
         assert_eq!(tex.status().work.map(|work| work.packages), Some(vec!["units".to_string()]));
         assert_eq!(done(&tex).packages, 4);
@@ -514,23 +652,64 @@ END
     }
 
     #[test]
-    fn a_package_that_was_only_half_added_is_finished_later() {
+    fn a_package_is_added_while_no_build_runs_and_all_the_way() {
         let mut fake = Fake::new("basic", "wait");
         let tex = fake.tex();
         tex.install().unwrap();
         done(&tex);
+        let nowhere = ToolchainSearch::new(vec![]);
+        let (_, build) = tex.use_in(&nowhere).unwrap();
         tex.add_packages(vec!["units".into()]).unwrap();
-        until("it adds", || fake.dir().join("2025-1/waiting").exists());
+        let step = || tex.status().work.map(|work| (work.step, work.cancellable));
+        until("it waits for the build", || step() == Some((ManagedTexStep::Waiting, true)));
         tex.cancel();
-        let installed = done(&tex);
+        let status = wait(&tex);
+        assert_eq!(status.finished.map(|finished| finished.outcome), Some(ManagedTexOutcome::Cancelled));
+        assert_eq!(status.installed.unwrap().unfinished, [""; 0], "nothing was changed yet");
+
+        tex.add_packages(vec!["units".into()]).unwrap();
+        until("it waits for the build", || step() == Some((ManagedTexStep::Waiting, true)));
+        drop(build);
+        until("it adds", || fake.dir().join("2025-1/waiting").exists());
+        assert_eq!(step(), Some((ManagedTexStep::Installing, false)));
+        tex.cancel(); // too late
+        assert!(!tex.status().work.unwrap().cancelling);
+        // Another build waits for it, until that is cancelled.
+        let search = nowhere.clone();
+        std::thread::scope(|threads| {
+            let build = threads.spawn(|| tex.use_in(&search).map(drop));
+            std::thread::sleep(Duration::from_millis(100));
+            assert!(!build.is_finished());
+            search.cancel.cancel();
+            assert!(build.join().unwrap().is_err());
+        });
+        // The app ends in the middle of it.
+        assert!(tex.shut_down(Duration::from_secs(20)));
+        let installed = tex.status().installed.unwrap();
         assert_eq!((installed.unfinished, installed.packages), (vec!["units".to_string()], 2));
-        // As another app sees it, once whatever stopped it is over. The same release, but it goes on.
+
+        // The next one goes on by itself, as long as it has everything. The same release, but it goes on.
         (fake.server, fake.snapshot) = Fake::release("one", "basic", "units");
         let tex = fake.tex();
-        assert_eq!(tex.status().installed.unwrap().unfinished, ["units"]);
-        tex.install().unwrap();
+        tex.tidy();
+        assert!(!tex.is_working(), "another download needs the user");
+        let record: Record = appdata::read(&fake.dir(), RECORD_FILE).unwrap();
+        appdata::update(&fake.dir(), RECORD_FILE, "it", |_: Option<Record>| Record {
+            database_sha512: fake.snapshot.database_sha512.clone(),
+            ..record
+        })
+        .unwrap();
+        let archives = ["units", "graphs"].map(|name| (format!("archive/{name}.tar.xz"), name.as_bytes()));
+        let downloads = fake.dir().join("downloads");
+        for (path, bytes) in &archives {
+            fs::write(kept_at(&downloads, &remote(path, bytes)), bytes).unwrap();
+        }
+        let packed = &lock(&fake.server.site).files["tlpkg/texlive.tlpdb.xz"].clone();
+        fs::write(kept_at(&downloads, &fake.snapshot.database), packed).unwrap();
+        tex.tidy();
         let installed = done(&tex);
         assert_eq!((installed.unfinished, installed.packages), (vec![], 4));
+        assert_eq!(fake.server.asked(), [""; 0]);
     }
 
     #[test]
@@ -547,7 +726,7 @@ END
         // A link out of the installation is deleted, not followed.
         std::os::unix::fs::symlink(mine[0].parent().unwrap(), fake.dir().join("2025-1/link")).unwrap();
 
-        let build = tex.in_use().unwrap();
+        let (_, build) = tex.use_in(&ToolchainSearch::new(vec![])).unwrap();
         tex.remove().unwrap();
         until("it waits", || tex.is_working());
         tex.cancel(); // which it can't be
@@ -580,10 +759,26 @@ END
         done(&tex);
         let path = fake.dir().join(RECORD_FILE);
         let text = fs::read_to_string(&path).unwrap();
-        for folder in ["../../Thesis", "/", "", "2025-1/bin", "downloads"] {
+        fs::create_dir_all(fake.dir().join("2025-3")).unwrap(); // not the app's
+        for folder in ["../../Thesis", "/", "", "2025-1/bin", "downloads", "2025-3"] {
             fs::write(&path, text.replace("\"2025-1\"", &format!("{folder:?}"))).unwrap();
             assert_eq!(tex.status().installed, None, "{folder:?}");
         }
+        // Nor one with the programs elsewhere.
+        let platform = snapshot::platform().unwrap();
+        let elsewhere = fake.data.path().join("Thesis/bin");
+        fs::create_dir_all(elsewhere.join(platform)).unwrap();
+        fs::write(elsewhere.join(platform).join("pdflatex"), "").unwrap();
+        let nowhere = ToolchainSearch::new(vec![]);
+        for other in [elsewhere.join(platform).to_str().unwrap(), "../../../Thesis/bin", "other"] {
+            fs::write(&path, text.replace(&format!("{platform:?}"), &format!("{other:?}"))).unwrap();
+            assert!(tex.search(&nowhere).dirs.is_empty(), "{other}");
+        }
+        fs::write(&path, text).unwrap();
+        assert_eq!(tex.search(&nowhere).dirs.len(), 1);
+        fs::remove_dir_all(fake.dir().join("2025-1/bin")).unwrap();
+        std::os::unix::fs::symlink(elsewhere, fake.dir().join("2025-1/bin")).unwrap();
+        assert!(tex.search(&nowhere).dirs.is_empty(), "a link leads out of it");
     }
 }
 

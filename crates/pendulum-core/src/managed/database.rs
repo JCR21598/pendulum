@@ -102,6 +102,11 @@ impl Database {
         Self { text, packages }
     }
 
+    /// Whether there is such a package, and it is one that documents use.
+    pub fn has_for_documents(&self, name: &str) -> bool {
+        self.packages.contains_key(name) && !is_internal(name)
+    }
+
     pub fn get(&self, name: &str) -> Option<Package<'_>> {
         let (name, range) = self.packages.get_key_value(name)?;
         Some(Package { name, entry: &self.text[range.clone()] })

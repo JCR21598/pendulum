@@ -6,19 +6,26 @@
 //! no other TeX installation.
 
 use super::database::{Database, SCHEME};
-use super::download::{cancelled, disk, kept_at, sha512};
+use super::download::{cancelled, disk, hex, kept_at, sha512};
+use super::folders::remove;
 use super::snapshot::{RemoteFile, Snapshot};
 use crate::error::{CoreError, ErrorCode};
 use crate::process::{CancelToken, run_setup};
 use crate::sandbox;
+use sha2::{Digest, Sha512};
 use std::collections::BTreeSet;
 use std::ffi::OsString;
 use std::fs::{self, File};
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
+use std::time::Duration;
 
 /// How far a setup program is: packages done, and how many there are.
 pub type Installed<'a> = &'a mut dyn FnMut(u32, u32);
+
+/// Far longer than it takes on a slow computer, for when the programs hang.
+const INSTALL_LIMIT: Duration = Duration::from_secs(2 * 60 * 60);
+const ADD_LIMIT: Duration = Duration::from_secs(10 * 60);
 
 /// What every setup run needs.
 pub struct Setup<'a> {
@@ -57,6 +64,11 @@ pub fn system_perl() -> Option<PathBuf> {
     sandbox::system_dirs().into_iter().map(|dir| dir.join("perl")).find(|perl| perl.is_file())
 }
 
+/// A download that was right before and isn't any more.
+fn changed(what: &str) -> CoreError {
+    CoreError::new(ErrorCode::Io, format!("The download of {what} changed on the disk. Try again."))
+}
+
 fn text(path: &Path) -> String {
     path.to_string_lossy().replace('\\', "/")
 }
@@ -80,7 +92,12 @@ impl Setup<'_> {
     ) -> Result<(), CoreError> {
         let repository = self.repository(packages, wanted)?;
         let unpacked = self.work.join("installer");
-        unpack(&kept_at(self.downloads, &self.snapshot.installer), &unpacked).map_err(|e| disk(&e))?;
+        // What is unpacked is what is checked, whatever happens to the file meanwhile.
+        let installer = fs::read(kept_at(self.downloads, &self.snapshot.installer)).map_err(|e| disk(&e))?;
+        if hex(&Sha512::digest(&installer)) != self.snapshot.installer.sha512 {
+            return Err(changed("TeX Live's installer"));
+        }
+        unpack(installer, &unpacked).map_err(|e| disk(&e))?;
         // It is in a folder named after its date.
         let master = fs::read_dir(&unpacked)
             .map_err(|e| disk(&e))?
@@ -98,7 +115,7 @@ impl Setup<'_> {
             "-repository".into(),
             text(&repository).into(),
         ];
-        self.run(&master, None, &args, installed)?;
+        self.run(&master, None, &args, INSTALL_LIMIT, installed)?;
         self.finish(tree)
     }
 
@@ -127,11 +144,11 @@ impl Setup<'_> {
         // The programs of a package (`biber.windows`) come with it.
         let programs_of = format!(".{}", self.platform);
         args.extend(packages.iter().filter(|name| !name.ends_with(&programs_of)).map(OsString::from));
-        self.run(tree, Some(&programs(tree, self.platform)), &args, installed)?;
+        self.run(tree, Some(&programs(tree, self.platform)), &args, ADD_LIMIT, installed)?;
         self.finish(tree)
     }
 
-    /// Lay the archives of `packages`, which were checked before, out as a repository.
+    /// Lay the archives of `packages` out as a repository. It gets copies, which are checked in their place.
     fn repository(&self, packages: &BTreeSet<String>, wanted: &[String]) -> Result<PathBuf, CoreError> {
         let repository = self.work.join("repository");
         let (archive, tlpkg) = (repository.join("archive"), repository.join("tlpkg"));
@@ -149,7 +166,10 @@ impl Setup<'_> {
                 continue;
             }
             let copy = archive.join(package.archive());
-            fs::hard_link(&kept, &copy).or_else(|_| fs::copy(&kept, &copy).map(drop)).map_err(|e| disk(&e))?;
+            fs::copy(&kept, &copy).map_err(|e| disk(&e))?;
+            if sha512(&copy).map_err(|e| disk(&e))? != package.sha512() {
+                return Err(changed(package.name));
+            }
         }
         let names = packages.iter().map(String::as_str);
         let database = tlpkg.join("texlive.tlpdb");
@@ -202,6 +222,7 @@ impl Setup<'_> {
         master: &Path,
         programs: Option<&Path>,
         args: &[OsString],
+        limit: Duration,
         installed: Installed,
     ) -> Result<(), CoreError> {
         let (home, temp) = (self.work.join("home"), self.work.join("tmp"));
@@ -231,14 +252,16 @@ impl Setup<'_> {
         set("TEXLIVE_INSTALL_NO_RESUME", "1".into());
         set("TEXLIVE_INSTALL_NO_WELCOME", "1".into());
 
-        let mut log = File::create(self.log).map_err(|e| disk(&e))?;
+        // Not through a link, if someone put one there.
+        let fresh = remove(self.log).and_then(|()| File::create_new(self.log));
+        let mut log = fresh.map_err(|e| disk(&e))?;
         let mut heard = |line: &str| {
             let _ = writeln!(log, "{line}");
             if let Some((done, total)) = progress(line) {
                 installed(done, total);
             }
         };
-        run_setup(&perl, args, &env, self.work, self.cancel, &mut heard)
+        run_setup(&perl, args, &env, self.work, limit, self.cancel, &mut heard)
             .map_err(|e| if self.cancel.is_cancelled() { cancelled() } else { e })
     }
 
@@ -282,14 +305,14 @@ fn progress(line: &str) -> Option<(u32, u32)> {
 }
 
 #[cfg(unix)]
-fn unpack(archive: &Path, to: &Path) -> io::Result<()> {
-    tar::Archive::new(flate2::read::GzDecoder::new(File::open(archive)?)).unpack(to)
+fn unpack(archive: Vec<u8>, to: &Path) -> io::Result<()> {
+    tar::Archive::new(flate2::read::GzDecoder::new(archive.as_slice())).unpack(to)
 }
 
 #[cfg(windows)]
-fn unpack(archive: &Path, to: &Path) -> io::Result<()> {
+fn unpack(archive: Vec<u8>, to: &Path) -> io::Result<()> {
     fs::create_dir_all(to)?;
-    zip::ZipArchive::new(File::open(archive)?).and_then(|mut zip| zip.extract(to)).map_err(io::Error::other)
+    zip::ZipArchive::new(io::Cursor::new(archive)).and_then(|mut zip| zip.extract(to)).map_err(io::Error::other)
 }
 
 /// Keep only this processor's half of a program for both kinds of Mac.

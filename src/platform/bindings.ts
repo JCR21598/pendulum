@@ -441,7 +441,19 @@ busyElsewhere: boolean,
 /**
  * Why the last thing asked for wasn't done. `null` if it was, or was cancelled.
  */
-problem: CoreError | null, };
+problem: CoreError | null, 
+/**
+ * How the last thing asked for here ended.
+ */
+finished: ManagedTexFinished | null, };
+
+export type ManagedTexFinished = { 
+/**
+ * The [`ManagedTexWork::id`] it had.
+ */
+id: number, outcome: ManagedTexOutcome, };
+
+export type ManagedTexOutcome = "done" | "failed" | "cancelled";
 
 export type ManagedTexOffer = { 
 /**
@@ -471,7 +483,7 @@ location: string, packages: number, diskBytes: number,
  */
 outdated: boolean, 
 /**
- * Its programs are gone, so it has to be installed again.
+ * Some of its files are gone, so it has to be installed again.
  */
 damaged: boolean, 
 /**
@@ -479,7 +491,11 @@ damaged: boolean,
  */
 unfinished: Array<string>, };
 
-export type ManagedTexWork = { kind: ManagedTexTask, step: ManagedTexStep, 
+export type ManagedTexWork = { 
+/**
+ * Tells it from everything else asked for while this app runs.
+ */
+id: number, kind: ManagedTexTask, step: ManagedTexStep, 
 /**
  * Bytes downloaded, or packages installed. Zero of zero while that can't be told.
  */
@@ -489,13 +505,17 @@ done: number, total: number,
  */
 packages: Array<string>, 
 /**
+ * Whether it can be cancelled now. Not while an installation that is in use is being changed.
+ */
+cancellable: boolean, 
+/**
  * It was cancelled and is about to stop.
  */
 cancelling: boolean, };
 
 export type ManagedTexTask = "install" | "addPackages" | "remove";
 
-export type ManagedTexStep = "downloading" | "installing" | "finishing";
+export type ManagedTexStep = "downloading" | "waiting" | "installing" | "finishing";
 
 export type TexPackage = { name: string, 
 /**

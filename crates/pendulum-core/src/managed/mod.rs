@@ -4,9 +4,10 @@
 //! ```text
 //! tex/
 //!   managed.json       which installation is in use, and every package in it with its checksum
+//!   folders.json       which of the folders here the app made (see [`folders`])
 //!   2025-1/            the installation (a TeX Live tree)
 //!   downloads/         archives, until they are installed; those of an interrupted download stay
-//!   work/              the setup programs' own files, while they run
+//!   work-1/            the setup programs' own files, while they run
 //!   setup.log          what they printed last
 //!   *.lock             see [`crate::locks`]
 //! ```
@@ -15,7 +16,8 @@
 //! from. **An installation counts only once it is recorded** in `managed.json`, which happens after its
 //! programs have run. Whatever is interrupted before that is deleted or started over, and the archives that
 //! were downloaded are used again. An update is a new installation next to the old one, which stays in use
-//! until then.
+//! until then. A package is added to the installation in use, while no build runs. If that is cut short, it
+//! is finished when the app starts next.
 //!
 //! **Only this folder is ever changed.** Other TeX installations, the user's own packages, `PATH` and
 //! projects are left alone. Setup and downloads never run for a document: builds have no network and can't
@@ -25,24 +27,26 @@
 
 mod database;
 mod download;
+mod folders;
 mod setup;
 pub mod snapshot;
 
 use crate::appdata;
 use crate::error::{CoreError, ErrorCode};
-use crate::locks::{self, Held};
+use crate::locks::{self, Held, Kind, NoLock};
 use crate::process::{CancelToken, Program, ToolchainSearch};
 use crate::sandbox::{path_for_programs, plain_path, release_paths_for_programs, system_dirs};
 use crate::toolchain::detect;
 use database::{Database, SCHEME};
-use download::{Downloads, bytes_there, cancelled, disk, kept_at};
+use download::{Downloads, bytes_there, cancelled, disk, hex, kept_at};
+use folders::{is_tree, remove};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use setup::{Setup, archive_of};
 use snapshot::{RemoteFile, Snapshot};
 use std::collections::BTreeSet;
 use std::fs;
-use std::io::{ErrorKind, Read};
+use std::io::Read;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -63,6 +67,8 @@ const KEEP_DOWNLOADS: Duration = Duration::from_secs(30 * 24 * 60 * 60);
 const PATIENCE: Duration = Duration::from_secs(120);
 /// How long to wait for builds that use an installation before it is deleted.
 const BUILDS_END: Duration = Duration::from_secs(10);
+/// How long a build waits for a package to be added, or an installation to be deleted.
+const CHANGE_ENDS: Duration = Duration::from_secs(60);
 /// The most packages one request may ask for.
 pub const MAX_PACKAGES: usize = 64;
 
@@ -81,6 +87,25 @@ pub struct ManagedTexStatus {
     pub busy_elsewhere: bool,
     /// Why the last thing asked for wasn't done. `null` if it was, or was cancelled.
     pub problem: Option<CoreError>,
+    /// How the last thing asked for here ended.
+    pub finished: Option<ManagedTexFinished>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct ManagedTexFinished {
+    /// The [`ManagedTexWork::id`] it had.
+    pub id: u32,
+    pub outcome: ManagedTexOutcome,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub enum ManagedTexOutcome {
+    Done,
+    /// [`ManagedTexStatus::problem`] says why.
+    Failed,
+    Cancelled,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS, JsonSchema)]
@@ -110,7 +135,7 @@ pub struct ManagedTexInstallation {
     pub disk_bytes: u64,
     /// This version of the app comes with another release.
     pub outdated: bool,
-    /// Its programs are gone, so it has to be installed again.
+    /// Some of its files are gone, so it has to be installed again.
     pub damaged: bool,
     /// Packages that were being added when that was interrupted. Adding them again finishes it.
     pub unfinished: Vec<String>,
@@ -119,6 +144,8 @@ pub struct ManagedTexInstallation {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct ManagedTexWork {
+    /// Tells it from everything else asked for while this app runs.
+    pub id: u32,
     pub kind: ManagedTexTask,
     pub step: ManagedTexStep,
     /// Bytes downloaded, or packages installed. Zero of zero while that can't be told.
@@ -128,6 +155,8 @@ pub struct ManagedTexWork {
     pub total: u64,
     /// The packages being added.
     pub packages: Vec<String>,
+    /// Whether it can be cancelled now. Not while an installation that is in use is being changed.
+    pub cancellable: bool,
     /// It was cancelled and is about to stop.
     pub cancelling: bool,
 }
@@ -145,6 +174,8 @@ pub enum ManagedTexTask {
 #[serde(rename_all = "camelCase")]
 pub enum ManagedTexStep {
     Downloading,
+    /// For documents that are being compiled, before the installation they use is changed.
+    Waiting,
     Installing,
     /// Preparing and trying out the programs, or cleaning up.
     Finishing,
@@ -193,10 +224,23 @@ struct RecordedPackage {
     sha512: String,
 }
 
+/// What `managed.json` says.
+enum Found {
+    Nothing,
+    Installed(Record),
+    /// It makes no sense, so nothing is installed as far as the app is concerned.
+    Damaged,
+    /// It can't be read, or not by this version. What it stands for is left alone.
+    Unknown(CoreError),
+}
+
 #[derive(Default)]
 struct State {
     work: Option<Work>,
     problem: Option<CoreError>,
+    finished: Option<ManagedTexFinished>,
+    /// How many things were asked for.
+    asked: u32,
 }
 
 struct Work {
@@ -236,22 +280,68 @@ impl ManagedTex {
         })
     }
 
+    fn look(&self) -> Found {
+        #[derive(Deserialize)]
+        struct AnyVersion {
+            version: u64,
+        }
+        match folders::is_there(&self.dir) {
+            Ok(true) => {}
+            Ok(false) => return Found::Nothing,
+            Err(e) => return Found::Unknown(e),
+        }
+        let text = match appdata::contents(&self.dir.join(RECORD_FILE)) {
+            Ok(Some(text)) => text,
+            Ok(None) => return Found::Nothing,
+            Err(e) => return Found::Unknown(disk(&e)),
+        };
+        if serde_json::from_slice(&text).is_ok_and(|AnyVersion { version }| version > RECORD_VERSION) {
+            return Found::Unknown(CoreError::new(
+                ErrorCode::Io,
+                "A newer version of Pendulum installed LaTeX here. Use that version to change it.",
+            ));
+        }
+        let record: Option<Record> = serde_json::from_slice(&text).ok();
+        // Programs in there are run, and one day it is deleted. So it has to be one that the app made, for
+        // this kind of computer.
+        let ours = |record: &Record| {
+            record.version == RECORD_VERSION
+                && is_tree(&record.folder)
+                && Some(&*record.platform) == snapshot::platform()
+                && folders::owned(&self.dir).contains(&record.folder)
+        };
+        record.filter(ours).map_or(Found::Damaged, Found::Installed)
+    }
+
     fn record(&self) -> Option<Record> {
-        let record: Record = appdata::read(&self.dir, RECORD_FILE)?;
-        // The folder is deleted one day, so it has to be one of ours.
-        (record.version == RECORD_VERSION && is_tree(&record.folder)).then_some(record)
+        if let Found::Installed(record) = self.look() { Some(record) } else { None }
     }
 
     fn save(&self, record: &Record) -> Result<(), CoreError> {
         appdata::update(&self.dir, RECORD_FILE, "the TeX installation's record", |_: Option<Record>| record.clone())
     }
 
-    fn programs(&self, record: &Record) -> PathBuf {
-        setup::programs(&self.dir.join(&record.folder), &record.platform)
+    /// The folder with the installation's programs, if it really is in the installation.
+    fn programs(&self, record: &Record) -> Option<PathBuf> {
+        let programs = setup::programs(&self.dir.join(&record.folder), &record.platform);
+        let real = setup::programs(&self.dir.canonicalize().ok()?.join(&record.folder), &record.platform);
+        (programs.canonicalize().ok()? == real).then_some(programs)
     }
 
+    /// Whether it can be used at all.
     fn is_there(&self, record: &Record) -> bool {
-        self.programs(record).join(Program::Pdflatex.file_name()).is_file()
+        self.programs(record).is_some_and(|dir| dir.join(Program::Pdflatex.file_name()).is_file())
+    }
+
+    /// Whether nothing is missing that installing it again would bring back.
+    fn is_whole(&self, record: &Record) -> bool {
+        let programs = self.programs(record);
+        let list = &self.snapshot.database;
+        let has_list = bytes_there(&self.dir.join("downloads"), list) == list.bytes
+            && kept_at(&self.dir.join("downloads"), list).is_file();
+        // The list of another release is of no use, and neither is a warning about that.
+        programs.is_some_and(|dir| Program::ALL.iter().all(|program| dir.join(program.file_name()).is_file()))
+            && (has_list || record.snapshot != self.snapshot.id)
     }
 
     /// `search`, looking at the app's own installation first, if there is one. The user asked for it, so
@@ -275,12 +365,22 @@ impl ManagedTex {
         folder.zip(real(&self.dir)).is_some_and(|(folder, dir)| folder.starts_with(dir))
     }
 
-    /// Keep the installation from being deleted until this is dropped. `None` if that is happening now.
-    pub fn in_use(&self) -> Option<Held> {
-        if !self.dir.is_dir() {
-            return Some(Held::nothing());
+    /// [`Self::search`], and what keeps the installation as it is until that is dropped. Waits while it is being
+    /// changed, which doesn't take long.
+    pub fn use_in(&self, search: &ToolchainSearch) -> Result<(ToolchainSearch, Held), CoreError> {
+        if self.record().is_none() {
+            return Ok((search.clone(), Held::nothing()));
         }
-        locks::try_share(&self.dir.join(USE_LOCK))
+        let wait = |waited| waited < CHANGE_ENDS && !search.cancel.is_cancelled();
+        let held = locks::strictly(&self.dir.join(USE_LOCK), Kind::Shared, &wait).map_err(|e| match e {
+            NoLock::Taken => CoreError::new(
+                ErrorCode::ProcessFailed,
+                "Pendulum's LaTeX is being replaced or removed. Compile again once that is done.",
+            ),
+            NoLock::Unusable(e) => disk(&e),
+        })?;
+        // It may be another one by now, or none.
+        Ok((self.search(search), held))
     }
 
     /// Whether the app can install TeX Live on this kind of computer.
@@ -289,11 +389,19 @@ impl ManagedTex {
     }
 
     pub fn status(&self) -> ManagedTexStatus {
-        let record = self.record();
+        let (record, unusable) = match self.look() {
+            Found::Nothing => (None, None),
+            Found::Installed(record) => (Some(record), None),
+            Found::Unknown(why) => (None, Some(why)),
+            Found::Damaged => {
+                let why = "Pendulum's record of its LaTeX is damaged. Install LaTeX again.";
+                (None, Some(CoreError::new(ErrorCode::Io, why)))
+            }
+        };
         // Read before looking whether someone else is at it, which this app's own work would seem to be.
-        let (work, problem) = {
+        let (work, problem, finished) = {
             let state = lock(&self.state);
-            (state.work.as_ref().map(|work| work.shown.clone()), state.problem.clone())
+            (state.work.as_ref().map(|work| work.shown.clone()), state.problem.clone(), state.finished)
         };
         let work_lock = self.dir.join(WORK_LOCK);
         let busy_elsewhere = work.is_none()
@@ -302,7 +410,9 @@ impl ManagedTex {
         let size = self.snapshot.size;
         let downloads = self.dir.join("downloads");
         // The list of packages stays there on purpose.
-        let kept = folder_size(&downloads).saturating_sub(bytes_there(&downloads, &self.snapshot.database));
+        let files = folders::downloads(&downloads);
+        let kept: u64 = files.iter().filter_map(|file| fs::symlink_metadata(file).ok()).map(|file| file.len()).sum();
+        let kept = kept.saturating_sub(bytes_there(&downloads, &self.snapshot.database));
         ManagedTexStatus {
             available: self.is_available(),
             offer: ManagedTexOffer {
@@ -314,7 +424,7 @@ impl ManagedTex {
             installed: record.map(|record| ManagedTexInstallation {
                 location: self.dir.join(&record.folder).display().to_string(),
                 outdated: record.snapshot != self.snapshot.id,
-                damaged: !self.is_there(&record),
+                damaged: !self.is_whole(&record),
                 packages: record.packages.len() as u32,
                 release: record.release,
                 disk_bytes: record.disk_bytes,
@@ -322,7 +432,8 @@ impl ManagedTex {
             }),
             work,
             busy_elsewhere,
-            problem,
+            problem: problem.or(unusable),
+            finished,
         }
     }
 
@@ -334,6 +445,9 @@ impl ManagedTex {
     /// app's. [`Self::status`] says how it goes.
     pub fn install(self: &Arc<Self>) -> Result<(), CoreError> {
         let platform = platform()?;
+        if let Found::Unknown(why) = self.look() {
+            return Err(why);
+        }
         if cfg!(unix) && setup::system_perl().is_none() {
             return Err(CoreError::new(
                 ErrorCode::NotFound,
@@ -347,7 +461,7 @@ impl ManagedTex {
     pub fn add_packages(self: &Arc<Self>, packages: Vec<String>) -> Result<(), CoreError> {
         let record = self.record().filter(|record| self.is_there(record)).ok_or_else(not_installed)?;
         let database = self.known_database(&record)?;
-        if let Some(unknown) = packages.iter().find(|name| database.get(name).is_none()) {
+        if let Some(unknown) = packages.iter().find(|name| !database.has_for_documents(name)) {
             return Err(CoreError::new(ErrorCode::NotFound, format!("TeX Live has no package named {unknown:?}")));
         }
         self.start(ManagedTexTask::AddPackages, packages.clone(), move |tex, cancel| tex.do_add(&packages, cancel))
@@ -355,20 +469,36 @@ impl ManagedTex {
 
     /// Delete the installation, and what is left of downloads, in the background.
     pub fn remove(self: &Arc<Self>) -> Result<(), CoreError> {
+        if let Found::Unknown(why) = self.look() {
+            return Err(why);
+        }
         self.start(ManagedTexTask::Remove, Vec::new(), |tex, _| tex.do_remove())
     }
 
-    /// Stop what is being done. Removing can't be stopped.
+    /// Stop what is being done, if that can be stopped now.
     pub fn cancel(&self) {
-        if let Some(work) = lock(&self.state).work.as_mut().filter(|work| work.shown.kind != ManagedTexTask::Remove) {
+        if let Some(work) = lock(&self.state).work.as_mut().filter(|work| work.shown.cancellable) {
             work.cancel.cancel();
             work.shown.cancelling = true;
         }
     }
 
+    /// From here on it can't be cancelled, only end with the app.
+    fn go_through(&self) -> Result<(), CoreError> {
+        if let Some(work) = &mut lock(&self.state).work {
+            if work.cancel.is_cancelled() {
+                return Err(cancelled());
+            }
+            work.shown.cancellable = false;
+        }
+        Ok(())
+    }
+
     /// Stop, and wait up to `limit` for that. The app is about to end.
     pub fn shut_down(&self, limit: Duration) -> bool {
-        self.cancel();
+        if let Some(work) = lock(&self.state).work.as_ref().filter(|work| work.shown.kind != ManagedTexTask::Remove) {
+            work.cancel.cancel();
+        }
         let waited = self.idle.wait_timeout_while(lock(&self.state), limit, |state| state.work.is_some());
         let idle = waited.unwrap_or_else(PoisonError::into_inner).0.work.is_none();
         release_paths_for_programs();
@@ -402,20 +532,42 @@ impl ManagedTex {
         Ok(found)
     }
 
-    /// Delete what an interrupted app left behind: unfinished installations and old downloads. Does nothing
-    /// while anyone is working.
-    pub fn tidy(&self) {
-        if !self.dir.is_dir() || self.is_working() {
+    /// Put in order what an interrupted app left behind: delete unfinished installations and old downloads, and
+    /// finish adding packages, if all of them are here. Does nothing while anyone is working.
+    pub fn tidy(self: &Arc<Self>) {
+        if !matches!(folders::is_there(&self.dir), Ok(true)) || self.is_working() {
             return;
         }
-        let Some(_alone) = locks::try_hold(&self.dir.join(WORK_LOCK)) else { return };
-        let current = self.record().map(|record| record.folder);
-        let _ = self.delete_trees_except(current.as_deref(), Duration::ZERO);
-        let _ = remove(&self.dir.join("work"));
-        for file in fs::read_dir(self.dir.join("downloads")).into_iter().flatten().flatten() {
-            let changed = file.metadata().and_then(|file| file.modified());
+        let Ok(alone) = self.work_alone() else { return };
+        let current = match self.look() {
+            Found::Nothing => None,
+            Found::Installed(record) => Some(record),
+            // Who knows what the folders are for.
+            Found::Damaged | Found::Unknown(_) => return,
+        };
+        let _ = self.delete_folders_except(current.as_ref().map(|record| &*record.folder), Duration::ZERO);
+        let list = kept_at(&self.dir.join("downloads"), &self.snapshot.database);
+        for file in folders::downloads(&self.dir.join("downloads")) {
+            // What is installed needs it as long as it is there.
+            if current.is_some() && file == list {
+                continue;
+            }
+            let changed = fs::symlink_metadata(&file).and_then(|file| file.modified());
             if changed.is_ok_and(|at| SystemTime::now().duration_since(at).is_ok_and(|age| age > KEEP_DOWNLOADS)) {
-                let _ = fs::remove_file(file.path());
+                let _ = fs::remove_file(file);
+            }
+        }
+        drop(alone);
+        // The user asked for these, and it takes no download.
+        if let Some(record) = current.filter(|record| !record.adding.is_empty() && self.is_there(record))
+            && let Ok(database) = self.known_database(&record)
+        {
+            let archives = archives(&database, &missing(&record, &record.adding, &database));
+            if archives.iter().all(|file| kept_at(&self.dir.join("downloads"), file).is_file()) {
+                let packages = record.adding;
+                let _ = self.start(ManagedTexTask::AddPackages, packages.clone(), move |tex, cancel| {
+                    tex.do_add(&packages, cancel)
+                });
             }
         }
     }
@@ -431,18 +583,27 @@ impl ManagedTex {
         if state.work.is_some() {
             return Err(busy());
         }
+        folders::have(&self.dir)?;
         // Taken before saying yes, so another window's work is reported at once.
-        let alone = locks::try_hold(&self.dir.join(WORK_LOCK)).ok_or_else(busy)?;
+        let alone = self.work_alone().map_err(|e| match e {
+            NoLock::Taken => busy(),
+            NoLock::Unusable(e) => disk(&e),
+        })?;
         let cancel = CancelToken::default();
+        state.asked += 1;
+        let id = state.asked;
         let shown = ManagedTexWork {
+            id,
             kind,
             step: if kind == ManagedTexTask::Remove { ManagedTexStep::Finishing } else { ManagedTexStep::Downloading },
             done: 0,
             total: 0,
             packages,
+            cancellable: kind != ManagedTexTask::Remove,
             cancelling: false,
         };
-        *state = State { work: Some(Work { shown, cancel: cancel.clone() }), problem: None };
+        state.work = Some(Work { shown, cancel: cancel.clone() });
+        state.problem = None;
         drop(state);
         let tex = Arc::clone(self);
         std::thread::spawn(move || {
@@ -452,10 +613,20 @@ impl ManagedTex {
             *lock(&tex.database) = None; // it is large, and seldom needed again soon
             let mut state = lock(&tex.state);
             state.work = None;
-            state.problem = done.err().filter(|_| !cancel.is_cancelled());
+            let outcome = match &done {
+                Ok(()) => ManagedTexOutcome::Done,
+                Err(_) if cancel.is_cancelled() => ManagedTexOutcome::Cancelled,
+                Err(_) => ManagedTexOutcome::Failed,
+            };
+            state.finished = Some(ManagedTexFinished { id, outcome });
+            state.problem = done.err().filter(|_| outcome == ManagedTexOutcome::Failed);
             tex.idle.notify_all();
         });
         Ok(())
+    }
+
+    fn work_alone(&self) -> Result<Held, NoLock> {
+        locks::strictly(&self.dir.join(WORK_LOCK), Kind::Alone, &|_| false)
     }
 
     fn show(&self, step: ManagedTexStep, done: u64, total: u64) {
@@ -465,10 +636,20 @@ impl ManagedTex {
     }
 
     fn do_install(&self, platform: &'static str, cancel: &CancelToken) -> Result<(), CoreError> {
-        let before = self.record();
-        // What an earlier attempt left. The installation in use stays until the new one works.
-        let _ = self.delete_trees_except(before.as_ref().map(|record| record.folder.as_str()), Duration::ZERO);
-        let work = self.fresh_work_folder()?;
+        let before = match self.look() {
+            Found::Unknown(why) => return Err(why),
+            // Whatever is there stays until the new one works.
+            Found::Damaged => None,
+            Found::Nothing => {
+                let _ = self.delete_folders_except(None, Duration::ZERO);
+                None
+            }
+            Found::Installed(record) => {
+                // What an earlier attempt left.
+                let _ = self.delete_folders_except(Some(&record.folder), Duration::ZERO);
+                Some(record)
+            }
+        };
 
         let base = [self.snapshot.database.clone(), self.snapshot.installer.clone()];
         let first = AtomicU64::new(0);
@@ -490,7 +671,8 @@ impl ManagedTex {
         self.download(&archives, cancel, &first, total)?;
 
         self.show(ManagedTexStep::Installing, 0, packages.len() as u64);
-        let folder = self.free_tree_name();
+        let work = self.work_folder()?;
+        let folder = folders::claim(&self.dir, &self.snapshot.release)?;
         let tree = self.dir.join(&folder);
         let installed = self
             .with_setup(&database, &self.snapshot, platform, &work, cancel, |setup, root, heard| {
@@ -501,9 +683,7 @@ impl ManagedTex {
                 self.check(&tree, &folder, platform, &database, &packages, cancel)
             })
             .and_then(|()| {
-                if cancel.is_cancelled() {
-                    return Err(cancelled());
-                }
+                self.go_through()?;
                 self.save(&Record {
                     version: RECORD_VERSION,
                     snapshot: self.snapshot.id.clone(),
@@ -517,32 +697,31 @@ impl ManagedTex {
                     disk_bytes: folder_size(&tree),
                 })
             });
-        let _ = remove(&work);
+        let _ = folders::delete(&self.dir, &work);
         if let Err(e) = installed {
-            let _ = remove(&tree);
+            let _ = folders::delete(&self.dir, &folder);
             return Err(e);
         }
         // From here on it is installed. What can't be deleted now is next time.
         self.discard_archives();
-        let _ = self.delete_trees_except(Some(&folder), BUILDS_END);
+        let _ = self.delete_folders_except(Some(&folder), BUILDS_END);
         Ok(())
     }
 
     fn do_add(&self, packages: &[String], cancel: &CancelToken) -> Result<(), CoreError> {
         let mut record = self.record().ok_or_else(not_installed)?;
-        let work = self.fresh_work_folder()?;
         let database = self.known_database(&record)?;
-        let there: BTreeSet<String> = record
-            .packages
-            .iter()
-            .map(|package| package.name.clone())
-            .filter(|name| !packages.contains(name))
-            .collect();
-        let all = database.with_dependencies(packages.iter().map(String::as_str), &record.platform);
-        let new: BTreeSet<String> = all.difference(&there).cloned().collect();
+        let new = missing(&record, packages, &database);
         let archives = archives(&database, &new);
         self.download(&archives, cancel, &AtomicU64::new(0), archives.iter().map(|file| file.bytes).sum())?;
 
+        let work = self.work_folder()?;
+        // Builds that run now would see files change under them, and others wait until it is done.
+        self.show(ManagedTexStep::Waiting, 0, 0);
+        let _unused = self.wait_for_builds(&|_| !cancel.is_cancelled()).inspect_err(|_| {
+            let _ = folders::delete(&self.dir, &work);
+        })?;
+        self.go_through()?;
         self.show(ManagedTexStep::Installing, 0, new.len() as u64);
         // From here until it is done, the installation may have half of a package.
         record.adding = [&record.adding[..], packages].concat();
@@ -556,7 +735,7 @@ impl ManagedTex {
                 setup.add(&root.join(&folder), &new, heard)
             })
             .and_then(|()| self.check_packages(&self.dir.join(&folder), &database, &new));
-        let _ = remove(&work);
+        let _ = folders::delete(&self.dir, &work);
         done?;
         self.show(ManagedTexStep::Finishing, 0, 0);
         record.adding.retain(|name| !packages.contains(name));
@@ -574,20 +753,19 @@ impl ManagedTex {
 
     fn do_remove(&self) -> Result<(), CoreError> {
         // Builds that run now would fail halfway, and on Windows keep files from being deleted.
-        let _unused = self.wait_for_builds(BUILDS_END)?;
+        let _unused = self.wait_for_builds(&|waited| waited < BUILDS_END)?;
         release_paths_for_programs();
-        match fs::remove_file(self.dir.join(RECORD_FILE)) {
-            Err(e) if e.kind() != ErrorKind::NotFound => return Err(disk(&e)),
-            _ => {}
+        remove(&self.dir.join(RECORD_FILE)).map_err(|e| disk(&e))?;
+        for folder in folders::owned(&self.dir) {
+            folders::delete(&self.dir, &folder)?;
         }
-        for entry in fs::read_dir(&self.dir).map_err(|e| disk(&e))?.flatten() {
-            let name = entry.file_name();
-            let name = name.to_string_lossy();
-            if is_tree(&name) || matches!(&*name, "work" | "downloads" | SETUP_LOG) {
-                remove(&entry.path()).map_err(|e| disk(&e))?;
-            }
+        folders::forget(&self.dir)?;
+        let downloads = self.dir.join("downloads");
+        for file in folders::downloads(&downloads) {
+            fs::remove_file(file).map_err(|e| disk(&e))?;
         }
-        Ok(())
+        let _ = fs::remove_dir(downloads); // unless there is something else in it
+        remove(&self.dir.join(SETUP_LOG)).map_err(|e| disk(&e))
     }
 
     /// Download `files`, counting from `done` bytes on.
@@ -613,7 +791,7 @@ impl ManagedTex {
         database: &Database,
         snapshot: &Snapshot,
         platform: &str,
-        work: &Path,
+        work: &str,
         cancel: &CancelToken,
         run: impl FnOnce(&Setup, &Path, setup::Installed) -> Result<(), CoreError>,
     ) -> Result<(), CoreError> {
@@ -623,7 +801,7 @@ impl ManagedTex {
             platform,
             database,
             downloads: &self.dir.join("downloads"),
-            work: &root.join(work.file_name().unwrap_or_default()),
+            work: &root.join(work),
             log: &self.dir.join(SETUP_LOG),
             cancel,
         };
@@ -704,12 +882,17 @@ impl ManagedTex {
                 "Pendulum's list of LaTeX packages is missing. Install LaTeX again in Compile Settings.",
             ));
         }
-        let wrong = || CoreError::new(ErrorCode::Io, "Pendulum's list of LaTeX packages is damaged.");
+        let wrong = || {
+            // Without it, the installation counts as damaged, and installing it again brings another.
+            let _ = fs::remove_file(&packed);
+            let why = "Pendulum's list of LaTeX packages is damaged. Install LaTeX again in Compile Settings.";
+            CoreError::new(ErrorCode::Io, why)
+        };
         let mut text = Vec::new();
         let unpacked = lzma_rust2::XzReader::new(fs::File::open(&packed).map_err(|e| disk(&e))?, false);
         // Far more than it has. What is in there is only trusted after the check.
         unpacked.take(256 * 1024 * 1024).read_to_end(&mut text).map_err(|_| wrong())?;
-        let sum: String = Sha512::digest(&text).iter().map(|byte| format!("{byte:02x}")).collect();
+        let sum = hex(&Sha512::digest(&text));
         if sum != unpacked_sha512 {
             return Err(wrong());
         }
@@ -718,50 +901,41 @@ impl ManagedTex {
         Ok(database)
     }
 
-    fn fresh_work_folder(&self) -> Result<PathBuf, CoreError> {
-        let work = self.dir.join("work");
-        remove(&work).and_then(|()| fs::create_dir_all(&work)).map_err(|e| disk(&e))?;
-        Ok(work)
+    /// A new folder for setup's own files. Returns its name.
+    fn work_folder(&self) -> Result<String, CoreError> {
+        let name = folders::claim(&self.dir, "work")?;
+        fs::create_dir(self.dir.join(&name)).map_err(|e| disk(&e))?;
+        Ok(name)
     }
 
     /// Delete the archives that are installed now. The list of packages stays, to find more in it.
     fn discard_archives(&self) {
         let list = kept_at(&self.dir.join("downloads"), &self.snapshot.database);
-        for file in fs::read_dir(self.dir.join("downloads")).into_iter().flatten().flatten() {
-            if file.path() != list {
-                let _ = fs::remove_file(file.path());
+        for file in folders::downloads(&self.dir.join("downloads")) {
+            if file != list {
+                let _ = fs::remove_file(file);
             }
         }
     }
 
-    /// A name that no folder has, not even one that couldn't be deleted yet.
-    fn free_tree_name(&self) -> String {
-        let names = (1..).map(|n| format!("{}-{n}", self.snapshot.release));
-        names
-            .into_iter()
-            .find(|name| fs::symlink_metadata(self.dir.join(name)).is_err())
-            .expect("numbers don't run out")
-    }
-
-    fn wait_for_builds(&self, limit: Duration) -> Result<Held, CoreError> {
-        locks::hold_within(&self.dir.join(USE_LOCK), limit).map_err(|_| {
-            CoreError::new(ErrorCode::Io, "A document is being compiled with it. Try again once that is done.")
+    /// Have the installation for this alone. `go_on` says how long to wait for the builds that use it.
+    fn wait_for_builds(&self, go_on: &dyn Fn(Duration) -> bool) -> Result<Held, CoreError> {
+        locks::strictly(&self.dir.join(USE_LOCK), Kind::Alone, go_on).map_err(|e| match e {
+            NoLock::Taken => {
+                CoreError::new(ErrorCode::Io, "A document is being compiled with it. Try again once that is done.")
+            }
+            NoLock::Unusable(e) => disk(&e),
         })
     }
 
-    fn delete_trees_except(&self, current: Option<&str>, limit: Duration) -> Result<(), CoreError> {
-        let old: Vec<PathBuf> = fs::read_dir(&self.dir)
-            .into_iter()
-            .flatten()
-            .flatten()
-            .filter(|entry| entry.file_name().to_str().is_some_and(|name| is_tree(name) && Some(name) != current))
-            .map(|entry| entry.path())
-            .collect();
+    /// Delete the app's folders but the installation `current`.
+    fn delete_folders_except(&self, current: Option<&str>, limit: Duration) -> Result<(), CoreError> {
+        let old: Vec<String> = folders::owned(&self.dir).into_iter().filter(|name| Some(&**name) != current).collect();
         if old.is_empty() {
             return Ok(());
         }
-        let _unused = self.wait_for_builds(limit)?;
-        old.iter().try_for_each(|tree| remove(tree)).map_err(|e| disk(&e))
+        let _unused = self.wait_for_builds(&|waited| waited < limit)?;
+        old.iter().try_for_each(|name| folders::delete(&self.dir, name))
     }
 }
 
@@ -778,10 +952,13 @@ fn not_installed() -> CoreError {
     CoreError::new(ErrorCode::NotFound, "Pendulum's own LaTeX isn't installed.")
 }
 
-/// Whether a folder is called like the app's installations: `2025-1`.
-fn is_tree(name: &str) -> bool {
-    let number = |part: &str| !part.is_empty() && part.len() < 10 && part.bytes().all(|b| b.is_ascii_digit());
-    name.split_once('-').is_some_and(|(release, n)| number(release) && number(n))
+/// What has to be installed for `packages`: they and all they need, but for what is there. What was asked for is
+/// installed again, in case an earlier attempt was cut short.
+fn missing(record: &Record, packages: &[String], database: &Database) -> BTreeSet<String> {
+    let there = record.packages.iter().map(|package| &package.name).filter(|name| !packages.contains(name));
+    let there: BTreeSet<String> = there.cloned().collect();
+    let all = database.with_dependencies(packages.iter().map(String::as_str), &record.platform);
+    all.difference(&there).cloned().collect()
 }
 
 fn archives(database: &Database, packages: &BTreeSet<String>) -> Vec<RemoteFile> {
@@ -799,16 +976,6 @@ fn recorded(database: &Database, packages: &BTreeSet<String>) -> Vec<RecordedPac
             sha512: package.sha512().into(),
         })
         .collect()
-}
-
-/// Delete a file or folder, if it is there. Links in it are deleted, not followed.
-fn remove(path: &Path) -> std::io::Result<()> {
-    match fs::symlink_metadata(path) {
-        Err(e) if e.kind() == ErrorKind::NotFound => Ok(()),
-        Err(e) => Err(e),
-        Ok(entry) if entry.is_dir() => fs::remove_dir_all(path),
-        Ok(_) => fs::remove_file(path),
-    }
 }
 
 /// What the files in a folder add up to, without following links.

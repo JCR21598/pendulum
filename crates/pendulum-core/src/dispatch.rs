@@ -517,7 +517,7 @@ impl Core {
                 let project = self.project_in(session)?;
                 json(Response::BuildLog(self.build_store()?.project(&project.sources).read_log(args.log, args.offset)?))
             }
-            Request::TexStatus => json(Response::ManagedTex(self.managed_tex()?.status())),
+            Request::TexStatus => json(Response::ManagedTex(Box::new(self.managed_tex()?.status()))),
             Request::TexInstall => self.change_tex(ManagedTex::install),
             Request::TexFindPackages(args) => {
                 json(Response::TexPackages(self.managed_tex()?.find_packages(&args.files)?))
@@ -568,7 +568,7 @@ impl Core {
     fn change_tex(&self, change: impl FnOnce(&Arc<ManagedTex>) -> Result<(), CoreError>) -> Result<Reply, CoreError> {
         let tex = self.managed_tex()?;
         change(tex)?;
-        Ok(Reply::Json(Response::ManagedTex(tex.status())))
+        Ok(Reply::Json(Response::ManagedTex(Box::new(tex.status()))))
     }
 
     fn recovery_store(&self) -> Result<&RecoveryStore, CoreError> {
@@ -592,11 +592,19 @@ fn detect_toolchain(
     builds: Option<&BuildStore>,
     managed: Option<&ManagedTex>,
 ) -> ProjectEvent {
-    let _tex_stays = managed.and_then(ManagedTex::in_use);
-    if let Some(managed) = managed {
-        search = managed.search(&search);
-    }
     search.cancel = task.cancel_token().clone();
+    // One that can't be used now is reported as it is found.
+    let used = managed.map(|managed| (managed.use_in(&search), managed));
+    let _tex_stays = used.map(|(used, managed)| match used {
+        Ok((found, stays)) => {
+            search = found;
+            Some(stays)
+        }
+        Err(_) => {
+            search = managed.search(&search);
+            None
+        }
+    });
     let found = toolchain::detect_with(&search, &|checked, total| {
         task.send(ProjectEvent::ToolchainProgress(ToolchainProgress { checked, total }));
     });

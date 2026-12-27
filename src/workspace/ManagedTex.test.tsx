@@ -26,14 +26,18 @@ afterEach(cleanup);
 
 type Work = NonNullable<ManagedTexStatus["work"]>;
 const work = (change: Partial<Work> = {}): Work => ({
+  id: 1,
   kind: "install",
   step: "downloading",
   done: 50e6,
   total: 227e6,
   packages: [],
+  cancellable: change.kind !== "remove",
   cancelling: false,
   ...change,
 });
+type Outcome = NonNullable<ManagedTexStatus["finished"]>["outcome"];
+const finished = (outcome: Outcome, id = 1) => ({ id, outcome });
 const installed = (change: Partial<NonNullable<ManagedTexStatus["installed"]>> = {}) => ({
   release: "2025",
   location: "/data/tex/2025-1",
@@ -81,6 +85,8 @@ async function settings(badge: string | RegExp) {
   await userEvent.click(await screen.findByRole("button", { name: badge }));
   return within(await screen.findByRole("group", { name: "Pendulum's LaTeX" }));
 }
+/** Not the text that is only read out. */
+const SHOWN = { ignore: ".visually-hidden" };
 const button = (name: string | RegExp) => screen.findByRole("button", { name });
 
 describe("Installing LaTeX", () => {
@@ -99,7 +105,7 @@ describe("Installing LaTeX", () => {
     tex.status = sampleTex({ work: work({ step: "installing", done: 12, total: 452 }) });
     await panel.findByText("Installing: 12 of 452 packages");
     tex.status = sampleTex({ work: work({ step: "finishing", done: 0, total: 0 }) });
-    await panel.findByText(/^Preparing LaTeX/);
+    await panel.findByText(/^Preparing LaTeX/, SHOWN);
     expect(panel.getByRole("progressbar").hasAttribute("value")).toBe(false);
 
     // Once it is there, it is looked for again and used.
@@ -139,7 +145,7 @@ describe("Installing LaTeX", () => {
     await userEvent.click(panel.getByRole("button", { name: "Install LaTeX" }));
     await userEvent.click(await panel.findByRole("button", { name: "Cancel" }));
     expect(cancelTex).toHaveBeenCalledOnce();
-    await panel.findByText("Stopping…");
+    await panel.findByText("Stopping…", SHOWN);
     const kept = sampleTex();
     tex.status = { ...kept, offer: { ...kept.offer, keptBytes: 80e6 } };
     await userEvent.click(await panel.findByRole("button", { name: "Resume Installation" }));
@@ -156,7 +162,7 @@ describe("Installing LaTeX", () => {
     await userEvent.click(panel.getByRole("button", { name: "Install LaTeX" }));
     await waitFor(() => expect(panel.getByRole("alert").textContent).toBe("LaTeX needs Perl."));
     await userEvent.click(panel.getByRole("button", { name: "Install LaTeX" }));
-    await panel.findByText(/^Downloading/);
+    await panel.findByText(/^Downloading/, SHOWN);
     expect(panel.queryByRole("alert")).toBeNull();
   });
 
@@ -182,7 +188,7 @@ describe("An installed LaTeX", () => {
     await userEvent.click(panel.getByRole("button", { name: "Remove…" }));
     await userEvent.click(panel.getByRole("button", { name: "Remove LaTeX" }));
     expect(removeTex).toHaveBeenCalledOnce();
-    await panel.findByText("Removing LaTeX…");
+    await panel.findByText("Removing LaTeX…", SHOWN);
     expect(panel.queryByRole("button", { name: "Cancel" })).toBeNull();
     tex.status = sampleTex();
     await button("Install LaTeX"); // offered again once it is clear that nothing else is there
@@ -198,6 +204,34 @@ describe("An installed LaTeX", () => {
     await userEvent.click(panel.getByRole("button", { name }));
     expect(c[call]).toHaveBeenCalledOnce();
     if (call === "addTexPackages") expect(c.addTexPackages).toHaveBeenCalledWith(["chemfig"]);
+  });
+});
+
+describe("What another window does", () => {
+  it("shows when this one gets the focus, or opens Compile Settings", async () => {
+    const { tex, platform } = await computer(sampleTex());
+    await button("Install LaTeX…");
+    const checks = vi.mocked(platform.checkToolchain).mock.calls.length;
+    // Installed there from start to end while nobody looked here.
+    tex.status = sampleTex({ installed: installed() });
+    act(() => void window.dispatchEvent(new Event("focus")));
+    const panel = await settings("TeX Live 2026");
+    expect(platform.checkToolchain).toHaveBeenCalledTimes(checks + 1);
+    expect(panel.getByText(/452 packages/)).toBeTruthy();
+    await userEvent.click(screen.getByRole("button", { name: "Close" }));
+
+    tex.status = sampleTex({ installed: installed(), busyElsewhere: true });
+    const again = await settings("TeX Live 2026");
+    await again.findByText(/Another Pendulum window/);
+  });
+
+  it("is still seen after looking failed once", async () => {
+    const failing = vi.spyOn(console, "error").mockImplementation(() => {});
+    const readTex = vi.fn(async () => sampleTex());
+    readTex.mockRejectedValueOnce(new PlatformError("io", "The disk is busy."));
+    await computer(sampleTex(), { readTex });
+    await waitFor(() => expect(screen.getByRole("button", { name: "Install LaTeX…" })).toBeTruthy(), { timeout: 4000 });
+    failing.mockRestore();
   });
 });
 
@@ -232,7 +266,7 @@ describe("A missing package", () => {
     await screen.findByText("Adding chemfig");
     expect(build).toHaveBeenCalledOnce();
     state.added = true;
-    tex.status = sampleTex({ installed: installed({ packages: 453 }) });
+    tex.status = sampleTex({ installed: installed({ packages: 453 }), finished: finished("done") });
     await screen.findByText(/^Compiled in/);
     expect(build).toHaveBeenCalledTimes(2);
     expect(screen.queryByText(/This document needs/)).toBeNull();
@@ -241,7 +275,8 @@ describe("A missing package", () => {
   it("can be tried again when it couldn't be added, and isn't compiled for", async () => {
     const { tex, build } = await missing();
     await userEvent.click(await button(/^Install and Compile/));
-    tex.status = sampleTex({ installed: installed(), problem: { code: "io", message: "The download stopped." } });
+    const problem = { code: "io" as const, message: "The download stopped." };
+    tex.status = sampleTex({ installed: installed(), problem, finished: finished("failed") });
     await screen.findByText(/needs chemfig, which isn't installed\. The download stopped\./);
     await button(/^Install and Compile/);
     expect(build).toHaveBeenCalledOnce();
@@ -252,11 +287,46 @@ describe("A missing package", () => {
     await userEvent.click(await button(/^Install and Compile/));
     await userEvent.click(within(await screen.findByRole("group", { name: "Adding packages" })).getByRole("button", { name: "Cancel" }));
     expect(cancelTex).toHaveBeenCalledOnce();
-    tex.status = sampleTex({ installed: installed() });
+    tex.status = sampleTex({ installed: installed(), finished: finished("cancelled") });
     await button(/^Install and Compile/);
     expect(build).toHaveBeenCalledOnce();
     await userEvent.click(await button("Dismiss missing packages"));
     expect(screen.queryByText(/This document needs/)).toBeNull();
+  });
+
+  it("isn't compiled for when cancelling was over before anyone looked", async () => {
+    const over = sampleTex({ installed: installed(), finished: finished("cancelled") });
+    const { tex, build } = await missing({ cancelTex: vi.fn(async () => (tex.status = over)) });
+    await userEvent.click(await button(/^Install and Compile/));
+    await userEvent.click(within(await screen.findByRole("group", { name: "Adding packages" })).getByRole("button", { name: "Cancel" }));
+    await button(/^Install and Compile/);
+    await act(() => new Promise((resolve) => setTimeout(resolve, 30)));
+    expect(build).toHaveBeenCalledOnce();
+  });
+
+  it("is compiled for when it was added before anyone looked", async () => {
+    const added = sampleTex({ installed: installed({ packages: 453 }), finished: finished("done", 4) });
+    const { state, build } = await missing({
+      addTexPackages: vi.fn(async () => {
+        state.added = true;
+        return added;
+      }),
+    });
+    await userEvent.click(await button(/^Install and Compile/));
+    await screen.findByText(/^Compiled in/);
+    expect(build).toHaveBeenCalledTimes(2);
+  });
+
+  it("says why it can't be looked up, and looks again once LaTeX was repaired", async () => {
+    const findTexPackages = vi.fn(async (): Promise<TexPackage[]> => {
+      throw new PlatformError("notFound", "Pendulum's list of LaTeX packages is missing. Install LaTeX again in Compile Settings.");
+    });
+    const { tex } = await missing({ findTexPackages });
+    await screen.findByText(/needs chemfig\.sty, which isn't installed\. Pendulum's list .* is missing\. Install LaTeX again/);
+    findTexPackages.mockResolvedValue([CHEMFIG]);
+    tex.status = sampleTex({ installed: installed({ location: "/data/tex/2025-2" }), finished: finished("done") });
+    act(() => void window.dispatchEvent(new Event("focus")));
+    await button(/^Install and Compile/);
   });
 
   it("isn't offered for another TeX installation, which Pendulum doesn't change", async () => {
