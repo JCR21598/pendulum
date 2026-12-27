@@ -20,6 +20,7 @@ import { Autosave, AUTOSAVE_TIMINGS, type AutosaveTimings } from "./autosave";
 import { BuildControls, BuildLogDialog, BuildMessage } from "./BuildControls";
 import { Builds } from "./builds";
 import { CompileSettingsDialog, ToolchainBadge } from "./CompileSettings";
+import { MissingPackages } from "./ManagedTex";
 import { ClosingDialog, ConfirmDialog, PathDialog, SaveChangesDialog } from "./dialogs";
 import { Documents, NO_OPEN_FILES, type OnDisk, type OpenFiles, type TakeTurn, type WriteText } from "./documents";
 import { createEditorState, EditorPane, type EditorHandle, relabelEditorState } from "./EditorPane";
@@ -36,6 +37,7 @@ import { isWithin, joinPath, nameOf, parentOf, rebase } from "./tree/paths";
 import { useProjectTree } from "./tree/useProjectTree";
 import { type ClosingWork, useClosing } from "./useClosing";
 import { EVERYTHING, useDiskChanges } from "./useDiskChanges";
+import { useManagedTex } from "./useManagedTex";
 import { useToolchain } from "./useToolchain";
 
 export interface LoadTimings {
@@ -394,6 +396,7 @@ export function Workspace({ timings = AUTOSAVE_TIMINGS }: { timings?: AutosaveTi
   const { refresh: refreshTree } = tree;
   // Its problems depend on the project's settings, so changing those checks it again.
   const { recheck: recheckToolchain, ...toolchain } = useToolchain(openSession);
+  const tex = useManagedTex(platform, recheckToolchain);
   const [autoCompile, setAutoCompile] = useState(() => readAutoCompile(storage));
   /** Counts reads of the PDF, so an older one never replaces a newer one. */
   const pdfLoads = useRef(0);
@@ -1624,7 +1627,7 @@ export function Workspace({ timings = AUTOSAVE_TIMINGS }: { timings?: AutosaveTi
           />
           {/* Without a project there is nothing to check for. */}
           {state.status !== "error" && (
-            <ToolchainBadge status={toolchain.checking ? null : toolchain.result} disabled={switching} onOpen={openCompileSettings} />
+            <ToolchainBadge status={toolchain.checking ? null : toolchain.result} tex={tex} disabled={switching} onOpen={openCompileSettings} />
           )}
           {loaded && <BuildControls builds={loaded.builds} disabled={switching || readOnly} onShowLog={showLog} />}
         </div>
@@ -1761,6 +1764,9 @@ export function Workspace({ timings = AUTOSAVE_TIMINGS }: { timings?: AutosaveTi
           </p>
         )}
         {loaded && <BuildMessage builds={loaded.builds} onShowLog={showLog} />}
+        {loaded && !readOnly && toolchain.result !== "error" && toolchain.result?.managed && (
+          <MissingPackages key={loaded.session.id} platform={platform} builds={loaded.builds} tex={tex} />
+        )}
         {notice && (
           <p className={`notice notice-${notice.tone}`} role={notice.tone === "error" ? "alert" : "status"}>
             <span>{notice.text}</span>
@@ -1846,6 +1852,7 @@ export function Workspace({ timings = AUTOSAVE_TIMINGS }: { timings?: AutosaveTi
           key={loaded.session.id}
           info={loaded.info}
           toolchain={toolchain.result}
+          tex={tex}
           checking={toolchain.checking}
           progress={toolchain.progress}
           autoCompile={autoCompile}
