@@ -1,9 +1,9 @@
 //! What macOS and Linux share: starting the process group, waiting without reaping, and limits.
 
 use super::{Job, Limits};
-use std::io;
+use std::io::{self, PipeWriter};
 use std::os::unix::process::CommandExt;
-use std::process::{Child, Command, Stdio};
+use std::process::{Child, Command, ExitStatus, Stdio};
 
 /// A command for `job` in the process group `group`, with nothing inherited but its pipes.
 pub fn command(program: &std::path::Path, job: &Job, group: libc::pid_t) -> Command {
@@ -61,6 +61,33 @@ impl Drop for Watchdog {
     fn drop(&mut self) {
         self.kill_group();
         let _ = self.0.wait();
+    }
+}
+
+/// A program of the app's that runs outside the sandbox, with everything it starts. None of it outlives the
+/// app, not even when that crashes.
+pub struct Guarded {
+    child: Child,
+    watchdog: Option<Watchdog>,
+}
+
+impl Guarded {
+    /// Start it, printing to `output`.
+    pub fn spawn(program: &Job, output: PipeWriter) -> io::Result<Self> {
+        let watchdog = Watchdog::start()?;
+        let mut cmd = command(&program.program, program, watchdog.group());
+        cmd.args(&program.args).stderr(output.try_clone()?).stdout(output);
+        Ok(Self { child: cmd.spawn()?, watchdog: Some(watchdog) })
+    }
+
+    pub fn try_wait(&mut self) -> io::Result<Option<ExitStatus>> {
+        self.child.try_wait()
+    }
+
+    /// End all of it, also what is left once the program itself has ended.
+    pub fn kill(&mut self) {
+        drop(self.watchdog.take());
+        let _ = self.child.wait();
     }
 }
 

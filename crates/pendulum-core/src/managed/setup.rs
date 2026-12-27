@@ -261,7 +261,8 @@ impl Setup<'_> {
                 installed(done, total);
             }
         };
-        run_setup(&perl, args, &env, self.work, limit, self.cancel, &mut heard)
+        let program = sandbox::Job { program: perl, args: args.to_vec(), cwd: self.work.to_path_buf(), env };
+        run_setup(&program, limit, self.cancel, &mut heard)
             .map_err(|e| if self.cancel.is_cancelled() { cancelled() } else { e })
     }
 

@@ -15,14 +15,16 @@
 //! No command in the contract lets the UI name a program or pass arguments.
 
 use crate::error::{CoreError, ErrorCode};
+use crate::sandbox;
 #[cfg(unix)]
-use crate::sandbox::unix::Watchdog;
+use crate::sandbox::unix::Guarded;
+#[cfg(windows)]
+use crate::sandbox::windows::{Guarded, job_that_ends_with_the_app};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
-use std::ffi::OsString;
 use std::io::Read;
 #[cfg(windows)]
-use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
+use std::os::windows::io::{AsRawHandle, OwnedHandle};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -30,10 +32,7 @@ use std::sync::{Arc, mpsc};
 use std::time::{Duration, Instant};
 use ts_rs::TS;
 #[cfg(windows)]
-use windows_sys::Win32::System::JobObjects::{
-    AssignProcessToJobObject, CreateJobObjectW, JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE,
-    JOBOBJECT_EXTENDED_LIMIT_INFORMATION, JobObjectExtendedLimitInformation, SetInformationJobObject,
-};
+use windows_sys::Win32::System::JobObjects::AssignProcessToJobObject;
 #[cfg(windows)]
 use windows_sys::Win32::System::Threading::CREATE_NO_WINDOW;
 
@@ -302,13 +301,11 @@ pub(crate) fn texmf_trees(bins: &[PathBuf], search: &ToolchainSearch) -> Result<
 }
 
 /// Run one of TeX Live's own setup programs, outside the sandbox: [`crate::managed`] checked that it is
-/// the one it expects, and it sees no project. Its environment is exactly `env`. `heard` gets each line it
-/// prints. It ends when it is cancelled, when it takes longer than `limit`, and with the app, however that ends.
+/// the one it expects, and it sees no project. Its environment is exactly what `program` says. `heard` gets each
+/// line it prints. It ends when it is cancelled, when it takes longer than `limit`, and with the app, however that
+/// ends.
 pub(crate) fn run_setup(
-    exe: &Path,
-    args: &[OsString],
-    env: &[(OsString, OsString)],
-    cwd: &Path,
+    program: &sandbox::Job,
     limit: Duration,
     cancel: &CancelToken,
     heard: &mut dyn FnMut(&str),
@@ -316,13 +313,7 @@ pub(crate) fn run_setup(
     let failed = |why: String| CoreError::new(ErrorCode::ProcessFailed, why);
     let not_started = |e: std::io::Error| failed(format!("TeX Live's setup could not be started ({e})"));
     let (out, out_end) = std::io::pipe().map_err(not_started)?;
-    let mut cmd = Command::new(exe);
-    cmd.args(args).env_clear().envs(env.iter().map(|(key, value)| (key, value))).current_dir(cwd);
-    cmd.stdin(Stdio::null()).stderr(out_end.try_clone().map_err(not_started)?).stdout(out_end);
-    #[cfg(windows)]
-    std::os::windows::process::CommandExt::creation_flags(&mut cmd, CREATE_NO_WINDOW);
-    let mut tree = Tree::spawn_guarded(&mut cmd).map_err(not_started)?;
-    drop(cmd); // and with it this side's copies of the pipe's end
+    let mut tree = Guarded::spawn(program, out_end).map_err(not_started)?;
     let (tx, rx) = mpsc::channel();
     std::thread::spawn(move || {
         let mut lines = std::io::BufReader::new(out);
@@ -346,16 +337,14 @@ pub(crate) fn run_setup(
         }
         match rx.recv_timeout(Duration::from_millis(50)) {
             Ok(line) => heard(&line),
-            Err(mpsc::RecvTimeoutError::Timeout | mpsc::RecvTimeoutError::Disconnected) => {
-                match tree.child.try_wait() {
-                    Ok(Some(status)) => break status,
-                    Ok(None) => std::thread::sleep(Duration::from_millis(10)),
-                    Err(_) => {
-                        tree.kill();
-                        return Err(failed("TeX Live's setup could not be waited on".into()));
-                    }
+            Err(mpsc::RecvTimeoutError::Timeout | mpsc::RecvTimeoutError::Disconnected) => match tree.try_wait() {
+                Ok(Some(status)) => break status,
+                Ok(None) => std::thread::sleep(Duration::from_millis(10)),
+                Err(_) => {
+                    tree.kill();
+                    return Err(failed("TeX Live's setup could not be waited on".into()));
                 }
-            }
+            },
         }
     };
     tree.kill(); // what it may have left running
@@ -449,9 +438,6 @@ fn run_program(
 /// A program and everything it started: TeX Live's latexmk, for one, is a launcher for Perl.
 struct Tree {
     child: Child,
-    /// Leads the process group, and ends it with the app. Without one, `child` leads it.
-    #[cfg(unix)]
-    watchdog: Option<Watchdog>,
     /// Holds the processes. Closing it ends any that are left. Without one, only `child` can be ended.
     #[cfg(windows)]
     job: Option<OwnedHandle>,
@@ -466,39 +452,15 @@ impl Tree {
         let job = job_with(&child);
         Ok(Self {
             child,
-            #[cfg(unix)]
-            watchdog: None,
             #[cfg(windows)]
             job,
         })
     }
 
-    /// The same for programs that must not outlive the app, not even when it crashes.
-    fn spawn_guarded(cmd: &mut Command) -> std::io::Result<Self> {
-        #[cfg(unix)]
-        {
-            let watchdog = Watchdog::start()?;
-            std::os::unix::process::CommandExt::process_group(cmd, watchdog.group());
-            Ok(Self { watchdog: Some(watchdog), ..Self::spawn(cmd)? })
-        }
-        #[cfg(windows)]
-        {
-            let mut tree = Self::spawn(cmd)?;
-            // The system closes the job with the app.
-            if tree.job.is_none() {
-                tree.kill();
-                return Err(std::io::Error::other("it couldn't be tied to the app"));
-            }
-            Ok(tree)
-        }
-    }
-
     /// End all of it, also what is left once `child` itself has ended.
     fn kill(&mut self) {
         #[cfg(unix)]
-        if self.watchdog.is_some() {
-            drop(self.watchdog.take());
-        } else if let Ok(pid) = i32::try_from(self.child.id()) {
+        if let Ok(pid) = i32::try_from(self.child.id()) {
             // SAFETY: killpg only sends a signal; the group id comes from a child we spawned.
             unsafe { libc::killpg(pid, libc::SIGKILL) };
         }
@@ -512,27 +474,9 @@ impl Tree {
 /// A Job Object with `child` in it, which ends its processes when it is closed.
 #[cfg(windows)]
 fn job_with(child: &Child) -> Option<OwnedHandle> {
-    // SAFETY: no name and default security. The returned handle is new and ours.
-    let job = unsafe {
-        let raw = CreateJobObjectW(std::ptr::null(), std::ptr::null());
-        if raw.is_null() {
-            return None;
-        }
-        OwnedHandle::from_raw_handle(raw)
-    };
-    // SAFETY: a plain struct, valid as zeros.
-    let mut limits: JOBOBJECT_EXTENDED_LIMIT_INFORMATION = unsafe { std::mem::zeroed() };
-    limits.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
-    // SAFETY: both handles are open, and `limits` is the struct the class names, of the size given.
-    let holds = unsafe {
-        SetInformationJobObject(
-            job.as_raw_handle(),
-            JobObjectExtendedLimitInformation,
-            (&raw const limits).cast(),
-            size_of_val(&limits) as u32,
-        ) != 0
-            && AssignProcessToJobObject(job.as_raw_handle(), child.as_raw_handle()) != 0
-    };
+    let job = job_that_ends_with_the_app().ok()?;
+    // SAFETY: both handles are open.
+    let holds = unsafe { AssignProcessToJobObject(job.as_raw_handle(), child.as_raw_handle()) } != 0;
     holds.then_some(job)
 }
 
