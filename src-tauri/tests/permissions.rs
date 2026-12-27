@@ -32,10 +32,11 @@ fn the_content_security_policy_is_strict() {
     let config: Value = serde_json::from_str(&read("tauri.conf.json")).unwrap();
     let csp = &config["app"]["security"]["csp"];
     assert_eq!(csp["default-src"], "'self'");
-    assert_eq!(csp["script-src"], "'self'");
+    // WebAssembly only from the app's own files, for the image decoders of PDF.js. JavaScript's `eval` stays off.
+    assert_eq!(csp["script-src"], "'self' 'wasm-unsafe-eval'");
     assert_eq!(csp["object-src"], "'none'");
-    // Only Tauri's IPC endpoints: no network access from the webview.
+    // Only the app's own files and Tauri's IPC endpoints: no network access from the webview.
     let connect: Vec<&str> = csp["connect-src"].as_str().unwrap().split_whitespace().collect();
-    assert!(connect.iter().all(|src| ["ipc:", "http://ipc.localhost"].contains(src)), "{connect:?}");
+    assert!(connect.iter().all(|src| ["'self'", "ipc:", "http://ipc.localhost"].contains(src)), "{connect:?}");
     assert_eq!(config["app"]["withGlobalTauri"], Value::Null, "the API must not be exposed on window");
 }
