@@ -218,6 +218,14 @@ describe("Packages left half added", () => {
     expect(panel.queryByText(/was interrupted/)).toBeNull();
   });
 
+  it("are taken along by an update, which is what makes an older one usable again", async () => {
+    await computer(sampleTex({ installed: installed({ unfinished: ["chemfig"], outdated: true }) }));
+    const panel = await settings("TeX Live 2026");
+    expect(panel.getByText(/Adding chemfig was interrupted\. This LaTeX can't be used until it is updated/)).toBeTruthy();
+    expect(panel.queryByText(/stays in use/)).toBeNull();
+    expect(panel.getByRole("button", { name: "Update LaTeX" })).toBeTruthy();
+  });
+
   it("are checked again when they were finished before the first look", async () => {
     let answer: (status: ManagedTexStatus) => void = () => {};
     const { platform } = await computer(sampleTex(), { readTex: () => new Promise((resolve) => (answer = resolve)) });
