@@ -71,7 +71,7 @@ impl Found<'_> {
         if self.list.iter().filter(|item| item.severity == severity).count() == most {
             return;
         }
-        let line = line.filter(|_| file.is_some());
+        let line = line.filter(|&line| file.is_some() && line > 0);
         let item = Diagnostic { severity, message: cut(message.trim(), MAX_MESSAGE).to_string(), file, line };
         if !self.list.contains(&item) {
             self.list.push(item);
@@ -429,6 +429,9 @@ mod tests {
                 nowhere(Severity::Error, "Cannot find 'refs.bib'!"),
             ]
         );
+        // Lines count from 1.
+        let found = parse("", "Bad---line 0 of file refs.bib\n", "", Path::new("/p"), None);
+        assert_eq!((found[0].file.as_deref(), found[0].line), (Some("refs.bib"), None));
     }
 
     #[test]
