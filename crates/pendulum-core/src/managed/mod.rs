@@ -449,6 +449,7 @@ impl ManagedTex {
             let done = catch_unwind(AssertUnwindSafe(|| work(&tex, &cancel)))
                 .unwrap_or_else(|_| Err(CoreError::new(ErrorCode::Io, "Pendulum hit an unexpected problem.")));
             drop(alone);
+            *lock(&tex.database) = None; // it is large, and seldom needed again soon
             let mut state = lock(&tex.state);
             state.work = None;
             state.problem = done.err().filter(|_| !cancel.is_cancelled());
@@ -476,7 +477,8 @@ impl ManagedTex {
 
         let added = before.as_ref().map(|record| [&record.added[..], &record.adding[..]].concat()).unwrap_or_default();
         // One that another release doesn't have any more is left out.
-        let added: Vec<String> = added.into_iter().filter(|name| database.get(name).is_some()).collect();
+        let added: BTreeSet<String> = added.into_iter().filter(|name| database.get(name).is_some()).collect();
+        let added = Vec::from_iter(added);
         let wanted: Vec<String> = [&self.snapshot.packages[..], &added[..]].concat();
         let own = ["texlive.infra", "texlive-scripts", "kpathsea", "hyphen-base", SCHEME].into_iter();
         // The installer adds these on Windows whatever it is asked.
@@ -578,7 +580,6 @@ impl ManagedTex {
             Err(e) if e.kind() != ErrorKind::NotFound => return Err(disk(&e)),
             _ => {}
         }
-        *lock(&self.database) = None;
         for entry in fs::read_dir(&self.dir).map_err(|e| disk(&e))?.flatten() {
             let name = entry.file_name();
             let name = name.to_string_lossy();

@@ -131,7 +131,7 @@ impl Setup<'_> {
         self.finish(tree)
     }
 
-    /// Check the archives of `packages` and lay them out as a repository.
+    /// Lay the archives of `packages`, which were checked before, out as a repository.
     fn repository(&self, packages: &BTreeSet<String>, wanted: &[String]) -> Result<PathBuf, CoreError> {
         let repository = self.work.join("repository");
         let (archive, tlpkg) = (repository.join("archive"), repository.join("tlpkg"));
