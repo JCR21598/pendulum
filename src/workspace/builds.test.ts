@@ -48,6 +48,43 @@ async function settled<T>(promise: Promise<T>): Promise<T | "pending"> {
   return Promise.race([promise, Promise.resolve("pending" as const)]);
 }
 
+describe("the last report", () => {
+  it("is outdated once something changed since its build began, until the next one ends", async () => {
+    const { builds, edit, finish, started } = setup();
+    void builds.compile();
+    await pass();
+    builds.heard({ session: 1, task: started[0]!.task, event: { kind: "build.started", data: { mainFile: "a.tex" } } });
+    expect(builds.state()).toMatchObject({ mainFile: "a.tex", report: null, outdated: false });
+    await finish({ outcome: "failed", built: null, message: "first" });
+    const { reportedAt } = builds.state();
+    expect(builds.state()).toMatchObject({ mainFile: null, outdated: false, reportedAt: Date.now() });
+
+    edit("a.tex", "two");
+    expect(builds.state()).toMatchObject({ status: "failed", outdated: true });
+    void builds.compile();
+    await pass(10);
+    edit("a.tex", "three"); // too late for this build
+    expect(builds.state()).toMatchObject({ report: { message: "first" }, reportedAt, outdated: true });
+    await finish({ message: "second" });
+    expect(builds.state()).toMatchObject({ report: { message: "second" }, outdated: true });
+    void builds.compile();
+    await pass();
+    await finish();
+    expect(builds.state().outdated).toBe(false);
+  });
+
+  it("stays when a later build is cancelled", async () => {
+    const { builds, finish } = setup();
+    void builds.compile();
+    await pass();
+    await finish({ outcome: "failed", built: null, message: "first" });
+    void builds.compile();
+    await pass();
+    builds.cancel();
+    expect(builds.state()).toMatchObject({ status: "cancelled", report: { message: "first" }, message: null });
+  });
+});
+
 describe("Compile", () => {
   it("saves, builds, and tells how it went", async () => {
     const { builds, work, started, finish } = setup();

@@ -11,6 +11,8 @@ export interface EditorHandle {
   focus(): void;
   /** Focus the editor with the cursor in the middle of what is shown. */
   focusCursor(): void;
+  /** Focus the editor with the cursor at the start of a line, counted from 1, or of the last one if there are fewer. */
+  goToLine(line: number): void;
   hasFocus(): boolean;
   view(): EditorView | null;
 }
@@ -124,6 +126,13 @@ export function EditorPane({
         const view = viewRef.current;
         view?.dispatch({ effects: EditorView.scrollIntoView(view.state.selection.main.head, { y: "center" }) });
         view?.focus();
+      },
+      goToLine: (line) => {
+        const view = viewRef.current;
+        if (!view) return;
+        const { from } = view.state.doc.line(Math.min(Math.max(line, 1), view.state.doc.lines));
+        view.dispatch({ selection: { anchor: from }, effects: EditorView.scrollIntoView(from, { y: "center" }) });
+        view.focus();
       },
       hasFocus: () => viewRef.current?.hasFocus ?? false,
       view: () => viewRef.current,

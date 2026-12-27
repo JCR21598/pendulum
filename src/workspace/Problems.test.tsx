@@ -1,0 +1,170 @@
+// The problems of the last build through the whole workspace: what is listed, which build it is of, and the
+// way to the source, all with the keyboard.
+import { act, cleanup, screen, waitFor, within } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
+import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import type { BuildReport, Diagnostic } from "../platform";
+import { sampleBuild } from "../test/fakePlatform";
+import { type FakeProject, fakeProject } from "../test/fakeProject";
+import { editor, editorView, item, mod, modUp, openWorkspace, typeInEditor } from "../test/workspace";
+
+vi.mock("./pdf/viewer", () => ({
+  loadPdf: vi.fn(() => ({ promise: Promise.resolve({ numPages: 1 }), destroy: vi.fn(async () => {}) })),
+  PdfViewer: {
+    create: vi.fn(async () => ({
+      pageCount: 1,
+      scale: 1,
+      fitWidth: true,
+      firstRender: Promise.resolve(5),
+      onChange: vi.fn(() => () => {}),
+      destroy: vi.fn(),
+    })),
+  },
+}));
+
+beforeEach(() => localStorage.clear());
+afterEach(() => {
+  cleanup();
+  vi.clearAllMocks();
+});
+
+const lines = (n: number) => Array.from({ length: n }, (_, i) => `line ${i + 1}`).join("\n");
+const FILES = { "main.tex": lines(9), "chapters/deep/one.tex": lines(40), "bib/refs.bib": lines(5) };
+
+const d = (severity: Diagnostic["severity"], message: string, file: string | null = null, line: number | null = null): Diagnostic => ({
+  severity,
+  message,
+  file,
+  line,
+});
+/** As the core reports the broken test projects: `fixtures/test-projects/`. */
+const FOUND = {
+  package: d("error", "LaTeX Error: File `doesnotexist.sty' not found.", "main.tex", 2),
+  syntax: d("error", "Undefined control sequence.", "chapters/deep/one.tex", 12),
+  bibliography: d("error", "I was expecting a `,' or a `}'", "bib/refs.bib", 3),
+  warnings: [
+    d("warning", "Citation `nope' on page 1 undefined on input line 6.", "main.tex", 6),
+    d("warning", "Citation `nope' on page 3 undefined on input line 30.", "chapters/deep/one.tex", 30),
+    d("warning", "nope.bib was not found, so there is no bibliography."),
+  ],
+};
+const failed = (...diagnostics: Diagnostic[]) => sampleBuild({ outcome: "failed", built: null, diagnostics });
+
+async function compiled(report: BuildReport): Promise<FakeProject> {
+  const p = await openWorkspace(fakeProject(FILES, { build: async () => report }));
+  await compile();
+  await waitFor(() => expect(screen.queryByText("Compiling…")).toBeNull());
+  return p;
+}
+const compile = () => userEvent.click(screen.getByRole("button", { name: "Compile" }));
+const press = (key: string) => userEvent.keyboard(`${mod}${key}${modUp}`);
+const pane = () => screen.findByRole("region", { name: "Problems" });
+const listed = async () => within(await pane()).getAllByRole("listitem").map((item) => item.textContent);
+const headline = async () => (await pane()).querySelector(".problems-build")!.textContent;
+/** The line the cursor is on, once the editor shows `path` and has the focus. */
+async function lineIn(path: string) {
+  await waitFor(async () => expect(document.activeElement).toBe(await editor(path)));
+  const { state } = await editorView(path);
+  return state.doc.lineAt(state.selection.main.head).number;
+}
+
+it("lists what each kind of failure is about, and goes there with the keyboard alone", async () => {
+  await compiled(failed(...FOUND.warnings, FOUND.package, FOUND.syntax, FOUND.bibliography));
+  await press("3");
+  expect(await listed()).toEqual([
+    "✕Error: LaTeX Error: File `doesnotexist.sty' not found. main.tex, line 2",
+    "✕Error: Undefined control sequence. chapters/deep/one.tex, line 12",
+    "✕Error: I was expecting a `,' or a `}' bib/refs.bib, line 3",
+    "!Warning: Citation `nope' undefined. main.tex, line 6Also inCitation `nope' undefined. Also in chapters/deep/one.tex, line 30",
+    "!Warning: nope.bib was not found, so there is no bibliography. Show Log",
+  ]);
+  expect(document.activeElement).toBe(screen.getByRole("button", { name: /^Error: LaTeX Error/ }));
+  await userEvent.keyboard("{Enter}");
+  expect(await lineIn("main.tex")).toBe(2);
+
+  await press("3");
+  await userEvent.keyboard("{ArrowDown}{Enter}");
+  expect(await lineIn("chapters/deep/one.tex")).toBe(12);
+
+  // Back where it was, and on to the other places of a message.
+  await press("3");
+  expect(document.activeElement).toBe(screen.getByRole("button", { name: /^Error: Undefined control/ }));
+  await userEvent.keyboard("{ArrowDown}{Enter}");
+  expect(await lineIn("bib/refs.bib")).toBe(3);
+  await press("3");
+  await userEvent.keyboard("{ArrowDown}{ArrowDown}");
+  expect(document.activeElement).toBe(screen.getByRole("button", { name: "Citation `nope' undefined. Also in chapters/deep/one.tex, line 30" }));
+  await userEvent.keyboard("{Enter}");
+  expect(await lineIn("chapters/deep/one.tex")).toBe(30);
+
+  // One without a place leads to the log, which has all there is.
+  await press("3");
+  await userEvent.keyboard("{End}{Enter}");
+  await screen.findByRole("dialog", { name: "Build Log" });
+});
+
+it("is one stop for Tab, and part of the round that F6 makes", async () => {
+  await compiled(failed(FOUND.syntax, FOUND.bibliography));
+  await press("3");
+  const buttons = within(within(await pane()).getByRole("list")).getAllByRole("button");
+  expect(buttons.map((button) => button.tabIndex)).toEqual([0, -1]);
+  await userEvent.keyboard("{ArrowDown}");
+  expect(buttons.map((button) => button.tabIndex)).toEqual([-1, 0]);
+  await userEvent.keyboard("{F6}");
+  expect(document.activeElement).toBe(await item("main.tex"));
+  await userEvent.keyboard("{Shift>}{F6}{/Shift}");
+  expect(document.activeElement).toBe(buttons[1]);
+
+  await userEvent.click(screen.getByRole("button", { name: "Close problems" }));
+  expect(screen.queryByRole("region", { name: "Problems" })).toBeNull();
+  expect(document.activeElement).toBe(await editor("main.tex"));
+});
+
+it("says which build the problems are of, and replaces them when a newer one finishes", async () => {
+  const p = await compiled(failed(FOUND.syntax));
+  await userEvent.click(screen.getByRole("button", { name: "Compile failed: 1 error" }));
+  expect(await headline()).toMatch(/^main\.tex · Compile failed: 1 error · [\d:]+( [AP]M)?$/);
+  // The status bar needn't say it too.
+  expect(screen.queryByRole("button", { name: "Show Problems" })).toBeNull();
+
+  await typeInEditor("main.tex", "x");
+  await waitFor(async () => expect(await headline()).toMatch(/The project has changed since/));
+
+  let finish!: (report: BuildReport) => void;
+  p.platform.build = () => new Promise((resolve) => (finish = resolve));
+  await compile();
+  await waitFor(async () => expect(await headline()).toMatch(/^Compiling main\.tex… Showing the build of main\.tex from /));
+  await userEvent.click(screen.getByRole("button", { name: "Cancel" }));
+  await waitFor(async () => expect(await headline()).toMatch(/^Compile cancelled\. Showing the build of main\.tex from /));
+  expect(await listed()).toHaveLength(1);
+
+  await compile();
+  await waitFor(async () => expect(await headline()).toMatch(/^Compiling/));
+  await press("3");
+  await act(async () => finish(sampleBuild()));
+  await within(await pane()).findByText("No problems found.");
+  expect(await headline()).toMatch(/^main\.tex · Compiled in 1\.2 s · /);
+  // What had the focus is gone, but the pane still has it.
+  expect((await pane()).contains(document.activeElement)).toBe(true);
+});
+
+it("says why a build was stopped, and is still open the next time", async () => {
+  await compiled(sampleBuild({ outcome: "timedOut", built: null, message: "The build was stopped because it took too long." }));
+  await userEvent.click(await screen.findByRole("button", { name: "Show Problems" }));
+  expect(await listed()).toEqual(["✕Error: The build was stopped because it took too long. Show Log"]);
+  cleanup();
+  await openWorkspace(fakeProject(FILES));
+  await within(await pane()).findByText(/Compile the project to see/);
+  expect(within(await pane()).queryByRole("button", { name: "Show Log" })).toBeNull();
+});
+
+it("goes to the end of a file that is shorter by now, and says when it is gone", async () => {
+  const p = await compiled(failed(d("error", "Bad.", "chapters/deep/one.tex", 12), d("error", "Gone.", "bib/refs.bib", 3)));
+  p.entries.set("chapters/deep/one.tex", "short\nnow");
+  p.entries.delete("bib/refs.bib");
+  await press("3");
+  await userEvent.click(screen.getByRole("button", { name: /Bad\./ }));
+  expect(await lineIn("chapters/deep/one.tex")).toBe(2);
+  await userEvent.click(screen.getByRole("button", { name: /Gone\./ }));
+  await screen.findByText(/refs\.bib can't be opened in the editor/);
+});
