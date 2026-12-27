@@ -1,7 +1,8 @@
 // Stands in for "./pdf/viewer" in tests of the workspace, since jsdom has no canvas:
 //   vi.mock("./pdf/viewer", async () => (await import("../test/fakeViewer")).fakeViewerModule());
 import { vi } from "vitest";
-import type { PdfPoint, PdfViewer } from "../workspace/pdf/viewer";
+import type { PdfPlace } from "../platform";
+import type { PageProblem, PdfPoint, PdfViewer } from "../workspace/pdf/viewer";
 
 const drawnViewer = () => ({
   pageCount: 1,
@@ -9,14 +10,14 @@ const drawnViewer = () => ({
   scale: 1,
   fitWidth: true,
   firstPageMs: 5,
-  problem: null as string | null,
+  problem: null as PageProblem | null,
   mark: null as PdfViewer["mark"],
   middle: null as PdfPoint | null,
   zoomBy: vi.fn(),
   setScale: vi.fn(),
   fitToWidth: vi.fn(),
   scrollToPage: vi.fn(),
-  reveal: vi.fn(),
+  reveal: vi.fn<(place: PdfPlace) => boolean>(() => true),
   pointAt: vi.fn((): PdfPoint | null => null),
   inkOf: vi.fn(() => 0),
   textOf: vi.fn(async () => ""),

@@ -51,8 +51,9 @@ afterEach(() => {
   vi.clearAllMocks();
 });
 
-/** A document that is new to the pane. */
-const pdf = () => new Uint8Array([37, 80, 68, 70, 45]);
+/** What a build made, or something new. */
+const pdf = (build = 0) => new Uint8Array([37, 80, 68, 70, 45, build]);
+const buildsOf = (callback: ReturnType<typeof vi.fn>) => callback.mock.calls.map(([data]) => (data as Uint8Array)[5]);
 const loaded = (task: number) => act(async () => mocks.tasks[task]!.resolve());
 const destroyed = () => mocks.tasks.map(({ destroy }) => destroy.mock.calls.length);
 const region = () => screen.getByRole("region", { name: /PDF preview/ });
@@ -60,7 +61,7 @@ const region = () => screen.getByRole("region", { name: /PDF preview/ });
 // React Strict Mode mounts effects twice in development, so a pane often goes away while it loads.
 describe("PdfPane document lifecycle", () => {
   it("destroys a document that is still loading when the pane unmounts", async () => {
-    const { unmount } = render(<PdfPane name="main.pdf" build={1} data={pdf()} />);
+    const { unmount } = render(<PdfPane document="main" name="main.pdf" build={1} data={pdf()} />);
     expect(mocks.tasks).toHaveLength(1);
     unmount();
     expect(destroyed()).toEqual([1]);
@@ -70,7 +71,7 @@ describe("PdfPane document lifecycle", () => {
   });
 
   it("destroys a loaded document when the pane unmounts", async () => {
-    const { unmount } = render(<PdfPane name="main.pdf" build={1} data={pdf()} />);
+    const { unmount } = render(<PdfPane document="main" name="main.pdf" build={1} data={pdf()} />);
     await loaded(0);
     expect(mocks.create).toHaveBeenCalledTimes(1);
     unmount();
@@ -80,10 +81,10 @@ describe("PdfPane document lifecycle", () => {
 
   it("keeps the document on screen until a newer one can take its place, whatever the order they load in", async () => {
     const onReady = vi.fn();
-    const pane = (build: number) => <PdfPane name="main.pdf" build={build} data={pdf()} onReady={onReady} />;
+    const pane = (build: number) => <PdfPane document="main" name="main.pdf" build={build} data={pdf(build)} onReady={onReady} />;
     const { rerender, unmount } = render(pane(1));
     await loaded(0);
-    expect(onReady.mock.calls.map(([build]) => build)).toEqual([1]);
+    expect(buildsOf(onReady)).toEqual([1]);
     rerender(pane(2));
     rerender(pane(3));
     expect(destroyed()).toEqual([0, 1, 0]);
@@ -92,17 +93,17 @@ describe("PdfPane document lifecycle", () => {
     await loaded(1); // too late
     expect(mocks.create).toHaveBeenCalledTimes(2);
     expect(destroyed()).toEqual([1, 1, 0]);
-    expect(onReady.mock.calls.map(([build]) => build)).toEqual([1, 3]);
+    expect(buildsOf(onReady)).toEqual([1, 3]);
     expect(region().getAttribute("aria-busy")).toBe("false");
     unmount();
     expect(destroyed()).toEqual([1, 1, 1]);
   });
 
   it("releases every version but the one on screen, over many reloads", async () => {
-    const { rerender } = render(<PdfPane name="main.pdf" build={0} data={pdf()} />);
+    const { rerender } = render(<PdfPane document="main" name="main.pdf" build={0} data={pdf()} />);
     await loaded(0);
     for (let build = 1; build <= 30; build++) {
-      rerender(<PdfPane name="main.pdf" build={build} data={pdf()} />);
+      rerender(<PdfPane document="main" name="main.pdf" build={build} data={pdf()} />);
       if (build % 3) await loaded(build); // and some are replaced before they are open
     }
     await loaded(30);
@@ -114,7 +115,7 @@ describe("PdfPane document lifecycle", () => {
 describe("PdfPane messages", () => {
   it("keeps the last usable document when a newer one can't be opened, and says so until one can", async () => {
     const [onReady, onError] = [vi.fn(), vi.fn()];
-    const pane = (build: number) => <PdfPane name="main.pdf" build={build} data={pdf()} onReady={onReady} onError={onError} />;
+    const pane = (build: number) => <PdfPane document="main" name="main.pdf" build={build} data={pdf(build)} onReady={onReady} onError={onError} />;
     const { rerender } = render(pane(1));
     await loaded(0);
     rerender(pane(2));
@@ -122,28 +123,29 @@ describe("PdfPane messages", () => {
     expect(screen.getByRole("alert").textContent).toBe(
       "The new PDF could not be displayed, so this is still the one before it: Invalid PDF structure.",
     );
-    expect(onError).toHaveBeenCalledWith(2, "Invalid PDF structure.");
+    expect(buildsOf(onError)).toEqual([2]);
+    expect(onError).toHaveBeenCalledWith(expect.anything(), "Invalid PDF structure.");
     expect(destroyed()).toEqual([0, 1]);
     expect(region().getAttribute("aria-label")).toBe("PDF preview, 12 pages");
     rerender(pane(3));
     await loaded(2);
     expect(screen.queryByRole("alert")).toBeNull();
-    expect(onReady.mock.calls.map(([build]) => build)).toEqual([1, 3]);
+    expect(buildsOf(onReady)).toEqual([1, 3]);
   });
 
   it("says why the only document can't be opened", async () => {
-    render(<PdfPane name="main.pdf" build={1} data={pdf()} />);
+    render(<PdfPane document="main" name="main.pdf" build={1} data={pdf()} />);
     await act(async () => mocks.tasks[0]!.reject("Invalid PDF structure."));
     expect(screen.getByRole("alert").textContent).toBe("The PDF could not be displayed: Invalid PDF structure.");
   });
 
   it("says when the page in view can't be drawn, and doesn't call that ready", async () => {
-    mocks.next = { problem: "Out of memory", currentPage: 3 };
+    mocks.next = { problem: { page: 4, message: "Out of memory" }, currentPage: 3 };
     const [onReady, onError] = [vi.fn(), vi.fn()];
-    render(<PdfPane name="main.pdf" build={1} data={pdf()} onReady={onReady} onError={onError} />);
+    render(<PdfPane document="main" name="main.pdf" build={1} data={pdf()} onReady={onReady} onError={onError} />);
     await loaded(0);
-    expect(screen.getByRole("alert").textContent).toBe("Page 3 could not be drawn: Out of memory");
-    expect(onError).toHaveBeenCalledWith(1, "Out of memory");
+    expect(screen.getByRole("alert").textContent).toBe("Page 4 could not be drawn: Out of memory");
+    expect(onError).toHaveBeenCalledWith(expect.anything(), "Page 4: Out of memory");
     expect(onReady).not.toHaveBeenCalled();
   });
 });
@@ -151,7 +153,7 @@ describe("PdfPane messages", () => {
 describe("PdfPane controls", () => {
   async function open(next: Partial<FakeViewer> = {}, onPick?: () => void) {
     mocks.next = { currentPage: 3, ...next };
-    render(<PdfPane name="main.pdf" build={1} data={pdf()} onPick={onPick} />);
+    render(<PdfPane document="main" name="main.pdf" build={1} data={pdf()} onPick={onPick} />);
     await loaded(0);
     return mocks.viewers[0]!;
   }

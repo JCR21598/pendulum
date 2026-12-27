@@ -153,7 +153,7 @@ describe("PdfViewer render failures", () => {
     const viewer = await open(doc);
     await viewer.drawn();
     expect(renders).toEqual([1, 2]);
-    expect(viewer.problem).toBe("broken font");
+    expect(viewer.problem).toEqual({ page: 1, message: "broken font" });
     expect(pages()[0]!.getAttribute("aria-label")).toMatch(/could not be drawn/);
     expect(pages()[0]!.dataset.problem).toBe("This page could not be drawn.");
     expect(drawnPages()).toEqual([2]);
@@ -197,26 +197,47 @@ describe("PdfViewer in place of an earlier version", () => {
     return viewer;
   }
 
-  it("opens at the same place and zoom, with the old pages in view until the new ones are drawn", async () => {
+  it("opens at the same place and zoom, and stays out of view until all pages in view are drawn", async () => {
     const old = await reader();
     const before = reading(old);
     expect(before).toMatchObject({ page: 2, scale: 1.5, fitWidth: false });
-    const third = pages()[2]!.querySelector("canvas")!;
-    const { doc, renders } = fakeDocument(4, (page) => (page === 2 ? Promise.resolve() : never()));
-    const viewer = await open(doc, { previous: () => old });
+    const [shown] = container.children;
+    const draws = new Map<number, () => void>();
+    const { doc, renders } = fakeDocument(4, (page) => new Promise<void>((resolve) => draws.set(page, resolve)));
+    const opening = open(doc, { previous: () => old });
+    await vi.waitFor(() => expect(renders).toEqual([2]));
+    old.scrollToPage(2);
+    scrollBy(792 * 1.5 - 300); // now the third page is in view too
+    const later = reading(old);
+    draws.get(2)!();
+    await vi.waitFor(() => expect(renders).toEqual([2, 3]));
+    expect([...container.children]).toEqual([shown]);
+    draws.get(3)!();
+    const viewer = await opening;
     old.destroy();
-    expect(reading(viewer)).toEqual(before);
+    expect(reading(viewer)).toEqual(later);
     expect(viewer.pageCount).toBe(4);
     expect(container.querySelectorAll(".pdf-pages")).toHaveLength(1);
-    expect(renders[0]).toBe(2); // what is in view first
-    expect(pages()[2]!.contains(third)).toBe(true);
-    expect(third.width).toBeGreaterThan(0); // not released with the old viewer
+    expect(drawnPages()).toEqual([2, 3]);
+  });
+
+  it("isn't shown when any page in view can't be drawn, not only the first", async () => {
+    const old = await reader();
+    old.scrollToPage(2);
+    scrollBy(792 * 1.5 - 300);
+    await old.drawn();
+    const canvases = [...container.querySelectorAll("canvas")];
+    const broken = fakeDocument(3, (page) => (page === 3 ? Promise.reject(new Error("broken font")) : Promise.resolve()));
+    await expect(open(broken.doc, { previous: () => old })).rejects.toThrow("broken font");
+    expect([...container.querySelectorAll("canvas")]).toEqual(canvases);
+    expect(old.problem).toBeNull();
   });
 
   it("goes to where the reader is by the time it is there", async () => {
     const old = await reader();
     let draw!: () => void;
-    const { doc } = fakeDocument(3, () => new Promise<void>((resolve) => (draw = resolve)));
+    let drawing = 0;
+    const { doc } = fakeDocument(3, () => (drawing++ ? Promise.resolve() : new Promise<void>((resolve) => (draw = resolve))));
     const opening = open(doc, { previous: () => old });
     await vi.waitFor(() => expect(draw).toBeDefined());
     old.scrollToPage(1);
@@ -250,6 +271,26 @@ describe("PdfViewer in place of an earlier version", () => {
   });
 });
 
+describe("PdfViewer problems", () => {
+  it("tells about any page in view that can't be drawn", async () => {
+    const viewer = await open(fakeDocument(4, (page) => (page === 2 ? Promise.reject(new Error("bad image")) : Promise.resolve())).doc);
+    await viewer.drawn();
+    const heard = vi.fn();
+    viewer.onChange(heard);
+    expect(viewer.problem).toBeNull(); // the second page is below the view
+    scrollBy(400);
+    expect(viewer.currentPage).toBe(1);
+    expect(viewer.problem).toEqual({ page: 2, message: "bad image" });
+    expect(heard).toHaveBeenCalled();
+  });
+
+  it("has nothing to mark on a page that isn't there", async () => {
+    const viewer = await open(fakeDocument(3).doc);
+    expect(viewer.reveal({ page: 4, x: 0, y: 0, width: 10, height: 10 })).toBe(false);
+    expect(viewer.mark).toBeNull();
+  });
+});
+
 describe("PdfViewer memory", () => {
   /** Every canvas made, to see what bitmaps are kept. */
   function countBitmaps() {
@@ -266,20 +307,48 @@ describe("PdfViewer memory", () => {
   it("keeps rendered pages within the budget at every zoom level, and those in view always", async () => {
     vi.stubGlobal("devicePixelRatio", 2);
     const bitmaps = countBitmaps();
-    const viewer = await open(fakeDocument(40).doc);
     let most = 0;
-    for (const scale of [0.25, 1, 2, 4]) {
+    // Also while pages are being drawn, with the old bitmaps still there.
+    const look = async () => void (most = Math.max(most, bitmaps()));
+    const viewer = await open(fakeDocument(40, look).doc);
+    for (const scale of [0.25, 1, 2, 4, 1, 0.25, 4, 1.63, 1.96]) {
       viewer.setScale(scale);
       for (let page = 1; page <= viewer.pageCount; page++) {
         viewer.scrollToPage(page);
         await viewer.drawn();
-        most = Math.max(most, bitmaps());
+        await look();
         expect(drawnPages()).toContain(viewer.currentPage);
       }
       expect(bitmaps()).toBe(viewer.cachedBytes);
     }
     expect(most).toBeLessThanOrEqual(PREVIEW_BUDGET_BYTES);
     expect(most).toBeGreaterThan(PREVIEW_BUDGET_BYTES / 2); // it is put to use
+  });
+
+  it("stays within the budget when more pages come into view, and while a new version is made ready", async () => {
+    vi.stubGlobal("devicePixelRatio", 2);
+    const bitmaps = countBitmaps();
+    let most = 0;
+    const look = async () => void (most = Math.max(most, bitmaps()));
+    const wide = [0, 0, 2000, 500];
+    Object.assign(size, { width: 2024, height: 600 });
+    let viewer = await open(fakeDocument(40, look, wide).doc);
+    for (const height of [600, 3000, 5000, 600, 5000]) {
+      size.height = height;
+      for (const callback of [...resizes]) callback();
+      await viewer.drawn();
+      await look();
+      expect(bitmaps()).toBe(viewer.cachedBytes);
+      const next = await open(fakeDocument(40, look, wide).doc, { previous: () => viewer });
+      await look();
+      viewer.destroy();
+      viewer = next;
+      await viewer.drawn();
+      expect(viewer.problem).toBeNull();
+    }
+    expect(most).toBeLessThanOrEqual(PREVIEW_BUDGET_BYTES);
+    // No page in view is left out for it.
+    expect(drawnPages().length).toBeGreaterThanOrEqual(5000 / 512);
   });
 
   it("releases everything of the versions it replaces, over many reloads and resizes", async () => {

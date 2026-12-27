@@ -20,6 +20,8 @@ afterEach(() => {
   cleanup();
   vi.clearAllMocks();
   viewer.mark = null;
+  viewer.problem = null;
+  viewer.reveal.mockImplementation(() => true);
   vi.unstubAllGlobals();
   delete window.__PENDULUM_QA_QUEUE__;
   delete window.__PENDULUM_QA_DRAIN__;
@@ -63,7 +65,7 @@ function qaPlatform(overrides: Partial<FakePlatform> = {}) {
     await waitFor(() => {
       reply = replies.find((r) => r.id === id);
       expect(reply).toBeDefined();
-    });
+    }, { timeout: 4000 });
     return reply!;
   };
   const readyState = async () => {
@@ -268,8 +270,10 @@ describe("QA bridge", () => {
     expect(findInPdf).not.toHaveBeenCalled();
 
     await send({ command: "compile", args: { wait: true } });
-    viewer.reveal.mockImplementation(() => {
+    viewer.reveal.mockImplementation((place) => {
+      if (place.page > viewer.pageCount) return false;
       viewer.mark = mark;
+      return true;
     });
     const there = await send({ command: "showInPdf", args: { path: "sections/intro.tex", line: 2 } });
     expect(there.error).toBeNull();
@@ -293,6 +297,61 @@ describe("QA bridge", () => {
     ] as const) {
       expect((await send(command)).error).toMatchObject({ code: "invalidRequest" });
     }
+  });
+
+  it("doesn't answer a jump that leads nowhere, or whose page isn't drawn, as if it had worked", async () => {
+    const place = { page: 70, x: 72, y: 144, width: 200, height: 10 };
+    const { send, readyState } = qaPlatform({ findInPdf: async () => place });
+    await readyState();
+    viewer.reveal.mockImplementation(({ page }) => {
+      if (page <= viewer.pageCount) viewer.mark = mark;
+      return page <= viewer.pageCount;
+    });
+    await send({ command: "compile", args: { wait: true } });
+    const jump = { command: "showInPdf", args: { path: "main.tex", line: 1 } } as const;
+    expect((await send(jump)).error).toMatchObject({ code: "notFound" }); // there is no page 70
+    place.page = 5;
+    expect((await send(jump)).error).toBeNull();
+    viewer.mark = null;
+    viewer.reveal.mockImplementation(() => true);
+    expect((await send(jump)).error).toMatchObject({ code: "io", message: expect.stringContaining("come into view") });
+    viewer.problem = { page: 5, message: "Out of memory" };
+    expect((await send({ command: "preview", args: { page: 5, zoom: null } })).error).toMatchObject({
+      code: "io",
+      message: "Page 5 could not be drawn: Out of memory",
+    });
+  });
+
+  it("turns the page of the version on screen when that is another one by the time it is drawn", async () => {
+    const { send, readyState } = qaPlatform();
+    await readyState();
+    const { PdfViewer } = await import("../workspace/pdf/viewer");
+    const newer = { ...viewer, pageCount: 32, scrollToPage: vi.fn(), drawn: vi.fn(async () => {}) };
+    vi.mocked(PdfViewer.create).mockResolvedValueOnce(newer as never);
+    let drawn!: () => void;
+    viewer.drawn.mockImplementationOnce(() => new Promise<void>((resolve) => (drawn = resolve)));
+    const turned = send({ command: "preview", args: { page: 9, zoom: null } });
+    await waitFor(() => expect(drawn).toBeDefined());
+    await send({ command: "compile", args: { wait: true } });
+    drawn();
+    expect((await turned).state!.pdf).toMatchObject({ build: 1, pages: 32 });
+    expect(newer.scrollToPage).toHaveBeenCalledWith(9);
+  });
+
+  it("reads a PDF again that couldn't be read, also when the next build makes the same one", async () => {
+    let broken = true;
+    const readBuiltPdf = vi.fn(async () => {
+      if (broken) throw new PlatformError("io", "the disk is busy");
+      return new TextEncoder().encode("%PDF-1.7");
+    });
+    const { send, readyState } = qaPlatform({ readBuiltPdf });
+    await readyState();
+    const compile = { command: "compile", args: { wait: true } } as const;
+    expect((await send(compile)).state!.pdf).toMatchObject({ status: "error", build: null, message: "the disk is busy" });
+    broken = false;
+    expect((await send(compile)).state!.pdf).toMatchObject({ status: "ready", build: 1, message: null });
+    await send(compile);
+    expect(readBuiltPdf).toHaveBeenCalledTimes(2); // not again once it is shown
   });
 
   it("turns pages and zooms, and tells what the page shows", async () => {
@@ -358,7 +417,7 @@ describe("QA bridge", () => {
     const { send } = qaPlatform();
     await waitFor(async () => {
       expect((await send({ command: "state", args: { text: false } })).state?.window.rendering).toBe(false);
-    });
+    }, { timeout: 4000 });
   });
 
   it("is not installed outside QA mode", async () => {

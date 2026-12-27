@@ -82,7 +82,8 @@ A project is an ordinary folder of LaTeX sources; Pendulum never moves its files
   compile. A PDF from the project folder, which wasn't compiled here, has no jumps. TeX records whole lines or
   paragraphs, not words, and text from a generated file, such as BibTeX's bibliography, leads to the source just before
   it on the page.
-- **If a new PDF can't be shown**, the one before it stays, with the reason above it.
+- **If a new PDF can't be shown**, the one before it stays, with the reason above it. A new one takes its place once all
+  pages in view are drawn, so what is on screen is always of one version.
 - **It works offline.** The standard fonts, the character maps for Chinese, Japanese and Korean, and the decoders for
   JPEG 2000 and JBIG2 images come with the app, and its security policy allows no network access.
 - **Memory:** the drawn pages take 256 MiB at most. Those not looked at for longest go first, and are drawn again when

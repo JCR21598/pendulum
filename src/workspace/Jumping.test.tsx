@@ -136,11 +136,47 @@ describe("from the PDF to the source", () => {
     await waitFor(async () => expect(await cursorLine(NESTED)).toBe(4));
   });
 
+  it("doesn't open the file any more once a later jump went elsewhere", async () => {
+    let read!: () => void;
+    const p = await open({ findInSource: async () => ({ path: NESTED, line: 2 }), findInPdf: async () => PLACE });
+    const readText = p.platform.readText;
+    p.platform.readText = async (path) => {
+      if (path === NESTED) await new Promise<void>((resolve) => (read = resolve));
+      return readText(path);
+    };
+    await pick();
+    await waitFor(() => expect(read).toBeDefined());
+    await showInPdf();
+    await waitFor(() => expect(viewer.reveal).toHaveBeenCalled());
+    await act(async () => read());
+    await act(() => new Promise((resolve) => setTimeout(resolve, 30)));
+    await editor("main.tex");
+    expect(screen.queryByRole("textbox", { name: `Source: ${NESTED}` })).toBeNull();
+  });
+
   it("says when that has no source in the project, and stays where it is", async () => {
     await open();
     await pick();
     await screen.findByText("That part of the PDF doesn't come from a file of the project.");
     await editor("main.tex");
+  });
+});
+
+describe("another project", () => {
+  it("never shows or asks about the PDF of the one before, whatever becomes of its own", async () => {
+    const findInSource = vi.fn(async () => null);
+    const p = await open({ findInSource });
+    const { PdfViewer } = await import("./pdf/viewer");
+    vi.mocked(PdfViewer.create).mockRejectedValueOnce(new Error("Invalid PDF structure."));
+    const first = p.platform.openWorkspace;
+    p.platform.openWorkspace = async () => ({ ...(await first()), session: 2, name: "Other" });
+    p.platform.chooseProject = () => p.platform.openWorkspace();
+    await userEvent.click(screen.getByRole("button", { name: /Open Folder/ }));
+    await screen.findByText("The PDF could not be displayed: Invalid PDF structure.");
+    expect(viewer.destroy).toHaveBeenCalled();
+    expect(screen.queryByRole("region", { name: "PDF preview, 1 pages" })).toBeNull();
+    await pick();
+    expect(findInSource).not.toHaveBeenCalled();
   });
 });
 

@@ -338,7 +338,7 @@ describe("QA mode", () => {
     mkdirSync(join(project, "Kapitel eins"), { recursive: true });
     writeFileSync(join(project, nested), "\\section{Eins}\nEins\n\nZwei mit Umlaut: ü\n");
     const chapters = Array.from({ length: 8 }, (_, i) => `Page ${i + 1} starts\n${"More of it\n".repeat(20)}`);
-    const main = ["\\begin{document}", "MARKER", chapters.join("\\newpage\n"), `\\input{${nested}}`, "\\end{document}"].join("\n");
+    const main = ["\\begin{document}", "MARKER", "BAR", chapters.join("\\newpage\n"), `\\input{${nested}}`, "\\end{document}"].join("\n");
     writeFileSync(join(project, "main.tex"), main);
     const compile = () => command("compile", { wait: true });
     const page = async () => (await command("state", { text: true })).pdf;
@@ -346,13 +346,16 @@ describe("QA mode", () => {
       await withPath(latex.dir, () => start({ build: false, project }));
       try {
         // Every answer is about the build that was asked for, not the one on screen before it.
-        for (const [build, marker] of [[1, "Quokka-4711"], [2, "Numbat-0815"], [3, "Bilby-1234"]]) {
+        // The text is that of the document. The bar tells which version's pixels are on screen.
+        for (const [build, marker, bar] of [[1, "Quokka-4711", 100], [2, "Numbat-0815", 400], [3, "Bilby-1234", 250]]) {
           await command("edit", { path: "main.tex", line: 2, text: marker });
+          await command("edit", { path: "main.tex", line: 3, text: `\\bar{${bar}}` });
           const { compile: result, pdf } = await compile();
           assert.deepEqual([result.status, pdf.status, pdf.build, pdf.pages], ["succeeded", "ready", build, 8]);
           const { shown } = await page();
           assert.match(shown.text, new RegExp(`^${marker}\n`));
-          assert.ok(shown.ink > 0.001, `the page isn't blank (${shown.ink})`);
+          // The text itself takes about a hundredth of the page.
+          assert.ok(shown.ink > bar / 792 && shown.ink < bar / 792 + 0.04, `build ${build} is drawn: ${shown.ink}, for ${bar / 792}`);
         }
 
         const turned = await command("preview", { page: 5, zoom: 1.5 });
@@ -378,7 +381,7 @@ describe("QA mode", () => {
         assert.deepEqual((await command("showInSource", { page: 1, x: 80, y: 90 })).activeLine, 2);
         await assert.rejects(command("showInPdf", { path: "main.tex", line: 9999 }), { code: "invalidRequest" });
 
-        // What can't be shown leaves the last PDF that could, and it still leads to its source.
+        // What can't be shown leaves the last PDF that could.
         latex.plays({ output_files: { "main.pdf": "%PDF-1.4\nxref\n0 0\ntrailer<<>>\nstartxref\n9\n%%EOF\n" } });
         const broken = await compile();
         assert.deepEqual([broken.compile.status, broken.pdf.status, broken.pdf.pages], ["succeeded", "error", 8]);

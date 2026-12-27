@@ -7,7 +7,7 @@ import type { QaTarget } from "../qa/bridge";
 import { createEditorState, type EditorHandle } from "./EditorPane";
 import { type BuildResult, type BuildState, explain } from "./builds";
 import type { ToolchainState } from "./CompileSettings";
-import type { PdfHandle } from "./PdfPane";
+import type { ShownPdf } from "./PdfPane";
 import type { ProjectSession } from "./session";
 import type { JumpCommands, Loaded, PdfProgress } from "./Workspace";
 
@@ -18,7 +18,8 @@ export interface WorkspaceParts {
   /** The search for LaTeX: whether it is under way, and its last result. */
   toolchain: RefObject<{ checking: boolean; result: ToolchainState }>;
   editor: RefObject<EditorHandle | null>;
-  pdf: RefObject<PdfHandle | null>;
+  /** The PDF on screen, if it is one of the open project's document. */
+  shownPdf(): ShownPdf | null;
   /** Show `path` in the editor. */
   activate(path: string): void;
   /** Save an open file the way the Save command does. Resolves whether it was written. */
@@ -39,6 +40,9 @@ function describeBuild(status: BuildState["status"] | BuildResult["outcome"], me
 
 /** Longest a reload may take before the QA command reports it as stuck. */
 const RELOAD_TIMEOUT_MS = 120_000;
+
+/** Frames that take longer than this aren't slow, but stopped. A software-rendered display can need half a second. */
+const FRAME_TIMEOUT_MS = 1000;
 
 /** Whether an animation frame runs within `ms`. Web views skip frames for hidden windows. */
 export function animationFrameWithin(ms: number): Promise<boolean> {
@@ -102,13 +106,47 @@ export function workspaceQaTarget(parts: WorkspaceParts): QaTarget {
   };
 
   const viewer = () => {
-    const shown = parts.pdf.current?.shown();
+    const shown = parts.shownPdf();
     if (!shown) throw new PlatformError("notFound", "There is no PDF on screen.");
     return shown.viewer;
   };
 
+  /** Do something to the preview and wait until that is drawn, again if a newer version of the PDF takes its place. */
+  const drawnAfter = async (session: ProjectSession, act: (shown: ShownPdf["viewer"]) => Promise<void> | void) => {
+    const started = performance.now();
+    for (;;) {
+      const shown = viewer();
+      await act(shown);
+      await shown.drawn();
+      check(session);
+      if (parts.shownPdf()?.viewer === shown) {
+        const { problem } = shown;
+        if (problem) throw new PlatformError("io", `Page ${problem.page} could not be drawn: ${problem.message}`);
+        return shown;
+      }
+      if (performance.now() - started > RELOAD_TIMEOUT_MS) throw new PlatformError("io", "The PDF keeps changing.");
+    }
+  };
+
+  /** What can be read off the page at the top, of the version that is on screen by then. */
+  const readPage = async (): Promise<QaState["pdf"]["shown"]> => {
+    for (;;) {
+      const shown = parts.shownPdf();
+      if (!shown) return null;
+      const page = shown.viewer.currentPage;
+      const text = await shown.viewer.textOf(page).catch((error: unknown) => {
+        if (parts.shownPdf() === shown) throw error;
+        return null; // it was closed meanwhile
+      });
+      if (text !== null && parts.shownPdf() === shown && shown.viewer.currentPage === page) return { text, ink: shown.viewer.inkOf(page) };
+    }
+  };
+
   const target: QaTarget = {
     async state(withText) {
+      // What takes time comes first, so that the rest is all of one moment.
+      const rendering = await animationFrameWithin(FRAME_TIMEOUT_MS);
+      const page = withText && parts.live.current.pdf.status !== "loading" ? await readPage() : null;
       const { load, pdf: progress, activePath } = parts.live.current;
       const current = load.status === "ready" ? load.loaded : null;
       const docs = current?.documents;
@@ -118,8 +156,7 @@ export function workspaceQaTarget(parts: WorkspaceParts): QaTarget {
         return { path, lines: doc.lines, dirty: dirty.has(path), conflict: conflicts.has(path), text: withText ? doc.toString() : null };
       });
       const { checking, result } = parts.toolchain.current;
-      const shown = progress.status === "loading" ? null : parts.pdf.current?.shown();
-      const page = shown?.viewer.currentPage ?? 0;
+      const shown = progress.status === "loading" ? null : parts.shownPdf();
       const activeState = activePath !== null && docs?.has(activePath) ? docs.state(activePath) : null;
       const build = current?.builds.state();
       const state: QaState = {
@@ -139,13 +176,13 @@ export function workspaceQaTarget(parts: WorkspaceParts): QaTarget {
           build: shown?.build ?? null,
           file: current?.info.pdfFile ?? null,
           pages: shown?.viewer.pageCount ?? 0,
-          currentPage: page,
+          currentPage: shown?.viewer.currentPage ?? 0,
           zoom: shown?.viewer.scale ?? 0,
           mark: shown?.viewer.mark ?? null,
-          shown: withText && shown ? { text: await shown.viewer.textOf(page), ink: shown.viewer.inkOf(page) } : null,
+          shown: shown && page,
           message: progress.message,
         },
-        window: { visible: document.visibilityState === "visible", rendering: await animationFrameWithin(250) },
+        window: { visible: document.visibilityState === "visible", rendering },
       };
       return state;
     },
@@ -238,10 +275,12 @@ export function workspaceQaTarget(parts: WorkspaceParts): QaTarget {
       const view = parts.editor.current?.view();
       if (view && view.state === documents.state(path)) view.dispatch(spec);
       else documents.replace(path, documents.state(path).update(spec).state);
-      const place = await parts.jump.current.toPdf(path, line);
-      check(session);
-      if (!place) throw new PlatformError("notFound", `The PDF on screen doesn't show line ${line} of ${path}.`);
-      await viewer().drawn();
+      const shown = await drawnAfter(session, async () => {
+        const place = await parts.jump.current.toPdf(path, line);
+        check(session);
+        if (!place) throw new PlatformError("notFound", `The PDF on screen doesn't show line ${line} of ${path}.`);
+      });
+      if (!shown.mark?.inView) throw new PlatformError("io", "The place in the PDF did not come into view.");
     },
 
     async showInSource(point) {
@@ -253,15 +292,15 @@ export function workspaceQaTarget(parts: WorkspaceParts): QaTarget {
     },
 
     async preview({ page, zoom }) {
-      loaded();
-      const shown = viewer();
-      if (page !== null && (page < 1 || page > shown.pageCount)) {
-        throw new PlatformError("invalidRequest", `The PDF has ${shown.pageCount} pages; there is no page ${page}.`);
-      }
-      if (zoom === 0) shown.fitToWidth();
-      else if (zoom !== null) shown.setScale(zoom);
-      if (page !== null) shown.scrollToPage(page);
-      await shown.drawn();
+      const { session } = loaded();
+      await drawnAfter(session, (shown) => {
+        if (page !== null && (page < 1 || page > shown.pageCount)) {
+          throw new PlatformError("invalidRequest", `The PDF has ${shown.pageCount} pages; there is no page ${page}.`);
+        }
+        if (zoom === 0) shown.fitToWidth();
+        else if (zoom !== null) shown.setScale(zoom);
+        if (page !== null) shown.scrollToPage(page);
+      });
     },
 
     async reload() {

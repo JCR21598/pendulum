@@ -32,10 +32,13 @@ export const MAX_SCALE = 4;
  */
 export const PREVIEW_BUDGET_BYTES = 256 * 1024 * 1024;
 /**
- * A page gets at most this share of the budget, so that those in view always fit in it. At the highest
- * zoom levels pages are therefore drawn a little less sharp than the display could show.
+ * The pages near the view get at most half of the budget together. The other half is for drawing them anew
+ * while the old bitmaps are still shown, and for keeping others. At the highest zoom levels pages are
+ * therefore drawn less sharp than the display could show.
  */
-const PAGES_IN_BUDGET = 4;
+const SHARE_FOR_NEAR = 0.5;
+/** A bitmap with less than this share of the pixels it could have is drawn again. */
+const TOO_BLURRY = 0.45;
 const BYTES_PER_PIXEL = 4;
 const PAGE_GAP_PX = 12;
 const RESIZE_SETTLES_MS = 80;
@@ -87,6 +90,12 @@ export interface PdfPoint {
   y: number;
 }
 
+export interface PageProblem {
+  /** 1-based. */
+  page: number;
+  message: string;
+}
+
 interface PageSlot {
   index: number;
   page: PDFPageProxy;
@@ -94,6 +103,7 @@ interface PageSlot {
   viewport: PageViewport;
   element: HTMLDivElement;
   canvas: HTMLCanvasElement | null;
+  /** What it was drawn at. Until it is drawn anew at the current scale, it is shown stretched. */
   renderedScale: number | null;
   /** Scale at which the last render failed, and why; the pump won't retry until the scale changes. */
   failed: { scale: number; message: string } | null;
@@ -112,6 +122,11 @@ export class PdfViewer {
   #page = 1;
   /** Pages in view or close to it, those in view first. */
   #near = new Set<number>();
+  #inView: number[] = [];
+  /** What the pages being drawn take. */
+  #drawing = 0;
+  /** The versions of the document that share the budget: this one, and those it replaces or is replaced by. */
+  #versions = new Set<PdfViewer>([this]);
   readonly #cache = new ByteLru<number>();
   #mark: { place: PdfPlace; element: HTMLDivElement } | null = null;
   #resize: ResizeObserver | null = null;
@@ -141,10 +156,10 @@ export class PdfViewer {
   }
 
   /**
-   * Show `doc` in `container`, once its first page to show is drawn. In place of `previous`, an earlier
-   * version of the same document, it opens at the same place and zoom, and other pages in view keep the old
-   * drawing until the new one is there. Resolves `null`, and shows nothing, if it is no longer `wanted` once
-   * it could be shown. Rejects, and leaves `previous` as it was, if it can't draw what that shows.
+   * Show `doc` in `container`, once its first page is drawn. In place of `previous`, an earlier version of the
+   * same document, it opens at the same place and zoom, once all pages in view are drawn: what is on screen is
+   * always of one version. Resolves `null`, and shows nothing, if it is no longer `wanted` once it could be
+   * shown. Rejects, and leaves `previous` as it was, if it can't draw what that shows.
    */
   static async create(
     container: HTMLElement,
@@ -154,12 +169,14 @@ export class PdfViewer {
     const pages = await Promise.all(Array.from({ length: doc.numPages }, (_, i) => doc.getPage(i + 1)));
     if (!wanted()) return null;
     const viewer = new PdfViewer(container, pages);
-    const reading = previous()?.reading;
-    viewer.#fitWidth = reading?.fitWidth ?? true;
-    viewer.#scale = clampScale(reading && !reading.fitWidth ? reading.scale : viewer.#fitWidthScale());
-    const first = viewer.#slots[Math.min(reading?.page ?? 1, pages.length) - 1];
     try {
-      if (first) viewer.#firstPageMs = await viewer.#render(first);
+      // The reader can scroll and zoom meanwhile, so look again after each page.
+      while (wanted()) {
+        const next = viewer.#stage(previous());
+        if (!next) return viewer.#show(previous());
+        const took = await viewer.#render(next);
+        viewer.#firstPageMs ||= took;
+      }
     } catch (error) {
       // Without an earlier version, one with a page missing is better than none.
       if (wanted() && !previous()) return viewer.#show(null);
@@ -167,11 +184,8 @@ export class PdfViewer {
       if (!wanted()) return null;
       throw error;
     }
-    if (!wanted()) {
-      viewer.destroy();
-      return null;
-    }
-    return viewer.#show(previous());
+    viewer.destroy();
+    return null;
   }
 
   get scale(): number {
@@ -192,9 +206,10 @@ export class PdfViewer {
     return this.#firstPageMs;
   }
 
-  /** Why the page at the top of the preview could not be drawn, if it couldn't. */
-  get problem(): string | null {
-    return this.#slots[this.#page - 1]?.failed?.message ?? null;
+  /** The first page in view that could not be drawn, and why. */
+  get problem(): PageProblem | null {
+    const slot = this.#inView.map((i) => this.#slots[i]!).find(({ failed }) => failed);
+    return slot ? { page: slot.index + 1, message: slot.failed!.message } : null;
   }
 
   /** Share of page renders that ran in pdf.js's renderer worker rather than on the main thread. */
@@ -249,10 +264,10 @@ export class PdfViewer {
     this.#look();
   }
 
-  /** Mark a place, and scroll to it unless it is in view. */
-  reveal(place: PdfPlace) {
+  /** Mark a place, and scroll to it unless it is in view. Returns whether there is such a page. */
+  reveal(place: PdfPlace): boolean {
     const slot = this.#slots[place.page - 1];
-    if (!slot) return;
+    if (!slot) return false;
     const { viewport } = slot;
     const [left, , , top] = viewport.viewBox as [number, number, number, number];
     const corners = [
@@ -279,6 +294,7 @@ export class PdfViewer {
       container.scrollLeft += box.left - view.left - 2 * PAGE_GAP_PX;
     }
     this.#look();
+    return true;
   }
 
   /** What is at a position in the window. `null` when that is on no page. */
@@ -357,28 +373,45 @@ export class PdfViewer {
       this.#evict(slot);
     }
     this.#near.clear();
+    this.#inView = [];
+    this.#versions.delete(this);
     this.#listeners.clear();
     this.#mark = null;
     this.#pagesEl.remove();
   }
 
+  /** Get ready to take the place of `previous`. Returns the next page to draw for that, if there is one. */
+  #stage(previous: PdfViewer | null): PageSlot | undefined {
+    if (previous) {
+      this.#versions = previous.#versions;
+      this.#versions.add(this);
+    }
+    const reading = previous?.reading;
+    this.#fitWidth = reading?.fitWidth ?? true;
+    this.#scale = clampScale(reading && !reading.fitWidth ? reading.scale : this.#fitWidthScale());
+    this.#near = new Set(reading ? this.#pagesAt(reading) : this.#slots.slice(0, 1).map(({ index }) => index));
+    return this.#next();
+  }
+
+  /** The pages that will be in view at `reading`, at the current scale. As `#applyScale` lays them out. */
+  #pagesAt({ page, offset }: Reading): number[] {
+    const heights = this.#slots.map(({ viewport }) => Math.floor(viewport.height * this.#scale));
+    const tops: number[] = [];
+    let y = PAGE_GAP_PX;
+    for (const height of heights) {
+      tops.push(y);
+      y += height + PAGE_GAP_PX;
+    }
+    const view = this.#container.clientHeight;
+    const wanted = page <= heights.length ? tops[page - 1]! + offset * heights[page - 1]! : y;
+    const top = Math.max(0, Math.min(wanted, y - view));
+    return heights.flatMap((height, i) => (tops[i]! + height > top && tops[i]! < top + view ? [i] : []));
+  }
+
   /** Take the place of `previous`, which shows nothing from now on. */
   #show(previous: PdfViewer | null): this {
     const reading = previous?.reading;
-    const old = previous ? [...previous.#near].map((i) => previous.#slots[i]!) : [];
     this.#container.replaceChildren(this.#pagesEl);
-    for (const from of old) {
-      // What it has drawn of the pages in view, until they are drawn anew.
-      const to = this.#slots[from.index];
-      if (!to || to.canvas || !from.canvas || !sameSize(from, to)) continue;
-      to.canvas = from.canvas;
-      to.element.append(from.canvas);
-      this.#cache.touch(to.index, bytesOf(from.canvas));
-      previous!.#cache.delete(from.index);
-      from.canvas = null;
-      from.renderedScale = null;
-    }
-    this.#fitWidth = reading?.fitWidth ?? true;
     this.#applyScale(reading && !reading.fitWidth ? reading.scale : this.#fitWidthScale(), reading);
     this.#container.addEventListener("scroll", this.#look, { passive: true });
     this.#resize = new ResizeObserver(() => {
@@ -455,8 +488,10 @@ export class PdfViewer {
       (bottom > view.top && top < view.bottom ? inView : close).push(i);
     }
     this.#near = new Set([...inView, ...close]);
+    const before = this.problem;
+    this.#inView = inView;
     const page = this.#pageAt(view.top + 1) + 1;
-    if (page !== this.#page) {
+    if (page !== this.#page || this.problem?.page !== before?.page) {
       this.#page = page;
       this.#tell();
     }
@@ -470,7 +505,28 @@ export class PdfViewer {
     if (this.#destroyed) return undefined;
     return [...this.#near]
       .map((i) => this.#slots[i]!)
-      .find((slot) => slot.renderedScale !== this.#scale && slot.failed?.scale !== this.#scale);
+      .find((slot) => slot.failed?.scale !== this.#scale && !this.#isDrawn(slot));
+  }
+
+  /** What a page's bitmap takes at most, for how many pages are near the view. In steps, so that it seldom changes. */
+  #limit(slot: PageSlot): number {
+    const sharp = slot.viewport.width * slot.viewport.height * (this.#scale * (window.devicePixelRatio || 1)) ** 2 * BYTES_PER_PIXEL;
+    const near = 2 ** Math.ceil(Math.log2(Math.max(2, this.#near.size)));
+    return Math.min(sharp, (PREVIEW_BUDGET_BYTES * SHARE_FOR_NEAR) / near);
+  }
+
+  /** How much of the budget is left, for all versions together. */
+  get #left(): number {
+    let left = PREVIEW_BUDGET_BYTES;
+    for (const viewer of this.#versions) left -= viewer.#cache.bytes + viewer.#drawing;
+    return left;
+  }
+
+  /** Whether a page is drawn at the current scale, not too large for the budget, and as sharp as that allows. */
+  #isDrawn(slot: PageSlot): boolean {
+    if (!slot.canvas || slot.renderedScale !== this.#scale) return false;
+    const [bytes, limit] = [bytesOf(slot.canvas), this.#limit(slot)];
+    return bytes <= limit && bytes >= TOO_BLURRY * Math.min(limit, this.#left);
   }
 
   /** Render pages near the view that are stale, one at a time. */
@@ -479,7 +535,7 @@ export class PdfViewer {
   }
 
   async #render(slot: PageSlot): Promise<number> {
-    if (slot.renderedScale === this.#scale && slot.canvas) {
+    if (slot.canvas && this.#isDrawn(slot)) {
       this.#cache.touch(slot.index, bytesOf(slot.canvas));
       return 0;
     }
@@ -488,13 +544,15 @@ export class PdfViewer {
     const run = async () => {
       const started = performance.now();
       const viewport = slot.page.getViewport({ scale });
-      const pixels = PREVIEW_BUDGET_BYTES / Math.max(PAGES_IN_BUDGET, this.#near.size) / BYTES_PER_PIXEL;
+      const limit = this.#limit(slot);
+      this.#makeRoom(limit, slot);
+      const pixels = Math.max(1, Math.min(limit, this.#left)) / BYTES_PER_PIXEL;
       const ratio = Math.min(window.devicePixelRatio || 1, Math.sqrt(pixels / (viewport.width * viewport.height)));
       const canvas = document.createElement("canvas");
-      canvas.width = Math.floor(viewport.width * ratio);
-      canvas.height = Math.floor(viewport.height * ratio);
+      canvas.width = Math.max(1, Math.floor(viewport.width * ratio));
+      canvas.height = Math.max(1, Math.floor(viewport.height * ratio));
       const bytes = bytesOf(canvas);
-      this.#makeRoom(bytes - (this.#cache.bytesOf(slot.index) ?? 0));
+      this.#drawing += bytes;
       const task = slot.page.render({
         canvas,
         viewport,
@@ -512,6 +570,7 @@ export class PdfViewer {
         throw error;
       } finally {
         slot.task = null;
+        this.#drawing -= bytes;
       }
       if (this.#destroyed) {
         releaseCanvas(canvas);
@@ -524,7 +583,6 @@ export class PdfViewer {
       slot.canvas = canvas;
       slot.renderedScale = scale;
       this.#cache.touch(slot.index, bytes);
-      this.#makeRoom(0);
       return performance.now() - started;
     };
     slot.pending = run().finally(() => (slot.pending = null));
@@ -537,13 +595,22 @@ export class PdfViewer {
     slot.element.setAttribute("aria-label", failed ? `${label} (could not be drawn)` : label);
     if (failed) slot.element.dataset.problem = "This page could not be drawn.";
     else delete slot.element.dataset.problem;
-    if (slot.index === this.#page - 1) this.#tell();
+    if (this.#inView.includes(slot.index)) this.#tell();
   }
 
-  /** Drop the least recently used pages until `bytes` more fit in the budget. Those near the view stay. */
-  #makeRoom(bytes: number) {
-    for (const index of this.#cache.overflow(PREVIEW_BUDGET_BYTES - bytes, (i) => this.#near.has(i))) {
-      this.#evict(this.#slots[index]!);
+  /**
+   * Make room for `bytes` more, for drawing `slot`. First go the least recently used pages of any version
+   * that aren't near the view, then bitmaps that are to be drawn anew anyway, those in view last.
+   */
+  #makeRoom(bytes: number, slot: PageSlot) {
+    for (const viewer of this.#versions) {
+      const most = viewer.#cache.bytes + this.#left - bytes;
+      for (const index of viewer.#cache.overflow(most, (i) => viewer.#near.has(i))) viewer.#evict(viewer.#slots[index]!);
+    }
+    const stale = [...this.#near].map((i) => this.#slots[i]!).filter((near) => near !== slot && near.canvas && !this.#isDrawn(near));
+    for (const near of [slot, ...stale].reverse()) {
+      if (this.#left >= bytes) return;
+      if (near.canvas) this.#evict(near);
     }
   }
 
@@ -562,10 +629,6 @@ function clampScale(scale: number) {
 
 function pageLabel(index: number, count: number) {
   return `Page ${index + 1} of ${count}`;
-}
-
-function sameSize(a: PageSlot, b: PageSlot) {
-  return a.viewport.width === b.viewport.width && a.viewport.height === b.viewport.height;
 }
 
 function messageOf(error: unknown) {

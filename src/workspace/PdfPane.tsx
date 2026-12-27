@@ -1,12 +1,19 @@
 import { type KeyboardEvent, memo, type MouseEvent, type Ref, useEffect, useImperativeHandle, useRef, useState } from "react";
 import { hasMod, isMac, modLabel } from "./keys";
-import { loadPdf, type PdfPoint, PdfViewer } from "./pdf/viewer";
+import { loadPdf, type PageProblem, type PdfPoint, PdfViewer } from "./pdf/viewer";
 
 export interface PdfHandle {
   focus(): void;
   hasFocus(): boolean;
-  /** The document on screen, and the build that made it, which can be an earlier one than was asked for last. */
-  shown(): { viewer: PdfViewer; build: number | null } | null;
+  /** The version on screen, and the build that made it, which can be an earlier one than was asked for last. */
+  shown(): ShownPdf | null;
+}
+
+export interface ShownPdf {
+  viewer: PdfViewer;
+  build: number | null;
+  /** Which document it is a version of. */
+  document: string;
 }
 
 export interface PdfTimings {
@@ -24,8 +31,8 @@ interface View {
   pages: number;
   scale: number;
   fitWidth: boolean;
-  /** Why the page at the top is empty. */
-  problem: string | null;
+  /** The first page in view that is empty, and why. */
+  problem: PageProblem | null;
 }
 
 const viewOf = (viewer: PdfViewer): View => ({
@@ -36,7 +43,7 @@ const viewOf = (viewer: PdfViewer): View => ({
   problem: viewer.problem,
 });
 
-const sameView = (a: View | null, b: View) => a !== null && (Object.keys(b) as (keyof View)[]).every((key) => a[key] === b[key]);
+const sameView = (a: View | null, b: View) => JSON.stringify(a) === JSON.stringify(b);
 
 /** "3 of 12", where the number can be typed. Enter goes there. */
 function PageInput({ page, pages, onGo }: { page: number; pages: number; onGo: (page: number) => void }) {
@@ -69,8 +76,12 @@ function PageInput({ page, pages, onGo }: { page: number; pages: number; onGo: (
   );
 }
 
-/** The PDF preview. Memoized: rendering the workspace around it (tabs, messages) leaves it alone. */
+/**
+ * The PDF preview, of one document: give it a `key` with `document`, or a version that can't be shown would
+ * leave another document on screen. Memoized: rendering the workspace around it (tabs, messages) leaves it alone.
+ */
 export const PdfPane = memo(function PdfPane({
+  document: shownDocument,
   name,
   note,
   data,
@@ -81,6 +92,8 @@ export const PdfPane = memo(function PdfPane({
   onPick,
   ref,
 }: {
+  /** Names the document this shows versions of. */
+  document: string;
   name: string;
   /** Shown next to the name: where the PDF is from, say. */
   note?: string;
@@ -91,16 +104,16 @@ export const PdfPane = memo(function PdfPane({
   /** Why there is no newer version to show, if there should be. */
   problem?: string | null;
   /** Called once the pages in view are on screen. */
-  onReady?: (build: number | null, timings: PdfTimings) => void;
-  /** Called if the document can't be opened, or the page to show first can't be drawn. What was on screen stays. */
-  onError?: (build: number | null, message: string) => void;
+  onReady?: (data: Uint8Array, timings: PdfTimings) => void;
+  /** Called if the document can't be opened, or a page in view can't be drawn. What was on screen stays. */
+  onError?: (data: Uint8Array, message: string) => void;
   /** The user asks for the source of what is at this point. */
   onPick?: (point: PdfPoint) => void;
   ref?: Ref<PdfHandle>;
 }) {
   const scrollRef = useRef<HTMLDivElement>(null);
   /** The document on screen. It stays there until the next one can take its place. */
-  const shownRef = useRef<{ viewer: PdfViewer; build: number | null; close(): void } | null>(null);
+  const shownRef = useRef<(ShownPdf & { close(): void }) | null>(null);
   const callbacks = useRef({ onReady, onError });
   /** The data that is on screen, or can't be. */
   const [settled, setSettled] = useState<Uint8Array | null>(null);
@@ -128,6 +141,7 @@ export const PdfPane = memo(function PdfPane({
       shownRef.current = {
         viewer,
         build,
+        document: shownDocument,
         close: () => {
           viewer.destroy();
           void task.destroy();
@@ -140,8 +154,8 @@ export const PdfPane = memo(function PdfPane({
       await viewer.drawn();
       if (cancelled) return;
       setSettled(data);
-      if (viewer.problem !== null) callbacks.current.onError?.(build, viewer.problem);
-      else callbacks.current.onReady?.(build, { openMs, firstPageMs: viewer.firstPageMs, pages: viewer.pageCount });
+      if (viewer.problem !== null) callbacks.current.onError?.(data, `Page ${viewer.problem.page}: ${viewer.problem.message}`);
+      else callbacks.current.onReady?.(data, { openMs, firstPageMs: viewer.firstPageMs, pages: viewer.pageCount });
     };
     open().catch((error: unknown) => {
       if (cancelled) return;
@@ -149,13 +163,13 @@ export const PdfPane = memo(function PdfPane({
       const message = error instanceof Error ? error.message : String(error);
       setSettled(data);
       setFailure(message);
-      callbacks.current.onError?.(build, message);
+      callbacks.current.onError?.(data, message);
     });
     return () => {
       cancelled = true;
       if (!shown) void task.destroy();
     };
-  }, [data, build]);
+  }, [data, build, shownDocument]);
 
   useEffect(
     () => () => {
@@ -263,7 +277,7 @@ export const PdfPane = memo(function PdfPane({
       {(why !== null || (view?.problem ?? null) !== null) && (
         <p className={pages ? "pdf-problem" : "pane-message"} role="alert">
           {why === null
-            ? `Page ${view!.page} could not be drawn: ${view!.problem}`
+            ? `Page ${view!.problem!.page} could not be drawn: ${view!.problem!.message}`
             : pages
               ? `The new PDF could not be displayed, so this is still the one before it: ${why}`
               : `The PDF could not be displayed: ${why}`}

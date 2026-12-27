@@ -1,5 +1,7 @@
 //! A tiny engine: shows the lines of a document as they are, each in a line of its own, and tells where they
 //! came from. It knows `\input{file}` and `\newpage`, and leaves out other lines that start with a command.
+//! `\bar{300}` is a black bar over the whole width of the page, 300 points tall, at its bottom. A test can tell
+//! by the pixels which version of a document was drawn.
 
 use std::fmt::Write;
 use std::path::Path;
@@ -21,6 +23,8 @@ struct Line {
 
 #[derive(Default)]
 struct Document {
+    /// How tall the bar on each page is, by page number from 0.
+    bars: Vec<(usize, usize)>,
     /// In the order of their SyncTeX tags, which start at 1.
     files: Vec<String>,
     pages: Vec<Vec<Line>>,
@@ -35,6 +39,13 @@ impl Document {
             let text = text.trim();
             if let Some((name, _)) = text.strip_prefix("\\input{").and_then(|rest| rest.split_once('}')) {
                 self.read(folder, name)?;
+            } else if let Some(height) =
+                text.strip_prefix("\\bar{").and_then(|rest| rest.strip_suffix('}')?.parse().ok())
+            {
+                if self.pages.is_empty() {
+                    self.pages.push(Vec::new());
+                }
+                self.bars.push((self.pages.len() - 1, height));
             } else if text == "\\newpage" {
                 self.pages.push(Vec::new());
             } else if !text.is_empty() && !text.starts_with(['\\', '%']) {
@@ -55,8 +66,11 @@ impl Document {
             format!("<</Type/Pages/Kids[{kids}]/Count {}>>", self.pages.len()),
             "<</Type/Font/Subtype/Type1/BaseFont/Helvetica/Encoding/WinAnsiEncoding>>".to_string(),
         ];
-        for page in &self.pages {
+        for (number, page) in self.pages.iter().enumerate() {
             let mut content = String::new();
+            for (_, height) in self.bars.iter().filter(|(page, _)| *page == number) {
+                let _ = writeln!(content, "0 0 {WIDTH} {height} re f");
+            }
             for (i, line) in page.iter().enumerate() {
                 let y = HEIGHT - baseline(i);
                 let _ = writeln!(content, "BT /F 12 Tf {MARGIN} {y} Td ({}) Tj ET", escaped(&line.text));
