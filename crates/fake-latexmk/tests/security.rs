@@ -75,7 +75,11 @@ fn unsafe_build(latexmk: &Path, project: &Path, main: &str) -> (String, PathBuf)
     let output = project.join("build");
     mirror_subdirs(project, &output).expect("mirror subdirs");
     let args = ["-shell-escape", "-pdf", "-interaction=nonstopmode", "-halt-on-error", "-outdir=build", main];
-    let env = [("shell_escape", "t"), ("openout_any", "a")];
+    // The latexmk of a TeX installation that isn't on PATH finds its own programs there.
+    let path = std::env::var_os("PATH").unwrap_or_default();
+    let own = latexmk.parent().map(Path::to_path_buf).into_iter();
+    let path = std::env::join_paths(own.chain(std::env::split_paths(&path))).unwrap();
+    let env = [("shell_escape", "t"), ("openout_any", "a"), ("PATH", path.to_str().unwrap())];
     let outcome =
         run_compiler_with_env(latexmk, &args.map(String::from), project, Duration::from_secs(120), None, &env)
             .unwrap_or_else(|e| panic!("{main}: failed to run latexmk: {e}"));
