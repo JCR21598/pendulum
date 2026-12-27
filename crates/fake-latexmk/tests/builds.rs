@@ -192,12 +192,12 @@ fn a_cancelled_build_ends_with_all_it_started_and_the_next_one_works() {
 }
 
 #[test]
-fn a_finished_builds_log_stays_while_later_ones_are_cancelled() {
+fn the_log_of_the_report_shown_stays_whatever_later_builds_come_to() {
     let tex = install(&FakeScenario::typo_command());
     let (_temp, dir) = project(&[("main.tex", MAIN)]);
     let app = App::open(&dir, &tex.bin_dir(), Limits::default());
-    let failed = app.build("manual");
-    assert_eq!(failed.outcome, BuildOutcome::Failed);
+    let shown = app.build("manual");
+    assert_eq!(shown.outcome, BuildOutcome::Failed);
     let log = |number: u32| {
         let args = json!({ "log": number, "offset": 0 });
         match app.call(json!({ "command": "build.readLog", "args": args })) {
@@ -205,20 +205,28 @@ fn a_finished_builds_log_stays_while_later_ones_are_cancelled() {
             other => panic!("expected the build log, got {other:?}"),
         }
     };
-    let (number, text) = log(failed.log);
-    assert!(number == failed.log && text.contains("Undefined control sequence"), "{text}");
+    let (number, text) = log(shown.log);
+    assert!(number == shown.log && text.contains("Undefined control sequence"), "{text}");
+    let start = || app.start_keeping(Some(shown.log), "manual").unwrap();
 
     tex.update_scenario(&never_ends()).unwrap();
     for _ in 0..2 {
-        let task = app.start("manual").unwrap();
+        let task = start();
         assert!(matches!(app.next(task), ProjectEvent::BuildStarted(_)));
         app.cancel(task);
         app.idle();
-        assert_eq!(log(failed.log), (failed.log, text.clone()));
+        assert_eq!(log(shown.log), (shown.log, text.clone()));
     }
+    // These finish before the core hears that the UI cancelled them. The second makes the same PDF again.
     tex.update_scenario(&FakeScenario::document()).unwrap();
+    for _ in 0..2 {
+        let late = app.finish(start());
+        assert_eq!(late.outcome, BuildOutcome::Succeeded);
+        assert_eq!(log(shown.log), (shown.log, text.clone()));
+        assert_ne!(log(late.log).1, text);
+    }
     let next = app.build("manual");
-    assert_eq!(log(failed.log).0, next.log, "a later build has finished");
+    assert_eq!(log(shown.log).0, next.log, "nothing shows it any more");
 }
 
 #[test]

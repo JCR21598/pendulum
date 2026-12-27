@@ -6,7 +6,7 @@
 //! ```text
 //! builds/<project>/
 //!   project.json            which folder it is for, written at each build
-//!   log-<n>.txt             everything a build had to say: the last one that finished, and one started since
+//!   log-<n>.txt             everything a build had to say: the latest one, and the one that is still shown
 //!   cache/                  what TeX's tools keep between builds
 //!   work/<settings>-<n>/out/ where the engine works, kept so that the next build is quick
 //!   results/<build>/        the PDF, its SyncTeX data and result.json
@@ -215,31 +215,22 @@ impl ProjectBuilds {
         self.dir.join(format!("log-{number}.txt"))
     }
 
-    /// The numbers of the logs there are. The lowest is of the last build that finished, if any did.
+    /// The numbers of the logs there are.
     fn logs(&self) -> Vec<u32> {
         let files = fs::read_dir(&self.dir).into_iter().flatten().flatten();
         let number = |name: &str| name.strip_prefix("log-")?.strip_suffix(".txt")?.parse().ok();
         files.filter_map(|file| number(file.file_name().to_str()?)).collect()
     }
 
-    /// Start the log of a new build. The last finished build's stays, as what it reported is still shown,
-    /// but not those of builds since then that were stopped.
-    fn new_log(&self) -> io::Result<(u32, File)> {
+    /// Start the log of a new build. It takes the place of all others but log number `keep`.
+    fn new_log(&self, keep: Option<u32>) -> io::Result<(u32, File)> {
         let old = self.logs();
         let number = old.iter().max().map_or(1, |last| last + 1);
         let log = File::create(self.log(number))?;
-        let finished = old.iter().min().copied();
-        for stopped in old.into_iter().filter(|&old| Some(old) != finished) {
-            let _ = fs::remove_file(self.log(stopped));
-        }
-        Ok((number, log))
-    }
-
-    /// The build with log `number` has finished, so its log takes the place of all others.
-    fn keep_log(&self, number: u32) {
-        for old in self.logs().into_iter().filter(|&old| old != number) {
+        for old in old.into_iter().filter(|&old| Some(old) != keep) {
             let _ = fs::remove_file(self.log(old));
         }
+        Ok((number, log))
     }
 
     /// Part of log number `log`, from byte `offset`. Without a number, or when a newer build has replaced
@@ -433,6 +424,8 @@ pub(crate) struct BuildRequest {
     pub main_file: Option<String>,
     pub trust: Option<TrustStore>,
     pub trigger: BuildTrigger,
+    /// As in [`crate::contract::BuildArgs`].
+    pub keep_log: Option<u32>,
     pub toolchain: ToolchainSearch,
 }
 
@@ -478,7 +471,7 @@ impl BuildRequest {
             output: work.output.clone(),
             cache: builds.dir.join("cache"),
         };
-        let (log_number, mut log) = builds.new_log().map_err(no_log)?;
+        let (log_number, mut log) = builds.new_log(self.keep_log).map_err(no_log)?;
         let limits = self.store.limits;
         let mut done = work.run(&build, &installation.tex, &sources, &limits, cancel, &log)?;
         if done.failed_on_leftovers {
@@ -533,10 +526,6 @@ impl BuildRequest {
             _ => None,
         };
         let elapsed_ms = u32::try_from(finished.elapsed.as_millis()).unwrap_or(u32::MAX);
-        if cancel.is_cancelled() && built.is_none() {
-            return Err(cancelled());
-        }
-        builds.keep_log(log_number);
         let log = log_number;
         Ok(ProjectEvent::BuildFinished(BuildReport {
             outcome,
@@ -948,22 +937,18 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let builds = ProjectBuilds { dir: dir.path().to_path_buf() };
         assert_eq!(builds.read_log(None, 0).unwrap_err().code, ErrorCode::NotFound);
-        let new = |text: &[u8]| {
-            let (number, mut log) = builds.new_log().unwrap();
-            log.write_all(text).unwrap();
-            number
-        };
-        new(&vec![b'a'; LOG_PAGE + 5]);
+        let new = |keep, text: &[u8]| builds.new_log(keep).unwrap().1.write_all(text).unwrap();
+        new(None, &vec![b'a'; LOG_PAGE + 5]);
         let first = builds.read_log(None, 0).unwrap();
         let rest = builds.read_log(Some(first.log), first.next.unwrap()).unwrap();
         assert_eq!((rest.log, &*rest.text, rest.next), (first.log, "aaaaa", None));
-        // Builds that are stopped leave it alone, and only the last of them has one too.
-        new(b"stopped");
-        let last = new(b"new");
+        // Kept however many builds there are since, of which only the latest has a log too.
+        new(Some(first.log), b"cancelled");
+        new(Some(first.log), b"new");
         assert_eq!(builds.read_log(Some(first.log), first.next.unwrap()).unwrap(), rest);
         assert_eq!(&*builds.read_log(None, 0).unwrap().text, "new");
         assert_eq!(builds.logs().len(), 2);
-        builds.keep_log(last);
+        new(None, b"new");
         let rest = builds.read_log(Some(first.log), first.next.unwrap()).unwrap();
         assert_eq!((rest.log != first.log, &*rest.text), (true, "new"));
         assert_eq!(builds.logs().len(), 1);

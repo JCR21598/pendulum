@@ -862,7 +862,7 @@ export function Workspace({ timings = AUTOSAVE_TIMINGS }: { timings?: AutosaveTi
     const unlisten = at.listen((event) => openedBuilds.heard(event));
     const stop = openedBuilds.start(openedDocuments, {
       save: () => saveForBuild(openedDocuments, at),
-      start: (task, trigger) => at.core.startBuild(task, trigger),
+      start: (task, trigger) => at.core.startBuild(task, trigger, openedBuilds.state().report?.log ?? null),
       cancel: (task) => at.core.cancelBuild(task),
       finished: ({ mainFile, built }) => {
         const info = live.current.load.status === "ready" ? live.current.load.loaded.info : null;

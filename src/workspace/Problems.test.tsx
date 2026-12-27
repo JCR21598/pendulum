@@ -185,8 +185,10 @@ it("shows the log of the build it lists, also after a later one was cancelled", 
   const p = await compiled({ ...failed(FOUND.warnings[2]!), log: 7 });
   p.platform.readBuildLog = async (log) => ({ log: log ?? 8, text: `log ${log ?? "of the cancelled build"}`, next: null });
   p.platform.build = () => new Promise(() => {});
+  const startBuild = vi.spyOn(p.platform, "startBuild");
   await compile();
   await userEvent.click(await screen.findByRole("button", { name: "Cancel" }));
+  expect(startBuild).toHaveBeenCalledWith(expect.any(Number), "manual", 7); // so the core keeps it
   await press("3");
   await userEvent.keyboard("{Enter}");
   await within(await screen.findByRole("dialog", { name: "Build Log" })).findByText("log 7");

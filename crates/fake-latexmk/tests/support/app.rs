@@ -142,8 +142,14 @@ impl App {
 
     /// Start a build, and return its task number.
     pub fn start(&self, trigger: &str) -> Result<u32, CoreError> {
+        self.start_keeping(None, trigger)
+    }
+
+    /// Start a build while the report with this log is shown.
+    pub fn start_keeping(&self, log: Option<u32>, trigger: &str) -> Result<u32, CoreError> {
         let task = self.tasks.fetch_add(1, Ordering::Relaxed) + 1;
-        self.call(json!({ "command": "build.start", "args": { "task": task, "trigger": trigger } })).map(|_| task)
+        let args = json!({ "task": task, "trigger": trigger, "keepLog": log });
+        self.call(json!({ "command": "build.start", "args": args })).map(|_| task)
     }
 
     pub fn cancel(&self, task: u32) {

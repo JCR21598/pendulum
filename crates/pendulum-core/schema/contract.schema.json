@@ -24,6 +24,15 @@
     "BuildArgs": {
       "additionalProperties": false,
       "properties": {
+        "keepLog": {
+          "description": "`log` of the [`BuildReport`] that is shown, if any. That log stays while there is no newer report to\nshow. Only the UI knows: it can have cancelled a build that finished here.",
+          "format": "uint32",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
         "task": {
           "description": "As in [`TaskArgs`].",
           "format": "uint32",
@@ -110,7 +119,7 @@
           "type": "integer"
         },
         "log": {
-          "description": "The number of its log, which is kept until a later build finishes.",
+          "description": "The number of its log. A later build replaces it, unless [`BuildArgs`] ask to keep it.",
           "format": "uint32",
           "minimum": 0,
           "type": "integer"
@@ -1987,7 +1996,7 @@
         },
         {
           "additionalProperties": false,
-          "description": "Read part of everything a build had to say: the last one that finished, or a later one.",
+          "description": "Read part of everything a build had to say: the latest one, or the one whose log was kept.",
           "properties": {
             "args": {
               "$ref": "#/$defs/LogArgs"

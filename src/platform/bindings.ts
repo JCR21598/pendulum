@@ -62,7 +62,12 @@ export type BuildArgs = {
 /**
  * As in [`TaskArgs`].
  */
-task: number, trigger: BuildTrigger, };
+task: number, trigger: BuildTrigger, 
+/**
+ * `log` of the [`BuildReport`] that is shown, if any. That log stays while there is no newer report to
+ * show. Only the UI knows: it can have cancelled a build that finished here.
+ */
+keepLog: number | null, };
 
 export type BuildTrigger = "manual" | "automatic";
 
@@ -357,7 +362,7 @@ message: string | null, diagnostics: Array<Diagnostic>,
  */
 built: BuiltPdf | null, 
 /**
- * The number of its log, which is kept until a later build finishes.
+ * The number of its log. A later build replaces it, unless [`BuildArgs`] ask to keep it.
  */
 log: number, elapsedMs: number, };
 

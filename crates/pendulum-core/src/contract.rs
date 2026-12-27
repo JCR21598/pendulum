@@ -146,7 +146,7 @@ pub enum Request {
     /// bytes. Fails with `notFound` once a newer build has replaced it.
     #[serde(rename = "build.readPdf")]
     BuildReadPdf(BuiltPdf),
-    /// Read part of everything a build had to say: the last one that finished, or a later one.
+    /// Read part of everything a build had to say: the latest one, or the one whose log was kept.
     #[serde(rename = "build.readLog")]
     BuildReadLog(LogArgs),
     /// Take part in closing the app: the host asks the UI before it closes, so unsaved changes can
@@ -213,11 +213,14 @@ pub struct TaskArgs {
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS, JsonSchema)]
-#[serde(deny_unknown_fields)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct BuildArgs {
     /// As in [`TaskArgs`].
     pub task: u32,
     pub trigger: BuildTrigger,
+    /// `log` of the [`BuildReport`] that is shown, if any. That log stays while there is no newer report to
+    /// show. Only the UI knows: it can have cancelled a build that finished here.
+    pub keep_log: Option<u32>,
 }
 
 /// Why a build was asked for.
@@ -425,7 +428,7 @@ pub struct BuildReport {
     pub diagnostics: Vec<Diagnostic>,
     /// The PDF it made, if it succeeded: the same as before if nothing in it changed.
     pub built: Option<BuiltPdf>,
-    /// The number of its log, which is kept until a later build finishes.
+    /// The number of its log. A later build replaces it, unless [`BuildArgs`] ask to keep it.
     pub log: u32,
     pub elapsed_ms: u32,
 }

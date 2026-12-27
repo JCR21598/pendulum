@@ -146,8 +146,8 @@ export function createTauriPlatform(invoke: Invoke, diagnostics: DiagnosticsMode
       async detectToolchain(task) {
         expectKind(await call({ command: "toolchain.detect", args: { task } }), "ack");
       },
-      async startBuild(task, trigger) {
-        expectKind(await call({ command: "build.start", args: { task, trigger } }), "ack");
+      async startBuild(task, trigger, keepLog) {
+        expectKind(await call({ command: "build.start", args: { task, trigger, keepLog } }), "ack");
       },
       async cancelBuild(task) {
         expectKind(await call({ command: "build.cancel", args: { task } }), "ack");
