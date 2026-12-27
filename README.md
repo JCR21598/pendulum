@@ -70,6 +70,24 @@ A project is an ordinary folder of LaTeX sources; Pendulum never moves its files
   here, the app shows the PDF next to its main file, if there is one, marked "From your project folder".
 - A build may take up to 5 minutes. See [How builds are isolated](#how-builds-are-isolated).
 
+## The PDF preview
+
+- **Pages:** the arrows and the page number above the preview turn to a page; ← and → do too, unless the page is zoomed
+  in wider than the preview. Zoom goes from 25% to 400%, or fits the width.
+- **From the source to the PDF:** **Show in PDF** (Mod+J) marks what the line under the cursor became, in included files
+  too.
+- **From the PDF to the source:** double-click the PDF (or Mod+click) to put the cursor on the line that made that text.
+  Mod+J in the preview does it for the middle of the view.
+- **Jumps are about the PDF on screen.** Lines that changed since it was compiled can be a little off until the next
+  compile. A PDF from the project folder, which wasn't compiled here, has no jumps. TeX records whole lines or
+  paragraphs, not words, and text from a generated file, such as BibTeX's bibliography, leads to the source just before
+  it on the page.
+- **If a new PDF can't be shown**, the one before it stays, with the reason above it.
+- **It works offline.** The standard fonts, the character maps for Chinese, Japanese and Korean, and the decoders for
+  JPEG 2000 and JBIG2 images come with the app, and its security policy allows no network access.
+- **Memory:** the drawn pages take 256 MiB at most. Those not looked at for longest go first, and are drawn again when
+  needed. See [docs/perf/](docs/perf/README.md#the-previews-memory-budget).
+
 ## Changes from elsewhere
 
 - **Files changed by another program show up by themselves.** Pendulum watches the project folder and everything in it.
@@ -122,6 +140,8 @@ Mod is Command (⌘) on macOS and Ctrl on Windows and Linux.
 | Mod+S, Mod+Alt+S | Save the current file, or every changed file |
 | Mod+W | Close the current tab |
 | Ctrl+Tab, Ctrl+Shift+Tab | Next or previous tab |
+| Mod+J | Show the cursor's line in the PDF or, from the preview, the source of what is in the middle of it |
+| ←, → | In the preview: previous or next page |
 | Mod+=, Mod+-, Mod+9 | In the preview: zoom in, zoom out, fit the width |
 
 ## Requirements
@@ -173,7 +193,7 @@ shows as JSON, edit a line, save, and take a screenshot. It never touches your o
 
 ```sh
 npm run qa                                   # build (if needed) and start; prints the state once it's ready
-npm run qa -- state                          # what the app shows, as JSON (add --text for file contents)
+npm run qa -- state                          # what the app shows, as JSON (add --text for file contents and the PDF page)
 npm run qa -- edit main.tex 3 "% a new line"  # replace line 3 in the editor (one past the end appends)
 npm run qa -- save                           # save every file with unsaved changes (or: save <file>)
 npm run qa -- screenshot                     # PNG in target/qa/screenshots/ (or: --out <file.png>); macOS only
@@ -188,7 +208,10 @@ npm run qa:stop
 | `state` | `--text` | The state (below). |
 | `edit` | `<file> <line> <text>` | The state after the edit. Opens and shows the file first. |
 | `save` | `[<file>]` | The state after saving. Without a file, saves every file with unsaved changes. |
-| `compile` | `--no-wait` | The state once this build has ended, whichever way: see `compile.status` below. Exits with 1 unless it succeeded. With `--no-wait`, the state once it has been asked for. |
+| `compile` | `--no-wait` | The state once this build has ended, whichever way, and its PDF is drawn: see `compile.status` below. Exits with 1 unless it succeeded. With `--no-wait`, the state once it has been asked for. |
+| `to-pdf` | `<file> <line>` | The state, with `--text`, once that line's place in the PDF is marked and drawn; `pdf.mark` says where it is. Fails with `notFound` if the PDF shows nothing of the file. |
+| `to-source` | `<page> <x> <y>` (in points from the page's top left corner) | The state once the cursor is on the source of that place: `activeFile` and `activeLine`. Fails with `notFound` if it has none in the project. |
+| `preview` | `--page <n>`, `--zoom <scale\|fit>` | The state, with `--text`, once the pages then in view are drawn. |
 | `cancel` | | The state after stopping the build under way. |
 | `open` | `<dir>`, `--main <file>` (default: the project's `pendulum.json`, else the one file that starts a document, `main.tex` or the only top-level `.tex` file) | The state once the project is on screen. Unsaved edits are dropped. |
 | `recover` | `<id> <restore\|keepBoth\|discard>` | The state after settling that entry of `recovery`. An interrupted move to the Trash is put back by any action. |
@@ -204,8 +227,8 @@ are the core's (`notFound`, `pathRejected`, …) plus `timeout`, `notRendering`,
 The app runs commands one at a time, except that `compile` and `cancel` don't wait for others or hold them up. `open` fails with `busy` while an edit, save or reload that timed out may
 still be writing to the current project.
 
-The state has `ready`, `workspace`, `error`, `activeFile`, `openFiles` (path, line count, `dirty`, `conflict`, and the
-text with `--text`), `unsavedChanges`, `recovery` (`edits` and `stranded`, each with the `id` that `recover` takes), `toolchain.status` (the search for LaTeX: `checking`, `checked` or `failed`), `compile.status`, `diagnostics`, `pdf` (status, file, page count, current page) and
+The state has `ready`, `workspace`, `error`, `activeFile`, `activeLine`, `openFiles` (path, line count, `dirty`, `conflict`, and the
+text with `--text`), `unsavedChanges`, `recovery` (`edits` and `stranded`, each with the `id` that `recover` takes), `toolchain.status` (the search for LaTeX: `checking`, `checked` or `failed`), `compile.status`, `diagnostics`, `pdf` (status, file, page count, current page, zoom, the `build` that made it, the last `mark` and, with `--text`, what is `shown`: the text of the page at the top and how much of it isn't white) and
 `window` (`visible`, `rendering`). `compile.status` is `notCompiled`, `building`, `succeeded`, `failed`, `timedOut`,
 `cancelled`, `superseded` (another build took its place) or `notRun` (a file couldn't be saved, say, or LaTeX isn't
 installed), with the reason in `compile.message`. `diagnostics` has the last build's errors and warnings. The types are `QaState` in `src/platform/bindings.ts`, generated from
@@ -279,6 +302,8 @@ belongs to (see below). The Rust core:
 - **asks the UI before closing**: on a quit or a closed window the host keeps the app open and sends the page an event;
   the page answers with `app.close` once nothing is left to save. If the page doesn't react within five seconds, a
   native dialog offers to close anyway or keep waiting. See `src-tauri/src/closing.rs`;
+- **finds places in PDFs** (`synctex.rs`): it reads the SyncTeX data of the builds it keeps by itself, with limits on its
+  size, and answers only with files of the project. The UI names a build by its number, never a path;
 - **starts processes only from an allowlist** with fixed arguments, without a shell, with a cleared environment
   (`shell_escape=f`) and a timeout. The UI cannot name a program or pass arguments. LaTeX builds also run in an
   operating-system sandbox (next section).
@@ -370,6 +395,6 @@ Known limits:
 
 | Platform | Build | Launch | Evidence |
 |---|---|---|---|
-| macOS (Apple silicon) | ✅ | ✅ | [docs/perf/2026-12-09-macos.md](docs/perf/2026-12-09-macos.md), [docs/ci/README.md](docs/ci/README.md) |
+| macOS (Apple silicon) | ✅ | ✅ | [docs/perf/2026-12-26-macos.md](docs/perf/2026-12-26-macos.md), [docs/ci/README.md](docs/ci/README.md) |
 | Windows | ✅ | ✅ | [docs/ci/README.md](docs/ci/README.md) |
 | Linux | ✅ | ✅ | [docs/ci/README.md](docs/ci/README.md) |

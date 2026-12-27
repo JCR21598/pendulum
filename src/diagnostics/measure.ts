@@ -3,9 +3,10 @@
 // That is not keypress-to-photon latency, but it is comparable across runs and platforms.
 import type { EditorState } from "@codemirror/state";
 import type { EditorView } from "@codemirror/view";
+import type { PDFDocumentProxy } from "pdfjs-dist";
 import type { ProjectPlatform } from "../platform";
 import { createEditorState } from "../workspace/EditorPane";
-import { closePdf, openPdf } from "../workspace/pdf/viewer";
+import { closePdf, openPdf, PdfViewer, PREVIEW_BUDGET_BYTES } from "../workspace/pdf/viewer";
 import type { DiagnosticsContext } from "./run";
 
 type Metrics = Record<string, number>;
@@ -25,6 +26,10 @@ const HUGE_DOC_MIN_BYTES = 6_500_000;
 const TYPING_EDITS = 200;
 const SWITCH_RUNS = 20;
 const RELOAD_RUNS = 10;
+/** Enough versions of a PDF for a leak of one page in each to show. */
+const VERSIONS = 40;
+const SETTLED_AFTER = 10;
+const MB = 1024 * 1024;
 
 let rafFired = 0;
 let rafMissed = 0;
@@ -177,8 +182,89 @@ async function measureViewer(ctx: DiagnosticsContext): Promise<Metrics> {
   // Zoom: the stretched bitmap shows on the next frame; the sharp render follows.
   metrics["pdf.zoomPreviewMs"] = await toFrame(() => viewer.zoomBy(1.2));
   metrics["pdf.zoomSharpMs"] = await viewer.renderPage(1);
+  // At the highest zoom level, where pages are largest.
+  viewer.setScale(4);
+  let most = 0;
+  for (let page = 1; page <= Math.min(12, viewer.pageCount); page++) {
+    viewer.scrollToPage(page);
+    await viewer.drawn();
+    most = Math.max(most, viewer.cachedBytes);
+  }
+  metrics["pdf.budgetMb"] = PREVIEW_BUDGET_BYTES / MB;
+  metrics["pdf.maxCachedMb"] = Math.round(most / MB);
   viewer.fitToWidth();
+  await viewer.drawn();
   return metrics;
+}
+
+/** The time between frames while `work` runs. */
+async function whileCounting(work: () => Promise<void>): Promise<number[]> {
+  const gaps: number[] = [];
+  let last = performance.now();
+  let going = true;
+  const tick = () => {
+    const now = performance.now();
+    gaps.push(now - last);
+    last = now;
+    if (going) requestAnimationFrame(tick);
+  };
+  requestAnimationFrame(tick);
+  await work();
+  going = false;
+  return gaps;
+}
+
+/**
+ * One version of the PDF after another in the same preview, each read somewhere else and in another width,
+ * as when compiling for hours. What the app takes is sampled when an event arrives (see
+ * `scripts/measure/run.mjs`), so compare that of `measure.versions.settled` and `measure.versions`.
+ */
+async function measureVersions(ctx: DiagnosticsContext, report: Report): Promise<Metrics> {
+  const container = document.createElement("div");
+  container.className = "pdf-scroll";
+  Object.assign(container.style, { position: "fixed", inset: "0 auto 0 0", width: "60vw", zIndex: "10" });
+  document.body.append(container);
+  const bytes = await ctx.core.readPdf(ctx.info.pdfFile!);
+  let viewer: PdfViewer | null = null;
+  let shown: PDFDocumentProxy | null = null;
+  const [reloads, resizes]: [number[], number[]] = [[], []];
+  let most = 0;
+  const look = () => ({ cachedMb: Math.round((viewer?.cachedBytes ?? 0) / MB), canvases: container.querySelectorAll("canvas").length });
+  const gaps = await whileCounting(async () => {
+    for (let version = 1; version <= VERSIONS; version++) {
+      const started = performance.now();
+      const doc = await openPdf(bytes);
+      const [before, last]: [PdfViewer | null, PDFDocumentProxy | null] = [viewer, shown];
+      viewer = await PdfViewer.create(container, doc, { previous: () => before, wanted: () => true });
+      shown = doc;
+      before?.destroy();
+      if (last) await closePdf(last);
+      await viewer!.drawn();
+      reloads.push(performance.now() - started);
+      viewer!.scrollToPage(((version * 7) % viewer!.pageCount) + 1);
+      await viewer!.drawn();
+      container.style.width = version % 2 ? "50vw" : "60vw";
+      const resized = performance.now();
+      await new Promise((resolve) => setTimeout(resolve, 100)); // it waits for the width to settle
+      await viewer!.drawn();
+      resizes.push(performance.now() - resized);
+      most = Math.max(most, viewer!.cachedBytes);
+      if (version === SETTLED_AFTER) await report("measure.versions.settled", look());
+    }
+  });
+  const metrics = {
+    ...stats("pdf.versions.reload", reloads),
+    ...stats("pdf.versions.resize", resizes),
+    ...stats("pdf.versions.frame", gaps),
+    "pdf.versions.maxCachedMb": Math.round(most / MB),
+    ...look(),
+  };
+  await report("measure.versions", metrics);
+  viewer!.destroy();
+  await closePdf(shown!);
+  metrics.canvases = container.querySelectorAll("canvas").length;
+  container.remove();
+  return { canvases: metrics.canvases };
 }
 
 /**
@@ -216,12 +302,18 @@ async function measureReload(ctx: DiagnosticsContext, scale: number): Promise<Me
   return { ...metrics, ...stats("ipc.readPdf", ipc) };
 }
 
-export async function measureWorkload(ctx: DiagnosticsContext): Promise<Array<[string, Metrics]>> {
+/** Tell the core about an event, which the runner takes the app's memory use at. */
+type Report = (event: string, metrics: Metrics) => Promise<void>;
+
+export async function measureWorkload(ctx: DiagnosticsContext, report: Report): Promise<void> {
   const view = ctx.editorRef.current?.view();
   if (!view) throw new Error("editor is not ready");
-  const editor = await measureEditor(ctx.core, view);
+  // First, so that memory isn't about what the others leave to be collected.
+  await report("measure.versions.closed", await measureVersions(ctx, report));
+  await report("measure.editor", await measureEditor(ctx.core, view));
   const viewer = await measureViewer(ctx);
-  const reload = await measureReload(ctx, viewer["pdf.scale"] ?? 1);
+  await report("measure.pdf", viewer);
+  await report("measure.reload", await measureReload(ctx, viewer["pdf.scale"] ?? 1));
   const env: Metrics = {
     "env.devicePixelRatio": devicePixelRatio,
     "env.offscreenCanvas": typeof OffscreenCanvas === "undefined" ? 0 : 1,
@@ -229,10 +321,5 @@ export async function measureWorkload(ctx: DiagnosticsContext): Promise<Array<[s
     "env.rafFired": rafFired,
     "env.rafMissed": rafMissed,
   };
-  return [
-    ["measure.editor", editor],
-    ["measure.pdf", viewer],
-    ["measure.reload", reload],
-    ["measure.env", env],
-  ];
+  await report("measure.env", env);
 }

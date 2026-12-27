@@ -84,3 +84,12 @@ it("draws a paper made by LaTeX without fetching anything", async () => {
   expect(fetched).toEqual([]);
   await pdf.doc.loadingTask.destroy();
 }, 30_000);
+
+it("has a security policy that lets the page reach only the app itself", async () => {
+  const config = await readFile(new URL("../../../src-tauri/tauri.conf.json", import.meta.url), "utf8");
+  const { csp } = (JSON.parse(config) as { app: { security: { csp: Record<string, string> } } }).app.security;
+  expect(csp["default-src"]).toBe("'self'");
+  // Tauri's own channel to the core, by its two names.
+  const remote = Object.values(csp).flatMap((sources) => sources.split(" ").filter((source) => /^(\*|\w+:)/.test(source)));
+  expect(new Set(remote)).toEqual(new Set(["data:", "blob:", "ipc:", "http://ipc.localhost"]));
+});
