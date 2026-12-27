@@ -33,8 +33,6 @@ use std::time::{Duration, Instant};
 use ts_rs::TS;
 #[cfg(windows)]
 use windows_sys::Win32::System::JobObjects::AssignProcessToJobObject;
-#[cfg(windows)]
-use windows_sys::Win32::System::Threading::CREATE_NO_WINDOW;
 
 /// The TeX programs the core knows how to find and run.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, TS, JsonSchema)]
