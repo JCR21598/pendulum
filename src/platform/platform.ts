@@ -3,12 +3,14 @@ import type {
   BuildTrigger,
   ErrorCode,
   FolderListing,
+  PdfPlace,
   QaReply,
   RecentProject,
   Recovery,
   RecoveryWrite,
   SessionEvent,
   SettingsUpdate,
+  SourcePlace,
   TextFile,
   WorkspaceInfo,
   WrittenFile,
@@ -114,6 +116,17 @@ export interface ProjectPlatform {
   cancelBuild(task: number): Promise<void>;
   /** The PDF of the build with this number. Fails with `notFound` once a newer one has replaced it. */
   readBuiltPdf(build: number): Promise<Uint8Array>;
+  /**
+   * Where the PDF of that build shows line `line` of a source file, or what is closest to it; `null` if
+   * nothing in the PDF is from that file. Fails with `notFound` like `readBuiltPdf`, and for a PDF that
+   * was made without SyncTeX data.
+   */
+  findInPdf(build: number, path: string, line: number): Promise<PdfPlace | null>;
+  /**
+   * The source line that made what is at `x`, `y` on a page of that build's PDF, or closest to it; `null`
+   * if that is from no file of the project. In points from the top left corner. Fails like `findInPdf`.
+   */
+  findInSource(build: number, page: number, x: number, y: number): Promise<SourcePlace | null>;
   /**
    * Everything the last build printed, in parts: the one that starts at `offset` of log number `log`, or the
    * first one for `null`. When a newer build has replaced that log, it is the first part of the new one.

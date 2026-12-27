@@ -155,6 +155,12 @@ export function createTauriPlatform(invoke: Invoke, diagnostics: DiagnosticsMode
       async readBuiltPdf(build) {
         return expectPdf(await call({ command: "build.readPdf", args: { build } }));
       },
+      async findInPdf(build, path, line) {
+        return expectKind(await call({ command: "synctex.forward", args: { build, path, line } }), "pdfPlace").data;
+      },
+      async findInSource(build, page, x, y) {
+        return expectKind(await call({ command: "synctex.reverse", args: { build, page, x, y } }), "sourcePlace").data;
+      },
       async readBuildLog(log, offset) {
         return expectKind(await call({ command: "build.readLog", args: { log, offset } }), "buildLog").data;
       },

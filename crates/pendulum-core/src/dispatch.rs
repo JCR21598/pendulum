@@ -15,6 +15,7 @@ use crate::recovery::RecoveryStore;
 use crate::scope::Scope;
 use crate::session::{Background, EventSink, Session, Task, TaskKind};
 use crate::settings::{self, ProjectSettings, SETTINGS_FILE, SettingsUpdate};
+use crate::synctex;
 use crate::toolchain;
 use crate::trust::TrustStore;
 use crate::watch::{Folders, watch};
@@ -497,6 +498,19 @@ impl Core {
             Request::BuildReadLog(args) => {
                 let project = self.project_in(session)?;
                 json(Response::BuildLog(self.build_store()?.project(&project.sources).read_log(args.log, args.offset)?))
+            }
+            Request::SynctexForward(args) => {
+                let project = self.project_in(session)?;
+                let synctex = self.build_store()?.project(&project.sources).synctex(args.build)?;
+                let path = project.sources.canonical_path(&args.path)?;
+                let is_file = |name: &str| synctex::project_file(&project.sources, name).as_ref() == Some(&path);
+                json(Response::PdfPlace(synctex.find_source(is_file, args.line)))
+            }
+            Request::SynctexReverse(args) => {
+                let project = self.project_in(session)?;
+                let synctex = self.build_store()?.project(&project.sources).synctex(args.build)?;
+                let source = |name: &str| synctex::project_file(&project.sources, name);
+                json(Response::SourcePlace(synctex.find_place(args.page, args.x, args.y, source)))
             }
             Request::AppClose(args) => {
                 let sink = self

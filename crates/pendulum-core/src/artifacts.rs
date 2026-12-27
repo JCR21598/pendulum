@@ -4,9 +4,9 @@
 
 use crate::contract::{
     BuildArgs, BuildLog, BuildOutcome, BuildReport, BuildStart, BuildTrigger, BuiltPdf, CloseArgs, CloseStep, CopyArgs,
-    DiagnosticsReport, FileArgs, FolderEntry, FolderListing, IdArgs, LogArgs, MoveArgs, ProjectArgs, ProjectChanges,
-    ProjectEvent, Recovery, Request, Response, SessionEvent, TaskArgs, TextFile, ToolchainProgress, TrustArgs,
-    WorkspaceInfo, WrittenFile,
+    DiagnosticsReport, FileArgs, FolderEntry, FolderListing, ForwardArgs, IdArgs, LogArgs, MoveArgs, ProjectArgs,
+    ProjectChanges, ProjectEvent, Recovery, Request, Response, ReverseArgs, SessionEvent, TaskArgs, TextFile,
+    ToolchainProgress, TrustArgs, WorkspaceInfo, WrittenFile,
 };
 use crate::diagnostics::Diagnostic;
 use crate::error::{CoreError, ErrorCode};
@@ -20,6 +20,7 @@ use crate::recent::RecentProject;
 use crate::recovery::{DiskState, RecoveryEdit, RecoveryWrite};
 use crate::scope::{EntryKind, StrandedEntry};
 use crate::settings::{Bibliography, Engine, ProjectSettings, SettingsIssue, SettingsUpdate};
+use crate::synctex::{PdfPlace, SourcePlace};
 use crate::toolchain::{
     Distribution, DistributionKind, Severity, ToolState, ToolStatus, ToolchainIssue, ToolchainStatus,
 };
@@ -45,6 +46,8 @@ pub fn typescript_bindings() -> String {
         BuildArgs::decl(&cfg),
         BuildTrigger::decl(&cfg),
         LogArgs::decl(&cfg),
+        ForwardArgs::decl(&cfg),
+        ReverseArgs::decl(&cfg),
         BuiltPdf::decl(&cfg),
         SettingsUpdate::decl(&cfg),
         CloseArgs::decl(&cfg),
@@ -82,6 +85,8 @@ pub fn typescript_bindings() -> String {
         BuildOutcome::decl(&cfg),
         Diagnostic::decl(&cfg),
         BuildLog::decl(&cfg),
+        PdfPlace::decl(&cfg),
+        SourcePlace::decl(&cfg),
         ProjectChanges::decl(&cfg),
         CoreError::decl(&cfg),
         ErrorCode::decl(&cfg),

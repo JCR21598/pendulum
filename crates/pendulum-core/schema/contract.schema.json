@@ -536,6 +536,33 @@
       ],
       "type": "object"
     },
+    "ForwardArgs": {
+      "additionalProperties": false,
+      "properties": {
+        "build": {
+          "description": "The build that made the PDF, as in [`BuiltPdf`].",
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "line": {
+          "description": "1-based.",
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "path": {
+          "description": "The source file, project-relative.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "build",
+        "path",
+        "line"
+      ],
+      "type": "object"
+    },
     "IdArgs": {
       "additionalProperties": false,
       "properties": {
@@ -588,6 +615,42 @@
       "required": [
         "from",
         "to"
+      ],
+      "type": "object"
+    },
+    "PdfPlace": {
+      "description": "A place in a PDF, in points (1/72 inch) from the top left corner of the page as TeX made it.",
+      "properties": {
+        "height": {
+          "format": "double",
+          "type": "number"
+        },
+        "page": {
+          "description": "1-based.",
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "width": {
+          "format": "double",
+          "type": "number"
+        },
+        "x": {
+          "description": "The line of text, formula or the like that the source line made (the first one, if several).",
+          "format": "double",
+          "type": "number"
+        },
+        "y": {
+          "format": "double",
+          "type": "number"
+        }
+      },
+      "required": [
+        "page",
+        "x",
+        "y",
+        "width",
+        "height"
       ],
       "type": "object"
     },
@@ -1980,6 +2043,42 @@
         },
         {
           "additionalProperties": false,
+          "description": "Where a line of a source file is in the PDF a build made. The reply is `null` when nothing in the PDF\ncomes from that file, and otherwise the place closest to it. Fails with `notFound` like\n`build.readPdf`, and when the build made no SyncTeX data.",
+          "properties": {
+            "args": {
+              "$ref": "#/$defs/ForwardArgs"
+            },
+            "command": {
+              "const": "synctex.forward",
+              "type": "string"
+            }
+          },
+          "required": [
+            "command",
+            "args"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "Which line of a source file made what is at a place in the PDF a build made, or closest to it. The\nreply is `null` when that is nothing in the project. Fails like `synctex.forward`.",
+          "properties": {
+            "args": {
+              "$ref": "#/$defs/ReverseArgs"
+            },
+            "command": {
+              "const": "synctex.reverse",
+              "type": "string"
+            }
+          },
+          "required": [
+            "command",
+            "args"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
           "description": "Read part of everything the last build had to say.",
           "properties": {
             "args": {
@@ -2172,6 +2271,52 @@
           "type": "object"
         },
         {
+          "properties": {
+            "data": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/PdfPlace"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "kind": {
+              "const": "pdfPlace",
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind",
+            "data"
+          ],
+          "type": "object"
+        },
+        {
+          "properties": {
+            "data": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/SourcePlace"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "kind": {
+              "const": "sourcePlace",
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind",
+            "data"
+          ],
+          "type": "object"
+        },
+        {
           "description": "The user closed the folder picker without choosing a folder.",
           "properties": {
             "kind": {
@@ -2197,6 +2342,39 @@
           "type": "object"
         }
       ]
+    },
+    "ReverseArgs": {
+      "additionalProperties": false,
+      "properties": {
+        "build": {
+          "description": "The build that made the PDF, as in [`BuiltPdf`].",
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "page": {
+          "description": "1-based.",
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "x": {
+          "description": "In points (1/72 inch) from the top left corner of the page.",
+          "format": "double",
+          "type": "number"
+        },
+        "y": {
+          "format": "double",
+          "type": "number"
+        }
+      },
+      "required": [
+        "build",
+        "page",
+        "x",
+        "y"
+      ],
+      "type": "object"
     },
     "SessionEvent": {
       "description": "What the core tells the UI about background work, unasked. It says which session the work belongs\nto, and which task of it; none is sent once the session has ended or the task was replaced, but\none may still be on its way then, so the UI looks too.",
@@ -2290,6 +2468,26 @@
           "type": "string"
         }
       ]
+    },
+    "SourcePlace": {
+      "description": "A line of a source file.",
+      "properties": {
+        "line": {
+          "description": "1-based. The file can have become shorter since the PDF was made.",
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "path": {
+          "description": "Project-relative and canonical, as `file.readText` names it.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "path",
+        "line"
+      ],
+      "type": "object"
     },
     "StrandedEntry": {
       "description": "An entry that was on its way to the Trash when the app was interrupted: see\n[`Scope::trash_entry`].",

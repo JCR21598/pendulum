@@ -2400,6 +2400,7 @@ version = "0.1.0"
 dependencies = [
  "cap-fs-ext",
  "cap-std",
+ "flate2",
  "libc",
  "notify",
  "schemars 1.2.3",

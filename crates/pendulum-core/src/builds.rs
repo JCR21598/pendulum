@@ -37,6 +37,7 @@ use crate::sandbox::{End, Finished, Limits, plain_path, random_name};
 use crate::scope::Scope;
 use crate::session::Task;
 use crate::settings::{self, Bibliography, ProjectSettings};
+use crate::synctex::SyncTex;
 use crate::toolchain::{Severity, Toolchain, detect};
 use crate::trust::TrustStore;
 use cap_std::ambient_authority;
@@ -209,6 +210,17 @@ impl ProjectBuilds {
         let note = self.note(build).ok_or_else(gone)?;
         let scope = Scope::new(self.result(build)).map_err(|_| gone())?;
         read_pdf(&scope, &note.pdf, MAX_PDF_BYTES)
+    }
+
+    /// Which source lines made what in the PDF of build number `build`.
+    pub fn synctex(&self, build: u32) -> Result<SyncTex, CoreError> {
+        let gone = || CoreError::new(ErrorCode::NotFound, "that build's PDF was replaced by a newer one");
+        let note = self.note(build).ok_or_else(gone)?;
+        let name = note.synctex.ok_or_else(|| {
+            CoreError::new(ErrorCode::NotFound, "this PDF has no SyncTeX data: the document turns it off")
+        })?;
+        let scope = Scope::new(self.result(build)).map_err(|_| gone())?;
+        SyncTex::read(&read_bytes(&scope, &name, MAX_PDF_BYTES)?)
     }
 
     fn log(&self, number: u32) -> PathBuf {

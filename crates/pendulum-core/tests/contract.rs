@@ -195,6 +195,18 @@ fn accepts_the_project_and_structure_commands() {
 }
 
 #[test]
+fn checks_places_in_sources_and_pdfs() {
+    let forward = |path: &str, line: i64| json!({ "command": "synctex.forward", "args": { "build": 1, "path": path, "line": line } });
+    let reverse =
+        |page: i64| json!({ "command": "synctex.reverse", "args": { "build": 1, "page": page, "x": 1.5, "y": -2 } });
+    parse_request(forward("chapters/capítulo 1.tex", 1)).unwrap();
+    parse_request(reverse(1)).unwrap();
+    for bad in [forward("", 1), forward("main.tex", 0), forward("main.tex", -1), reverse(0), reverse(-1)] {
+        assert_eq!(code_of(bad.clone()), ErrorCode::InvalidRequest, "{bad}");
+    }
+}
+
+#[test]
 fn rejects_malformed_project_and_structure_commands() {
     for value in [
         json!({ "command": "file.create", "args": { "path": "" } }),
