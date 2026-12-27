@@ -17,12 +17,12 @@ export interface QaTarget {
   compile(wait: boolean): Promise<QaState>;
   /** Stop the build under way. */
   cancelCompile(): void;
-  /** Open a file with the cursor on a 1-based line, and show that in the PDF. */
-  showInPdf(path: string, line: number): Promise<void>;
-  /** Put the cursor on the source of what is at a place in the PDF, in points from the page's top left corner. */
-  showInSource(point: QaPointArgs): Promise<void>;
-  /** Turn to a page of the preview, and zoom it. Resolves once that is drawn. */
-  preview(view: QaPreviewArgs): Promise<void>;
+  /** Open a file with the cursor on a 1-based line, and show that in the PDF. Resolves to a state in which it is in view. */
+  showInPdf(path: string, line: number): Promise<QaState>;
+  /** Put the cursor on the source of what is at a place in the PDF, in points from the page's top left corner. Resolves to a state in which it is there. */
+  showInSource(point: QaPointArgs): Promise<QaState>;
+  /** Turn to a page of the preview, and zoom it. Resolves to the state once that is drawn. */
+  preview(view: QaPreviewArgs): Promise<QaState>;
   /** Load the workspace again and wait until it is ready. */
   reload(): Promise<void>;
 }
@@ -61,14 +61,11 @@ export async function runQaCommand(target: QaTarget, command: QaUiCommand): Prom
       target.cancelCompile();
       return target.state(false);
     case "showInPdf":
-      await target.showInPdf(command.args.path, command.args.line);
-      return target.state(true);
+      return target.showInPdf(command.args.path, command.args.line);
     case "showInSource":
-      await target.showInSource(command.args);
-      return target.state(false);
+      return target.showInSource(command.args);
     case "preview":
-      await target.preview(command.args);
-      return target.state(true);
+      return target.preview(command.args);
     case "reload":
       await target.reload();
       return target.state(false);

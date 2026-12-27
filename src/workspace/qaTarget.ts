@@ -112,8 +112,8 @@ export function workspaceQaTarget(parts: WorkspaceParts): QaTarget {
     return shown.viewer;
   };
 
-  /** Do something to the preview and wait until that is drawn, again if a newer version of the PDF takes its place. */
-  const drawnAfter = async (session: ProjectSession, act: (shown: ShownPdf["viewer"]) => Promise<void> | void) => {
+  /** Do something to the preview, and resolve to the state once that is drawn. Again if a newer version of the PDF takes its place. */
+  const drawnAfter = async (session: ProjectSession, act: (shown: ShownPdf["viewer"]) => Promise<void> | void): Promise<QaState> => {
     const started = performance.now();
     for (;;) {
       const shown = viewer();
@@ -121,12 +121,13 @@ export function workspaceQaTarget(parts: WorkspaceParts): QaTarget {
       await shown.drawn();
       await new Promise((resolve) => setTimeout(resolve)); // a version that is ready takes its place first
       check(session);
-      if (parts.shownPdf()?.viewer === shown) {
-        const { problem } = shown;
-        if (problem) throw new PlatformError("io", `Page ${problem.page} could not be drawn: ${problem.message}`);
-        return shown;
-      }
+      const { problem } = shown;
+      if (problem && parts.shownPdf()?.viewer === shown) throw new PlatformError("io", `Page ${problem.page} could not be drawn: ${problem.message}`);
+      const state = await target.state(true);
+      check(session);
+      if (state.ready && parts.shownPdf()?.viewer === shown) return state;
       if (performance.now() - started > RELOAD_TIMEOUT_MS) throw new PlatformError("io", "The PDF keeps changing.");
+      await new Promise((resolve) => setTimeout(resolve, 20));
     }
   };
 
@@ -288,14 +289,17 @@ export function workspaceQaTarget(parts: WorkspaceParts): QaTarget {
       if (view && view.state === documents.state(path)) view.dispatch(spec);
       else documents.replace(path, documents.state(path).update(spec).state);
       let place: PdfPlace | null = null;
-      const { mark } = await drawnAfter(session, async () => {
+      const state = await drawnAfter(session, async () => {
         place = await parts.jump.current.toPdf(path, line);
         check(session);
         if (!place) throw new PlatformError("notFound", `The PDF on screen doesn't show line ${line} of ${path}.`);
       });
+      // Checked in the state that is the answer, since other jumps can happen until then.
+      const { mark } = state.pdf;
       const same = (["page", "x", "y", "width", "height"] as const).every((part) => mark?.[part] === place?.[part]);
       if (mark && !same) throw new PlatformError("io", "Another place in the PDF was shown meanwhile.");
       if (!mark?.inView) throw new PlatformError("io", "The place in the PDF did not come into view.");
+      return state;
     },
 
     async showInSource(point) {
@@ -304,11 +308,17 @@ export function workspaceQaTarget(parts: WorkspaceParts): QaTarget {
       const place = await parts.jump.current.toSource(point);
       check(session);
       if (!place) throw new PlatformError("notFound", "What is there in the PDF on screen has no source in the project.");
+      const state = await target.state(false);
+      check(session);
+      if (state.activeFile !== place.path || state.activeLine !== place.line) {
+        throw new PlatformError("io", "Another place in the source was shown meanwhile.");
+      }
+      return state;
     },
 
     async preview({ page, zoom }) {
       const { session } = loaded();
-      await drawnAfter(session, (shown) => {
+      return drawnAfter(session, (shown) => {
         if (page !== null && (page < 1 || page > shown.pageCount)) {
           throw new PlatformError("invalidRequest", `The PDF has ${shown.pageCount} pages; there is no page ${page}.`);
         }

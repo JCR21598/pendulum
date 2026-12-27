@@ -359,6 +359,40 @@ describe("QA bridge", () => {
     expect((await first).error).toMatchObject({ code: "io", message: "Another place in the PDF was shown meanwhile." });
   });
 
+  it("doesn't answer a jump with a state that is of a later one", async () => {
+    const places = [1, 5].map((page) => ({ page, x: 72, y: 144, width: 200, height: 10 }));
+    let line = 3;
+    const { send, readyState } = qaPlatform({
+      findInPdf: async (_build, _path, at) => places[at - 1]!,
+      findInSource: async () => ({ path: "main.tex", line }),
+    });
+    await readyState();
+    await send({ command: "compile", args: { wait: true } });
+    viewer.reveal.mockImplementation((place) => {
+      viewer.mark = { ...place, inView: true };
+      return true;
+    });
+    // The text of the page is read after the first place is drawn, and the user goes elsewhere meanwhile.
+    viewer.textOf.mockImplementationOnce(async () => {
+      viewer.mark = { ...places[1]!, inView: true };
+      return "";
+    });
+    const there = await send({ command: "showInPdf", args: { path: "main.tex", line: 1 } });
+    expect(there.error).toMatchObject({ code: "io", message: "Another place in the PDF was shown meanwhile." });
+
+    const frames: FrameRequestCallback[] = [];
+    const frame = window.requestAnimationFrame;
+    vi.stubGlobal("requestAnimationFrame", (callback: FrameRequestCallback) => frames.push(callback));
+    const back = send({ command: "showInSource", args: { page: 5, x: 80, y: 150 } });
+    await waitFor(() => expect(frames.length).toBeGreaterThan(0));
+    await act(() => new Promise((resolve) => setTimeout(resolve, 20)));
+    vi.stubGlobal("requestAnimationFrame", frame);
+    line = 2;
+    expect((await send({ command: "showInSource", args: { page: 5, x: 80, y: 150 } })).state!.activeLine).toBe(2);
+    frames.forEach((callback) => callback(0));
+    expect((await back).error).toMatchObject({ code: "io", message: "Another place in the source was shown meanwhile." });
+  });
+
   it("turns the page of the version on screen when that is another one by the time it is drawn", async () => {
     const { send, readyState } = qaPlatform();
     await readyState();
