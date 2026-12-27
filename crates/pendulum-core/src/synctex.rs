@@ -16,7 +16,7 @@ use crate::scope::Scope;
 use flate2::read::GzDecoder;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::io::Read;
 use std::path::Path;
 use ts_rs::TS;
@@ -240,6 +240,10 @@ impl SyncTex {
                 }
             }
         }
+        // What the last line added.
+        if records > limit || read.files.len() > MAX_FILES {
+            return Err(too_much());
+        }
         read.scale = unit * magnification / 1000.0 / SP_PER_POINT;
         Ok(read)
     }
@@ -269,7 +273,7 @@ impl SyncTex {
     /// line that made nothing, such as a comment, counts as the closest one that did. `None` when nothing
     /// in the PDF comes from that file.
     pub fn find_source(&self, is_file: impl Fn(&str) -> bool, line: u32) -> Option<PdfPlace> {
-        let files: Vec<u32> = self.files.iter().filter(|(_, name)| is_file(name)).map(|(&file, _)| file).collect();
+        let files: HashSet<u32> = self.files.iter().filter(|(_, name)| is_file(name)).map(|(&file, _)| file).collect();
         if files.is_empty() {
             return None;
         }
@@ -611,8 +615,14 @@ Count:9
         assert_eq!(code(&nested(1, 100), 102), None);
         assert_eq!(code(&nested(1, 100), 50), Some(ErrorCode::FileTooLarge));
         assert_eq!(code(&"{1\n}1\n".repeat(100), 50), Some(ErrorCode::FileTooLarge), "empty pages");
-        let files: String = (0..=MAX_FILES + 1).map(|i| format!("Input:{i}:{i}.tex\n")).collect();
-        assert_eq!(code(&files, MAX_RECORDS), Some(ErrorCode::FileTooLarge));
+        let files = |count: usize| -> String { (0..count).map(|i| format!("Input:{i}:{i}.tex\n")).collect() };
+        assert_eq!(code(&files(MAX_FILES), MAX_RECORDS), None);
+        assert_eq!(code(&files(MAX_FILES + 1), MAX_RECORDS), Some(ErrorCode::FileTooLarge), "at the end too");
+        assert_eq!(
+            code(files(MAX_FILES + 1).trim_end(), MAX_RECORDS),
+            Some(ErrorCode::FileTooLarge),
+            "without a last line break"
+        );
     }
 
     /// The work for one lookup grows with the records, and not also with how deep they are.
@@ -621,6 +631,19 @@ Count:9
         let read = SyncTex::read(nested(MAX_DEPTH, 400_000).as_bytes()).unwrap();
         let started = std::time::Instant::now();
         assert_eq!(read.find_place(1, 1.0, 1.0, |_| None), None);
+        assert_eq!(read.find_source(|_| true, 1).unwrap().page, 1);
+        assert!(started.elapsed().as_secs() < 5, "{:?}", started.elapsed());
+    }
+
+    /// A file can be listed under many numbers. Looking through them for each record would take minutes here.
+    #[test]
+    fn a_file_with_many_numbers_is_searched_in_one_pass() {
+        let files: String = (0..MAX_FILES).map(|i| format!("Input:{i}:/p/./main.tex\n")).collect();
+        let words = "x4294967295,7:100,100\n".repeat(400_000);
+        let read =
+            SyncTex::read(format!("SyncTeX Version:1\n{files}{{1\n(1,1:0,100:1000,100,0\n{words})\n}}1\n").as_bytes())
+                .unwrap();
+        let started = std::time::Instant::now();
         assert_eq!(read.find_source(|_| true, 1).unwrap().page, 1);
         assert!(started.elapsed().as_secs() < 5, "{:?}", started.elapsed());
     }
