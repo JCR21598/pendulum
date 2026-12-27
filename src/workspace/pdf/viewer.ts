@@ -110,8 +110,14 @@ interface PageSlot {
   canvas: HTMLCanvasElement | null;
   /** What it was drawn at. Until it is drawn anew at the current scale, it is shown stretched. */
   renderedScale: number | null;
-  /** Scale at which the last render failed, and why; the pump won't retry until the scale changes. */
-  failed: { scale: number; message: string } | null;
+  /**
+   * Scale at which the last render failed, and why; the pump won't retry until the scale changes. Without
+   * enough memory it wasn't even tried, so then it is as soon as there is.
+   */
+  failed: { scale: number; message: string; tried: boolean } | null;
+  /** How often it was drawn, and how long that took the last time. */
+  draws: number;
+  drawMs: number;
   task: RenderTask | null;
 }
 
@@ -177,7 +183,7 @@ export class PdfViewer {
       element.setAttribute("aria-label", pageLabel(index, pages.length));
       this.#pagesEl.append(element);
       const viewport = page.getViewport({ scale: 1 });
-      return { index, page, viewport, element, canvas: null, renderedScale: null, failed: null, task: null };
+      return { index, page, viewport, element, canvas: null, renderedScale: null, failed: null, draws: 0, drawMs: 0, task: null };
     });
   }
 
@@ -382,11 +388,18 @@ export class PdfViewer {
     while (this.#pumping) await this.#pumping;
   }
 
-  /** Render one page at the current scale now (cache hits return 0). Used by measurement runs. */
+  /**
+   * Render one page at the current scale now. Resolves how long that took, also if it was on its way
+   * already, or 0 if it was drawn. Used by measurement runs.
+   */
   renderPage(pageNumber: number): Promise<number> {
     const slot = this.#slots[pageNumber - 1];
     if (!slot) return Promise.reject(new RangeError(`no page ${pageNumber}`));
-    return this.#shared.inTurn(() => this.#draw(slot));
+    const { draws } = slot;
+    return this.#shared.inTurn(async () => {
+      await this.#draw(slot);
+      return slot.draws === draws ? 0 : slot.drawMs;
+    });
   }
 
   /** Drop every cached bitmap so the next renders start cold. Used by measurement runs. */
@@ -549,7 +562,8 @@ export class PdfViewer {
   }
 
   #stale(pages: Iterable<number>): PageSlot[] {
-    return [...pages].map((i) => this.#slots[i]!).filter((slot) => slot.failed?.scale !== this.#scale && !this.#isDrawn(slot));
+    const canTry = (slot: PageSlot) => slot.failed?.scale !== this.#scale || (!slot.failed.tried && this.#hasRoom(slot));
+    return [...pages].map((i) => this.#slots[i]!).filter((slot) => canTry(slot) && !this.#isDrawn(slot));
   }
 
   /** What a page's bitmap takes at most, for how many pages are near the view. In steps, so that it seldom changes. */
@@ -640,7 +654,7 @@ export class PdfViewer {
     } catch (error) {
       if (canvas) releaseCanvas(canvas);
       // A render cancelled by a scale change is expected; the pump renders at the new scale.
-      if (!isCancellation(error) && !this.#destroyed) this.#setFailed(slot, { scale, message: messageOf(error) });
+      if (!isCancellation(error) && !this.#destroyed) this.#setFailed(slot, { scale, message: messageOf(error), tried: canvas !== null });
       throw error;
     } finally {
       slot.task = null;
@@ -656,7 +670,9 @@ export class PdfViewer {
     slot.canvas = canvas;
     slot.renderedScale = scale;
     this.#cache.touch(slot.index, bytesOf(canvas));
-    return performance.now() - started;
+    slot.draws++;
+    slot.drawMs = performance.now() - started;
+    return slot.drawMs;
   }
 
   #setFailed(slot: PageSlot, failed: PageSlot["failed"]) {

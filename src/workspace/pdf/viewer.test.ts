@@ -445,6 +445,40 @@ describe("PdfViewer memory", () => {
     expect(Math.min(...widths)).toBeGreaterThan(1000);
   });
 
+  it("draws a page that there was no memory for once there is", async () => {
+    vi.stubGlobal("devicePixelRatio", 2);
+    Object.assign(size, { width: 900, height: 1150 });
+    let fail = false;
+    const viewer = await open(fakeDocument(12, async (page) => {
+      if (fail && page <= 4) throw new Error("broken font");
+    }).doc);
+    viewer.setScale(4);
+    for (const page of [1, 2, 3, 4]) {
+      viewer.scrollToPage(page);
+      await viewer.drawn();
+    }
+    fail = true;
+    viewer.scrollToPage(1);
+    viewer.setScale(0.25); // the large bitmaps of the first four have to stay
+    await viewer.drawn();
+    expect(viewer.problem).not.toBeNull();
+    viewer.scrollToPage(12);
+    await viewer.drawn();
+    expect(drawnPages()).toEqual(expect.arrayContaining([5, 6, 7, 8, 9, 10, 11, 12]));
+    expect(pages()[4]!.dataset.problem).toBeUndefined();
+  });
+
+  it("tells how long a page took to draw, also when that was under way", async () => {
+    const viewer = await open(fakeDocument(20, () => new Promise((resolve) => setTimeout(resolve, 3))).doc);
+    await viewer.drawn();
+    viewer.clearCache();
+    for (let page = 1; page <= viewer.pageCount; page++) {
+      viewer.scrollToPage(page);
+      expect(await viewer.renderPage(page)).toBeGreaterThan(0);
+    }
+    expect(await viewer.renderPage(viewer.pageCount)).toBe(0);
+  });
+
   it("never blanks a page in view or exceeds the budget, whatever happens in whatever order", async () => {
     const bitmaps = countBitmaps();
     let seed = 1;
