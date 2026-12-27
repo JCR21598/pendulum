@@ -52,12 +52,13 @@ so `tex` and `tex/downloads` have to be real folders.
 | The user cancels, or the app or computer stops while downloading | Nothing counts as installed. **Resume Installation** downloads only the rest. After 30 days the kept files are deleted. |
 | A file has another checksum | It is deleted and downloaded from another site. |
 | Setup is cancelled, crashes or a program doesn't answer | The half-made folder is deleted, now or when the app starts next. An older installation stays in use. |
-| The app or computer stops while a package is added | The app finishes that when it starts next, before anything is built with it. If a download is missing by then, Compile Settings offers to finish. |
+| The app or computer stops while a package is added, or adding it fails | This LaTeX isn't used until that is finished, not even to check its programs. The app does that when it starts next if every download is still there and right. If not, Compile Settings offers to finish. |
 | The disk is full or the folder can't be written | It says so. What was downloaded is kept. |
 | Files of the installation, or the list of packages, are gone | It is shown as damaged and can be installed again. |
-| `managed.json` is damaged | Nothing counts as installed and nothing is deleted, until LaTeX is installed again. |
+| `managed.json` is damaged | Nothing counts as installed and nothing is deleted, not even when asked to, until LaTeX is installed again. |
 | `managed.json` is from a newer version of the app | This version changes nothing. |
-| A lock can't be taken, for example because the disk has none | Nothing is installed, changed or deleted, and it says why. |
+| A lock can't be taken, for example because the disk has none | Nothing is installed, changed, deleted or used, and it says why. |
+| Something of the user's is in the place of a file or folder of the app's | It stays, and the app says what to move away. |
 | Another Pendulum window works on it or builds with it | Only one works on it at a time. Deleting waits 10 seconds for a running build, then asks to try again later. |
 
 `tex/setup.log` has what TeX Live's programs printed last. The unit tests in `managed/tests.rs` play these through with a small
