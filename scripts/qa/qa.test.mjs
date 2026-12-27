@@ -9,6 +9,7 @@ import os from "node:os";
 import { basename, delimiter, join, resolve } from "node:path";
 import { after, before, describe, it } from "node:test";
 import { fileURLToPath } from "node:url";
+import { needsAssets } from "../../src/test/makePdf.ts";
 import { build, command, kill, start, stop } from "./qa.mjs";
 
 const ROOT = resolve(fileURLToPath(import.meta.url), "../../..");
@@ -161,7 +162,7 @@ async function withPath(dir, work) {
 before(() => build({ quiet: true }));
 
 after(async () => {
-  for (const home of [undefined, ...["close-window", "close-quit", "clean-window", "clean-quit", "crash", "sessions", "disk", "owner", "second", "compile", "automatic"].map((n) => join(scratch, n)), join(scratch, "other"), join(scratch, "idle"), join(scratch, "offscreen")]) {
+  for (const home of [undefined, ...["close-window", "close-quit", "clean-window", "clean-quit", "crash", "sessions", "disk", "owner", "second", "compile", "automatic", "preview", "assets", "real-latex"].map((n) => join(scratch, n)), join(scratch, "other"), join(scratch, "idle"), join(scratch, "offscreen")]) {
     await as(home ?? join(ROOT, "target", "qa"), "cleanup", () => stop()).catch(() => {});
   }
   rmSync(scratch, { recursive: true, force: true });
@@ -323,6 +324,137 @@ describe("QA mode", () => {
         assert.equal((await replaced).compile.status, "superseded");
         assert.deepEqual([newer.compile.status, newer.pdf.pages], ["succeeded", 3]);
         await until("the replaced build has ended", () => !alive(second));
+      } finally {
+        await stop();
+      }
+    });
+  });
+
+  it("shows the document as last edited, where the reader was, and goes between it and its sources", async () => {
+    const latex = fakeLatex(join(scratch, "latex-preview"));
+    latex.plays({ typesets: true });
+    const project = join(scratch, "Vorschau übung");
+    const nested = "Kapitel eins/Einführung (1).tex";
+    mkdirSync(join(project, "Kapitel eins"), { recursive: true });
+    writeFileSync(join(project, nested), "\\section{Eins}\nEins\n\nZwei mit Umlaut: ü\n");
+    const chapters = Array.from({ length: 8 }, (_, i) => `Page ${i + 1} starts\n${"More of it\n".repeat(20)}`);
+    const main = ["\\begin{document}", "MARKER", chapters.join("\\newpage\n"), `\\input{${nested}}`, "\\end{document}"].join("\n");
+    writeFileSync(join(project, "main.tex"), main);
+    const compile = () => command("compile", { wait: true });
+    const page = async () => (await command("state", { text: true })).pdf;
+    await as(join(scratch, "preview"), "qa-test/preview", async () => {
+      await withPath(latex.dir, () => start({ build: false, project }));
+      try {
+        // Every answer is about the build that was asked for, not the one on screen before it.
+        for (const [build, marker] of [[1, "Quokka-4711"], [2, "Numbat-0815"], [3, "Bilby-1234"]]) {
+          await command("edit", { path: "main.tex", line: 2, text: marker });
+          const { compile: result, pdf } = await compile();
+          assert.deepEqual([result.status, pdf.status, pdf.build, pdf.pages], ["succeeded", "ready", build, 8]);
+          const { shown } = await page();
+          assert.match(shown.text, new RegExp(`^${marker}\n`));
+          assert.ok(shown.ink > 0.001, `the page isn't blank (${shown.ink})`);
+        }
+
+        const turned = await command("preview", { page: 5, zoom: 1.5 });
+        assert.deepEqual([turned.pdf.currentPage, turned.pdf.zoom], [5, 1.5]);
+        assert.match(turned.pdf.shown.text, /^Page 5 starts/);
+        assert.ok(turned.pdf.shown.ink > 0.001);
+        await command("edit", { path: "main.tex", line: 2, text: "Again" });
+        const { pdf } = await compile();
+        assert.deepEqual([pdf.build, pdf.currentPage, pdf.zoom], [4, 5, 1.5], "it opens where the reader was");
+
+        const { activeFile, activeLine, pdf: marked } = await command("showInPdf", { path: nested, line: 4 });
+        assert.deepEqual([activeFile, activeLine, marked.currentPage], [nested, 4, 8]);
+        const { mark, shown } = marked;
+        assert.deepEqual([mark.page, mark.inView], [8, true]);
+        assert.match(shown.text, /Zwei mit Umlaut: ü/);
+        // The last of the page's lines, each 20 points below the one before.
+        const lines = shown.text.trim().split("\n").length;
+        assert.ok(Math.abs(mark.y + mark.height - (72 + 20 * lines + 3)) < 1, JSON.stringify({ mark, lines }));
+
+        await command("showInPdf", { path: "main.tex", line: 2 });
+        const back = await command("showInSource", { page: 8, x: mark.x + 5, y: mark.y + 5 });
+        assert.deepEqual([back.activeFile, back.activeLine], [nested, 4]);
+        assert.deepEqual((await command("showInSource", { page: 1, x: 80, y: 90 })).activeLine, 2);
+        await assert.rejects(command("showInPdf", { path: "main.tex", line: 9999 }), { code: "invalidRequest" });
+
+        // What can't be shown leaves the last PDF that could, and it still leads to its source.
+        latex.plays({ output_files: { "main.pdf": "%PDF-1.4\nxref\n0 0\ntrailer<<>>\nstartxref\n9\n%%EOF\n" } });
+        const broken = await compile();
+        assert.deepEqual([broken.compile.status, broken.pdf.status, broken.pdf.pages], ["succeeded", "error", 8]);
+        assert.equal(broken.pdf.build, 4);
+        assert.ok(broken.pdf.message);
+        assert.match((await command("preview", { page: 3, zoom: null })).pdf.shown.text, /^Page 3 starts/);
+        latex.plays({ typesets: true });
+        const fixed = await compile();
+        assert.deepEqual([fixed.pdf.status, fixed.pdf.build, fixed.pdf.currentPage, fixed.pdf.message], ["ready", 6, 3, null]);
+      } finally {
+        await stop();
+      }
+    });
+  });
+
+  it("draws PDFs that need the fonts, character maps and image decoders that come with the app", async () => {
+    const latex = fakeLatex(join(scratch, "latex-assets"));
+    latex.plays({ output_files: { "main.pdf": Buffer.from(needsAssets()).toString("latin1") } });
+    const project = join(scratch, "assets-project");
+    mkdirSync(project);
+    writeFileSync(join(project, "main.tex"), "one\n");
+    await as(join(scratch, "assets"), "qa-test/assets", async () => {
+      await withPath(latex.dir, () => start({ build: false, project }));
+      try {
+        assert.equal((await command("compile", { wait: true })).pdf.pages, 4);
+        const shows = async (page) => (await command("preview", { page, zoom: 4 })).pdf.shown;
+        const [font, characters] = [await shows(1), await shows(2)];
+        assert.deepEqual([font.text, characters.text], ["Offline", "日本語"]);
+        assert.ok(font.ink > 0.02, `Helvetica is drawn (${font.ink})`);
+        for (const [page, format] of [[3, "JPEG 2000"], [4, "JBIG2"]]) {
+          const { ink } = await shows(page);
+          assert.ok(Math.abs(ink - 0.5) < 0.02, `half of the ${format} image is black (${ink})`);
+        }
+      } finally {
+        await stop();
+      }
+    });
+  });
+
+  // `PENDULUM_REQUIRE_TEX=1 npm run test:qa`, with what `fixtures/test-projects` needs installed.
+  it("builds, turns and searches real documents", { skip: !process.env.PENDULUM_REQUIRE_TEX }, async () => {
+    const [thesis, special] = ["thesis", "special-names"].map((name) => {
+      const project = join(scratch, `real ${name}`);
+      cpSync(join(ROOT, "fixtures/test-projects", name), project, { recursive: true });
+      return project;
+    });
+    await as(join(scratch, "real-latex"), "qa-test/real-latex", async () => {
+      await start({ build: false, project: special });
+      try {
+        const accented = "chapters/capítulo 1.tex";
+        assert.equal((await command("compile", { wait: true })).pdf.status, "ready");
+        const there = await command("showInPdf", { path: accented, line: 1 });
+        assert.deepEqual([there.pdf.mark.page, there.pdf.mark.inView], [1, true]);
+        const { x, y, height } = there.pdf.mark;
+        const back = await command("showInSource", { page: 1, x: x + 60, y: y + height / 2 });
+        assert.deepEqual([back.activeFile, back.activeLine], [accented, 1]);
+
+        await command("open", { dir: thesis, main: "main-bibtex.tex" });
+        const marker = "Quokka-4711 lives here.";
+        const chapter = "chapters/04-part/sub/s01.tex";
+        const { openFiles } = await command("showInPdf", { path: chapter, line: 3 }).catch(() => command("state", { text: true }));
+        assert.ok(openFiles.some(({ path }) => path === chapter));
+        const { lines } = openFiles.find(({ path }) => path === chapter);
+        await command("edit", { path: chapter, line: lines, text: `\n${marker}` });
+        const { compile: result, pdf } = await command("compile", { wait: true });
+        assert.equal(result.status, "succeeded", result.message);
+        assert.ok(pdf.pages > 170);
+        for (const [page, zoom] of [[90, 0], [pdf.pages, 0.5], [2, 2]]) {
+          const { shown, ...at } = (await command("preview", { page, zoom })).pdf;
+          assert.ok(at.currentPage === page || page === pdf.pages, `${at.currentPage} is ${page}`);
+          assert.ok(shown.ink > 0.001 && shown.text.length > 20, `page ${page} is drawn (${shown.ink})`);
+        }
+        const found = (await command("showInPdf", { path: chapter, line: lines + 1 })).pdf;
+        assert.ok(found.mark.inView && found.mark.page > 50, JSON.stringify(found.mark));
+        const { shown } = (await command("preview", { page: found.mark.page, zoom: null })).pdf;
+        assert.ok(shown.text.includes("Quokka-4711"), shown.text);
       } finally {
         await stop();
       }

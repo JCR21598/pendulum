@@ -345,6 +345,24 @@ fn places_in_a_pdf_and_its_sources_lead_to_each_other() {
     assert!(error.message.contains("no SyncTeX data"), "{error}");
 }
 
+/// The fake engine that the checks of the whole app rely on.
+#[test]
+fn a_typeset_document_leads_to_its_lines() {
+    let nested = "Kapitel eins/Einführung.tex";
+    let main = format!("\\begin{{document}}\nFirst\n\\newpage\nSecond\n\\input{{{nested}}}\n\\end{{document}}\n");
+    let (_temp, dir) = project(&[("main.tex", &main), (nested, "Eins\n\nZwei (ü)\n")]);
+    let tex = install(&FakeScenario { typesets: true, ..FakeScenario::version_only("4.87-fake") });
+    let app = App::open(&dir, &tex.bin_dir(), Limits::default());
+    let build = published(&app, &app.build("manual"));
+    for (path, line, page, y) in
+        [("main.tex", 2, 1, 92.0), ("main.tex", 4, 2, 92.0), (nested, 1, 2, 112.0), (nested, 3, 2, 132.0)]
+    {
+        let place = app.forward(build, path, line).unwrap().unwrap();
+        assert_eq!((place.page, (place.y + 9.0).round()), (page, y), "{path}:{line}");
+        assert_eq!(app.reverse(build, page, 80.0, y - 4.0), Ok(Some((path.to_string(), line))));
+    }
+}
+
 /// However often a build starts over, it has one time limit and one log.
 #[test]
 fn starting_over_counts_towards_the_same_limit_and_log() {
