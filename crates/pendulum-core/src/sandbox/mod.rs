@@ -37,7 +37,7 @@ pub(crate) mod unix;
 #[cfg(not(any(target_os = "macos", target_os = "linux", windows)))]
 mod unsupported;
 #[cfg(windows)]
-pub(crate) mod windows;
+mod windows;
 
 #[cfg(target_os = "linux")]
 use linux as platform;
@@ -47,6 +47,8 @@ use macos as platform;
 use unsupported as platform;
 #[cfg(windows)]
 use windows as platform;
+#[cfg(windows)]
+pub(crate) use windows::{Guarded, job_that_ends_with_the_app};
 
 /// One of the protections a build needs from the operating system.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

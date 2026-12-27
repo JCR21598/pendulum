@@ -19,7 +19,7 @@ use crate::sandbox;
 #[cfg(unix)]
 use crate::sandbox::unix::Guarded;
 #[cfg(windows)]
-use crate::sandbox::windows::{Guarded, job_that_ends_with_the_app};
+use crate::sandbox::{Guarded, job_that_ends_with_the_app};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use std::io::Read;
