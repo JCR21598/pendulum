@@ -69,7 +69,10 @@ pub fn claim(dir: &Path, kind: &str) -> Result<String, CoreError> {
 /// Delete a folder that is the app's. Does nothing with any other.
 pub fn delete(dir: &Path, name: &str) -> Result<(), CoreError> {
     if owned(dir).contains(name) {
-        remove(&dir.join(name)).map_err(|e| disk(&e))?;
+        let folder = dir.join(name);
+        let there = fs::symlink_metadata(&folder).is_ok_and(|entry| entry.is_dir());
+        // Links in it are deleted, not followed.
+        if there { fs::remove_dir_all(&folder) } else { remove_file(&folder) }.map_err(|e| disk(&e))?;
         change(dir, |folders| folders.remove(name))?;
     }
     Ok(())
@@ -77,7 +80,7 @@ pub fn delete(dir: &Path, name: &str) -> Result<(), CoreError> {
 
 /// Delete the list, once nothing is on it.
 pub fn forget(dir: &Path) -> Result<(), CoreError> {
-    if owned(dir).is_empty() { remove(&dir.join(LIST_FILE)).map_err(|e| disk(&e)) } else { Ok(()) }
+    if owned(dir).is_empty() { remove_file(&dir.join(LIST_FILE)).map_err(|e| disk(&e)) } else { Ok(()) }
 }
 
 fn change(dir: &Path, change: impl FnOnce(&mut BTreeSet<String>) -> bool) -> Result<(), CoreError> {
@@ -120,12 +123,16 @@ pub fn downloads(dir: &Path) -> Vec<PathBuf> {
         .collect()
 }
 
-/// Delete a file or folder, if it is there. Links in it are deleted, not followed.
-pub fn remove(path: &Path) -> io::Result<()> {
+/// Delete a file of the app's, or a link in its place, if there is one. A folder there is someone else's: it
+/// stays, and is an error ([`ErrorKind::IsADirectory`]).
+pub fn remove_file(path: &Path) -> io::Result<()> {
     match fs::symlink_metadata(path) {
         Err(e) if e.kind() == ErrorKind::NotFound => Ok(()),
         Err(e) => Err(e),
-        Ok(entry) if entry.is_dir() => fs::remove_dir_all(path),
+        Ok(entry) if entry.is_dir() => {
+            let name = path.file_name().unwrap_or_default().display();
+            Err(io::Error::new(ErrorKind::IsADirectory, format!("a folder is in the place of its file {name}")))
+        }
         Ok(_) => fs::remove_file(path),
     }
 }

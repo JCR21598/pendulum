@@ -478,9 +478,8 @@ impl Core {
                 let settings = settings::load(&project.sources, project.config.main_file.as_deref());
                 let search = project.config.toolchain.clone();
                 let (builds, managed) = (self.builds.clone(), self.managed.clone());
-                let work = move |task: &Task| {
-                    Ok(detect_toolchain(task, search, &settings, builds.as_deref(), managed.as_deref()))
-                };
+                let work =
+                    move |task: &Task| detect_toolchain(task, search, &settings, builds.as_deref(), managed.as_deref());
                 project.session.start(TaskKind::Toolchain, args.task, work)?;
                 json(Response::Ack)
             }
@@ -591,20 +590,16 @@ fn detect_toolchain(
     settings: &ProjectSettings,
     builds: Option<&BuildStore>,
     managed: Option<&ManagedTex>,
-) -> ProjectEvent {
+) -> Result<ProjectEvent, CoreError> {
     search.cancel = task.cancel_token().clone();
-    // One that can't be used now is reported as it is found.
-    let used = managed.map(|managed| (managed.use_in(&search), managed));
-    let _tex_stays = used.map(|(used, managed)| match used {
-        Ok((found, stays)) => {
+    let _tex_stays = match managed {
+        Some(managed) => {
+            let (found, stays) = managed.use_in(&search)?;
             search = found;
             Some(stays)
         }
-        Err(_) => {
-            search = managed.search(&search);
-            None
-        }
-    });
+        None => None,
+    };
     let found = toolchain::detect_with(&search, &|checked, total| {
         task.send(ProjectEvent::ToolchainProgress(ToolchainProgress { checked, total }));
     });
@@ -623,7 +618,7 @@ fn detect_toolchain(
             && managed.is_available()
             && (status.isolated || sandbox::check_until(search.cancel.flag()).is_ok());
     }
-    ProjectEvent::ToolchainDetected(status)
+    Ok(ProjectEvent::ToolchainDetected(status))
 }
 
 /// The main file, at its real location, if `pendulum.json` names it (rather than it being the

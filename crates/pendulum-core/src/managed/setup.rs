@@ -7,7 +7,7 @@
 
 use super::database::{Database, SCHEME};
 use super::download::{cancelled, disk, hex, kept_at, sha512};
-use super::folders::remove;
+use super::folders::remove_file;
 use super::snapshot::{RemoteFile, Snapshot};
 use crate::error::{CoreError, ErrorCode};
 use crate::process::{CancelToken, run_setup};
@@ -253,7 +253,7 @@ impl Setup<'_> {
         set("TEXLIVE_INSTALL_NO_WELCOME", "1".into());
 
         // Not through a link, if someone put one there.
-        let fresh = remove(self.log).and_then(|()| File::create_new(self.log));
+        let fresh = remove_file(self.log).and_then(|()| File::create_new(self.log));
         let mut log = fresh.map_err(|e| disk(&e))?;
         let mut heard = |line: &str| {
             let _ = writeln!(log, "{line}");

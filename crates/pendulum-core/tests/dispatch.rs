@@ -185,6 +185,47 @@ fn the_apps_own_tex_is_suggested_where_there_is_no_other() {
     assert_eq!((status.managed, status.managed_helps), (false, expected));
 }
 
+/// Its programs may be half replaced then, so they aren't even asked for their version.
+#[test]
+fn the_apps_own_tex_is_not_checked_while_it_cannot_be_relied_on() {
+    let Some(platform) = pendulum_core::managed::snapshot::platform() else { return };
+    for (adding, unusable_lock) in [(json!([]), true), (json!(["units"]), false)] {
+        let (f, data) = (fixture(), tempfile::tempdir().unwrap());
+        let tex = data.path().join("tex");
+        let programs = tex.join("2025-1/bin").join(platform);
+        fs::create_dir_all(&programs).unwrap();
+        let ran = data.path().join("ran");
+        for name in ["pdflatex", "pdflatex.exe"] {
+            let program = programs.join(name);
+            fs::write(&program, format!("#!/bin/sh\ntouch '{}'\n", ran.display())).unwrap();
+            #[cfg(unix)]
+            fs::set_permissions(&program, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
+        }
+        let record = json!({
+            "version": 1, "snapshot": "one", "release": "2025", "platform": platform, "databaseSha512": "",
+            "folder": "2025-1", "added": [], "adding": adding, "packages": [], "diskBytes": 1,
+        });
+        fs::write(tex.join("managed.json"), record.to_string()).unwrap();
+        fs::write(tex.join("folders.json"), json!({ "version": 1, "folders": ["2025-1"] }).to_string()).unwrap();
+        if unusable_lock {
+            fs::create_dir(tex.join("in-use.lock")).unwrap(); // which can't be opened as a file
+        }
+        let managed = ManagedTex::new(data.path());
+        assert!(managed.status().installed.is_some());
+
+        let (tx, events) = std::sync::mpsc::channel();
+        let tx = Mutex::new(tx);
+        let core = Core::new(f.config.clone())
+            .unwrap()
+            .with_managed_tex(managed)
+            .with_events(Box::new(move |event| tx.lock().unwrap().send(event.clone()).unwrap()));
+        send(&core, json!({ "command": "toolchain.detect", "args": { "task": 1 } })).unwrap();
+        let event = events.recv_timeout(Duration::from_secs(60)).unwrap().event;
+        assert!(matches!(event, ProjectEvent::ToolchainFailed(_)), "{event:?}");
+        assert!(!ran.exists());
+    }
+}
+
 #[test]
 fn diagnostics_are_forbidden_unless_a_sink_is_installed() {
     let report = json!({ "command": "diagnostics.report", "args": { "event": "ready", "metrics": { "x": 1.0 } } });

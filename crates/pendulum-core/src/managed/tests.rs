@@ -551,6 +551,55 @@ END
     }
 
     #[test]
+    fn a_list_of_packages_behind_a_link_is_neither_read_nor_deleted() {
+        let fake = Fake::new("basic", "units");
+        let tex = fake.tex();
+        tex.install().unwrap();
+        done(&tex);
+        // Damaged, and wanted by all that looks for packages.
+        let (downloads, theirs) = (fake.dir().join("downloads"), fake.data.path().join("Theirs"));
+        fs::rename(&downloads, &theirs).unwrap();
+        std::os::unix::fs::symlink(&theirs, &downloads).unwrap();
+        let list = kept_at(&theirs, &fake.snapshot.database);
+        fs::write(&list, "Mine").unwrap();
+        let record: Record = appdata::read(&fake.dir(), RECORD_FILE).unwrap();
+        tex.save(&Record { adding: vec!["units".into()], ..record }).unwrap();
+        let tex = fake.tex();
+        tex.tidy();
+        assert!(!tex.is_working() && tex.status().installed.unwrap().damaged);
+        assert!(tex.find_packages(&["units.sty".into()]).unwrap_err().message.contains("is a link"));
+        assert!(tex.add_packages(vec!["units".into()]).unwrap_err().message.contains("is a link"));
+        assert_eq!(fs::read_to_string(&list).unwrap(), "Mine");
+        tex.remove().unwrap();
+        assert_eq!(wait(&tex).problem, None);
+        assert!(list.is_file() && downloads.is_symlink());
+    }
+
+    #[test]
+    fn a_folder_in_the_place_of_a_file_is_left_alone() {
+        let fake = Fake::new("basic", "units");
+        let tex = fake.tex();
+        let notes = fake.dir().join(SETUP_LOG).join("notes.txt");
+        fs::create_dir_all(notes.parent().unwrap()).unwrap();
+        fs::write(&notes, "Mine").unwrap();
+        tex.install().unwrap();
+        assert!(wait(&tex).problem.unwrap().message.contains("setup.log"));
+        assert_eq!((fake.trees(), folders::owned(&fake.dir()).len()), (vec![], 0));
+        tex.remove().unwrap();
+        assert_eq!(wait(&tex).problem, None);
+        assert_eq!(fs::read_to_string(&notes).unwrap(), "Mine");
+
+        // The same for a download.
+        let downloads = tempfile::tempdir().unwrap();
+        let file = remote("one", b"one");
+        let part = kept_at(downloads.path(), &file).with_added_extension("part");
+        fs::create_dir_all(part.join("notes")).unwrap();
+        let server = Server::new([("one".into(), b"one".to_vec())]);
+        assert!(fetch(&[&server], downloads.path(), &[file], &CancelToken::default()).0.is_err());
+        assert!(part.join("notes").is_dir());
+    }
+
+    #[test]
     fn a_record_that_cannot_be_understood_costs_nothing() {
         let fake = Fake::new("basic", "units");
         let tex = fake.tex();
@@ -569,7 +618,11 @@ END
         tex.tidy();
         let status = tex.status();
         assert!(status.installed.is_none() && status.problem.unwrap().message.contains("damaged"));
+        assert!(tex.remove().unwrap_err().message.contains("damaged"));
+        // Nor when it gets damaged after that was asked for.
+        assert!(tex.do_remove().unwrap_err().message.contains("damaged"));
         assert_eq!(fake.trees(), ["2025-1"]);
+        assert!(path.is_file());
         tex.install().unwrap();
         done(&tex);
         assert_eq!(fake.trees(), ["2025-2"]);
@@ -606,7 +659,7 @@ END
         tex.install().unwrap();
         done(&tex);
         let instead = |lock: &str| {
-            remove(&fake.dir().join(lock)).unwrap();
+            remove_file(&fake.dir().join(lock)).unwrap();
             fs::create_dir(fake.dir().join(lock)).unwrap(); // which can't be opened as a file
         };
         instead(USE_LOCK);
@@ -666,6 +719,7 @@ END
         let status = wait(&tex);
         assert_eq!(status.finished.map(|finished| finished.outcome), Some(ManagedTexOutcome::Cancelled));
         assert_eq!(status.installed.unwrap().unfinished, [""; 0], "nothing was changed yet");
+        assert_eq!(folders::owned(&fake.dir()).len(), 1, "setup's own files are gone");
 
         tex.add_packages(vec!["units".into()]).unwrap();
         until("it waits for the build", || step() == Some((ManagedTexStep::Waiting, true)));
@@ -687,6 +741,9 @@ END
         assert!(tex.shut_down(Duration::from_secs(20)));
         let installed = tex.status().installed.unwrap();
         assert_eq!((installed.unfinished, installed.packages), (vec!["units".to_string()], 2));
+        assert_eq!(folders::owned(&fake.dir()).len(), 1, "setup's own files are gone");
+        // Nothing runs what may be half there.
+        assert!(tex.use_in(&nowhere).unwrap_err().message.contains("adding units to it was interrupted"));
 
         // The next one goes on by itself, as long as it has everything. The same release, but it goes on.
         (fake.server, fake.snapshot) = Fake::release("one", "basic", "units");
@@ -706,9 +763,15 @@ END
         }
         let packed = &lock(&fake.server.site).files["tlpkg/texlive.tlpdb.xz"].clone();
         fs::write(kept_at(&downloads, &fake.snapshot.database), packed).unwrap();
+        let units = kept_at(&downloads, &remote(&archives[0].0, archives[0].1));
+        fs::write(&units, "unitz").unwrap();
+        tex.tidy();
+        assert!(!tex.is_working(), "one of them is another file");
+        fs::write(&units, "units").unwrap();
         tex.tidy();
         let installed = done(&tex);
         assert_eq!((installed.unfinished, installed.packages), (vec![], 4));
+        assert!(tex.use_in(&nowhere).is_ok());
         assert_eq!(fake.server.asked(), [""; 0]);
     }
 
