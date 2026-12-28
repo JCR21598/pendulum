@@ -7,7 +7,7 @@ Each report lists its machine, its raw JSONL and the issues it found. Budgets fr
 | Report | Platform | Notes |
 |---|---|---|
 | [2026-12-09-macos.md](2026-12-09-macos.md) | macOS 26.6, Apple M3 Pro | First measurements after the Tauri bootstrap; includes screenshots ([initial](2026-12-09-macos-initial.jpg), [after keyboard resizing and zoom](2026-12-09-macos-keyboard.jpg)) |
-| [2026-12-26-macos.md](2026-12-26-macos.md) | macOS (Darwin 25.6.0), Apple M3 Pro | The PDF preview: byte budget, 40 reloads and resizes |
+| [2026-12-28-macos.md](2026-12-28-macos.md) | macOS (Darwin 25.6.0), Apple M3 Pro | The PDF preview: byte budget, 40 reloads and resizes |
 
 ## The preview's memory budget
 

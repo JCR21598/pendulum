@@ -396,6 +396,6 @@ Known limits:
 
 | Platform | Build | Launch | Evidence |
 |---|---|---|---|
-| macOS (Apple silicon) | ✅ | ✅ | [docs/perf/2026-12-26-macos.md](docs/perf/2026-12-26-macos.md), [docs/ci/README.md](docs/ci/README.md) |
+| macOS (Apple silicon) | ✅ | ✅ | [docs/perf/2026-12-28-macos.md](docs/perf/2026-12-28-macos.md), [docs/ci/README.md](docs/ci/README.md) |
 | Windows | ✅ | ✅ | [docs/ci/README.md](docs/ci/README.md) |
 | Linux | ✅ | ✅ | [docs/ci/README.md](docs/ci/README.md) |
