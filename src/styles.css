@@ -224,6 +224,39 @@ body {
   font-size: 12.5px;
 }
 
+/* A tab that can't be closed. */
+.tab-button:last-child {
+  padding-right: 12px;
+}
+
+.tab-count {
+  min-width: 16px;
+  padding: 0 5px;
+  border-radius: 8px;
+  background: var(--selected);
+  font-size: 11px;
+  line-height: 16px;
+  text-align: center;
+  color: var(--warn);
+}
+
+.tab-count-error {
+  color: var(--danger);
+}
+
+/* The PDF and the problems, one on top of the other. */
+.preview-panels {
+  flex: 1;
+  display: grid;
+  grid-template: minmax(0, 1fr) / minmax(0, 1fr);
+  min-height: 0;
+}
+
+.preview-panels > * {
+  grid-area: 1 / 1;
+  min-height: 0;
+}
+
 .tab-button:focus-visible {
   outline-offset: -3px;
 }
@@ -363,11 +396,6 @@ kbd {
   width: 6px;
   background: var(--border);
   transition: background 0.1s;
-}
-
-.divider-row {
-  width: auto;
-  height: 6px;
 }
 
 .divider:hover,
@@ -647,14 +675,10 @@ button.danger:focus-visible,
 
 /* What the last build found. */
 
-.problems-title {
-  flex: none;
-}
-
 .problems-build {
+  flex: 1;
   min-width: 0;
-  overflow: hidden;
-  text-overflow: ellipsis;
+  white-space: normal;
 }
 
 .problems {
@@ -676,8 +700,9 @@ button.danger:focus-visible,
 
 .problem-main {
   display: flex;
+  flex-wrap: wrap;
   align-items: baseline;
-  gap: 8px;
+  gap: 2px 8px;
   width: 100%;
   padding: 4px 12px;
   border: none;
@@ -709,10 +734,11 @@ button.danger:focus-visible,
   overflow-wrap: anywhere;
 }
 
+/* Below the message, which needs the width of the pane. */
 .problem-place {
-  max-width: 45%;
+  flex-basis: 100%;
+  padding-left: 22px;
   overflow-wrap: anywhere;
-  text-align: right;
   font-size: 12px;
   color: var(--accent);
 }
@@ -724,6 +750,10 @@ button.danger:focus-visible,
   padding: 0 12px 4px 34px;
   font-size: 12px;
   color: var(--text-muted);
+}
+
+.problem-others .link-button {
+  padding: 0;
 }
 
 /* Problems in pendulum.json, and the status bar. */

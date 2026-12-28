@@ -29,10 +29,10 @@ afterEach(() => {
 async function openOn(userAgent: string) {
   vi.spyOn(navigator, "userAgent", "get").mockReturnValue(userAgent);
   vi.resetModules();
-  const { editor, item, openWorkspace } = await import("../test/workspace");
+  const { editor, fileTabs, item, openWorkspace } = await import("../test/workspace");
   await openWorkspace(fakeProject({ "main.tex": "Hello\n" }));
   const preview = await screen.findByRole("region", { name: "PDF preview, 1 pages" });
-  return { files: await item("main.tex"), tab: screen.getByRole("tab"), source: await editor("main.tex"), preview };
+  return { files: await item("main.tex"), tab: fileTabs()[0]!, source: await editor("main.tex"), preview };
 }
 
 describe.each([

@@ -142,7 +142,7 @@ describe("editing workspace", () => {
       await openWorkspace(project());
       (await editor("main.tex")).focus();
       await userEvent.keyboard(`${mod}w${modUp}`);
-      await waitFor(() => expect(screen.queryByRole("tablist")).toBeNull());
+      await waitFor(() => expect(screen.queryByRole("tablist", { name: "Open files" })).toBeNull());
       expect(screen.getByText(/choose a file in files to edit it/i)).toBeTruthy();
     });
   });

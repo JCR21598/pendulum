@@ -8,15 +8,19 @@ export const useBuildState = (builds: Builds) => useSyncExternalStore(builds.sub
 
 export const isRunning = ({ status }: BuildState) => status === "saving" || status === "building";
 
-const count = (n: number, what: string) => `${n} ${what}${n === 1 ? "" : "s"}`;
+export const count = (n: number, what: string) => `${n} ${what}${n === 1 ? "" : "s"}`;
+
+export function tally({ diagnostics }: BuildReport): { errors: number; warnings: number } {
+  const errors = diagnostics.filter((d) => d.severity === "error").length;
+  return { errors, warnings: diagnostics.length - errors };
+}
 
 /** How a build went, and whether that needs attention. */
-export function describeReport({ outcome, diagnostics, elapsedMs }: BuildReport): [text: string, tone: string] {
-  const errors = diagnostics.filter((d) => d.severity === "error").length;
-  const warnings = diagnostics.length - errors;
-  switch (outcome) {
+export function describeReport(report: BuildReport): [text: string, tone: string] {
+  const { errors, warnings } = tally(report);
+  switch (report.outcome) {
     case "succeeded":
-      return [`Compiled in ${(elapsedMs / 1000).toFixed(1)} s${warnings > 0 ? ` · ${count(warnings, "warning")}` : ""}`, "badge-ok"];
+      return [`Compiled in ${(report.elapsedMs / 1000).toFixed(1)} s${warnings > 0 ? ` · ${count(warnings, "warning")}` : ""}`, "badge-ok"];
     case "failed":
       return [errors > 0 ? `Compile failed: ${count(errors, "error")}` : "Compile failed", "badge-warn"];
     case "timedOut":

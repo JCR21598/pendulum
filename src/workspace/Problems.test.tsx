@@ -7,6 +7,9 @@ import type { BuildReport, Diagnostic } from "../platform";
 import { sampleBuild } from "../test/fakePlatform";
 import { type FakeProject, fakeProject } from "../test/fakeProject";
 import { editor, editorView, item, mod, modUp, openWorkspace, typeInEditor } from "../test/workspace";
+import { Builds } from "./builds";
+import { loadPdf } from "./pdf/viewer";
+import { tabAfter } from "./PreviewPane";
 
 vi.mock("./pdf/viewer", () => ({
   loadPdf: vi.fn(() => ({ promise: Promise.resolve({ numPages: 1 }), destroy: vi.fn(async () => {}) })),
@@ -58,7 +61,10 @@ async function compiled(report: BuildReport): Promise<FakeProject> {
 }
 const compile = () => userEvent.click(screen.getByRole("button", { name: "Compile" }));
 const press = (key: string) => userEvent.keyboard(`${mod}${key}${modUp}`);
-const pane = () => screen.findByRole("region", { name: "Problems" });
+const pane = () => screen.findByRole("tabpanel", { name: /^Problems/ });
+const pdf = () => screen.findByRole("region", { name: "PDF preview, 1 pages" });
+/** The tab shown next to the source. */
+const shown = () => within(screen.getByRole("tablist", { name: "Preview" })).getByRole("tab", { selected: true }).textContent;
 const listed = async () => within(await pane()).getAllByRole("listitem").map((item) => item.textContent);
 const headline = async () => (await pane()).querySelector(".problems-build")!.textContent;
 /** The line the cursor is on, once the editor shows `path` and has the focus. */
@@ -115,9 +121,58 @@ it("is one stop for Tab, and part of the round that F6 makes", async () => {
   await userEvent.keyboard("{Shift>}{F6}{/Shift}");
   expect(document.activeElement).toBe(buttons[1]);
 
-  await userEvent.click(screen.getByRole("button", { name: "Close problems" }));
-  expect(screen.queryByRole("region", { name: "Problems" })).toBeNull();
-  expect(document.activeElement).toBe(await editor("main.tex"));
+  // It takes the PDF's place in that round, and hands it back.
+  await press("2");
+  expect(document.activeElement).toBe(await pdf());
+  expect(screen.queryByRole("tabpanel", { name: /^Problems/ })).toBeNull();
+  await userEvent.keyboard("{F6}");
+  expect(document.activeElement).toBe(await item("main.tex"));
+  await userEvent.keyboard("{Shift>}{F6}{/Shift}");
+  expect(document.activeElement).toBe(await pdf());
+});
+
+it("shares a pane with the PDF, as tabs", async () => {
+  await compiled(sampleBuild({ diagnostics: FOUND.warnings }));
+  expect(shown()).toBe("PDF"); // there is a PDF to look at
+  await waitFor(() => expect(loadPdf).toHaveBeenCalledTimes(2)); // the project's own, and the one built
+  // Not a real click: in jsdom (no layout), the resizable panel library takes the focus on those.
+  act(() => screen.getByRole("tab", { name: "Problems, 3 warnings" }).focus());
+  await userEvent.keyboard("{Enter}");
+  expect(await listed()).toHaveLength(2);
+  expect(screen.queryByRole("region", { name: /^PDF preview/ })).toBeNull();
+  await userEvent.keyboard("{ArrowRight}");
+  expect(document.activeElement).toBe(screen.getByRole("tab", { name: "PDF", selected: true }));
+  await pdf();
+  await userEvent.keyboard("{End}");
+  expect(document.activeElement).toBe(screen.getByRole("tab", { name: /^Problems/, selected: true }));
+  // Only hidden meanwhile, so it keeps its place.
+  expect(loadPdf).toHaveBeenCalledTimes(2);
+});
+
+it("takes the PDF's place when a build fails, until the project compiles again", async () => {
+  const p = await openWorkspace(fakeProject(FILES, { build: async () => failed(FOUND.syntax, FOUND.bibliography) }));
+  await press("1");
+  await press("{Enter}");
+  await waitFor(() => expect(shown()).toBe("Problems2, 2 errors"));
+  expect(document.activeElement).toBe(await editor("main.tex")); // typing goes on
+  await press("3");
+  p.platform.build = async () => sampleBuild();
+  await press("{Enter}");
+  await waitFor(() => expect(shown()).toBe("PDF"));
+  // The focus was in the list, which is hidden now.
+  expect(document.activeElement).toBe(await pdf());
+});
+
+it.each([
+  { build: "failed", trigger: "manual", hasPdf: true, before: null, tab: "problems" },
+  { build: "timedOut", trigger: "manual", hasPdf: true, before: "succeeded", tab: "problems" },
+  { build: "failed", trigger: "automatic", hasPdf: true, before: "succeeded", tab: null },
+  { build: "failed", trigger: "automatic", hasPdf: false, before: null, tab: "problems" },
+  { build: "succeeded", trigger: "automatic", hasPdf: true, before: "failed", tab: "pdf" },
+  { build: "succeeded", trigger: "manual", hasPdf: true, before: "succeeded", tab: null }, // its warnings may be on screen
+] as const)("after a build that $build ($trigger, PDF: $hasPdf, before: $before) shows: $tab", ({ build, trigger, hasPdf, before, tab }) => {
+  const state = { ...new Builds().state(), trigger, report: before && sampleBuild({ outcome: before }) };
+  expect(tabAfter(sampleBuild({ outcome: build }), state, hasPdf)).toBe(tab);
 });
 
 it("says which build the problems are of, and replaces them when a newer one finishes", async () => {
@@ -142,9 +197,10 @@ it("says which build the problems are of, and replaces them when a newer one fin
   await waitFor(async () => expect(await headline()).toMatch(/^Compiling/));
   await press("3");
   await act(async () => finish(sampleBuild()));
+  await press("3");
   await within(await pane()).findByText("No problems found.");
   expect(await headline()).toMatch(/^main\.tex · Compiled in 1\.2 s · /);
-  // What had the focus is gone, but the pane still has it, and hands it to what comes next.
+  // Without anything to choose the pane has the focus itself, and hands it to what comes next.
   expect((await pane()).contains(document.activeElement)).toBe(true);
   p.platform.build = async () => failed(FOUND.syntax, FOUND.bibliography);
   await press("{Enter}");
@@ -194,12 +250,12 @@ it("shows the log of the build it lists, also after a later one was cancelled", 
   await within(await screen.findByRole("dialog", { name: "Build Log" })).findByText("log 7");
 });
 
-it("says why a build was stopped, and is still open the next time", async () => {
+it("says why a build was stopped, and what to do before the first one", async () => {
   await compiled(sampleBuild({ outcome: "timedOut", built: null, message: "The build was stopped because it took too long." }));
-  await userEvent.click(await screen.findByRole("button", { name: "Show Problems" }));
   expect(await listed()).toEqual(["✕Error: The build was stopped because it took too long. Show Log"]);
   cleanup();
   await openWorkspace(fakeProject(FILES));
+  await press("3");
   await within(await pane()).findByText(/Compile the project to see/);
   expect(within(await pane()).queryByRole("button", { name: "Show Log" })).toBeNull();
 });

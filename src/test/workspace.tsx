@@ -1,7 +1,7 @@
 // Helpers for driving the whole workspace against an in-memory project. Test files that use them
 // still mock "./pdf/viewer" themselves, since jsdom has no canvas.
 import { EditorView } from "@codemirror/view";
-import { act, render, screen } from "@testing-library/react";
+import { act, render, screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { PlatformProvider } from "../platform/context";
 import type { AutosaveTimings } from "../workspace/autosave";
@@ -26,6 +26,9 @@ const escape = (s: string) => s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 /** The tree row for a file or folder, by name (or a pattern for its accessible name). */
 export const item = (name: string | RegExp) =>
   screen.findByRole("treeitem", { name: typeof name === "string" ? new RegExp(`^${escape(name)}`) : name });
+
+/** The tabs of the open files. */
+export const fileTabs = () => within(screen.getByRole("tablist", { name: "Open files" })).getAllByRole("tab");
 
 /** The source editor showing `path`. */
 export const editor = (path: string) => screen.findByRole("textbox", { name: `Source: ${path}` });

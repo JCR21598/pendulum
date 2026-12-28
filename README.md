@@ -64,10 +64,12 @@ A project is an ordinary folder of LaTeX sources; Pendulum never moves its files
   when you press **Cancel**, press Compile after a change, change the settings it was built with, or close the project.
 - **The last good PDF stays** when a build fails, is cancelled or runs out of time. The status bar gives the first
   error with its file and line. A new PDF keeps your place and zoom.
-- **Problems** (⌘3 or Ctrl+3, or click the build status) lists the errors and warnings of the last finished build, with
-  its main file and time. Choosing one opens its file at its line. A message that repeats is listed once with all its
-  places. The list says when it is from an earlier build, or when the project has changed since. **Show Log** opens
-  everything the build printed, also what Pendulum doesn't recognize.
+- **Problems** is a tab next to the PDF (⌘3 or Ctrl+3, or click the build status). It lists the errors and warnings of
+  the last finished build, with its main file and time. Choosing one opens its file at its line. A message that repeats
+  is listed once with all its places. The list says when it is from an earlier build, or when the project has changed
+  since. **Show Log** opens everything the build printed, also what Pendulum doesn't recognize.
+- **Problems comes up by itself** when a build you asked for fails, or when there is no PDF to show. The PDF is back once
+  the project compiles again. When a build that started by itself fails, the PDF stays, and the tab counts the errors.
 - **Nothing is written to the project.** PDFs, logs and LaTeX's working files are kept in the `builds` folder of the
   app's data folder, and removed for projects that haven't been built in 90 days. Until a project has been compiled
   here, the app shows the PDF next to its main file, if there is one, marked "From your project folder".
@@ -120,13 +122,13 @@ Mod is Command (⌘) on macOS and Ctrl on Windows and Linux.
 
 | Shortcut | Action |
 |---|---|
-| Mod+0, Mod+1, Mod+2 | Move to Files, the editor or the preview, from any pane |
+| Mod+0, Mod+1, Mod+2 | Move to Files, the editor or the PDF, from any pane |
 | Mod+3 | Show the problems of the last build. The arrow keys move between them, and Enter goes to the source |
-| F6, Shift+F6 | Move to the next or previous of Files, tabs, editor, preview and problems |
+| F6, Shift+F6 | Move to the next or previous of Files, tabs, editor and preview (the PDF or the problems) |
 | Mod+S, Mod+Alt+S | Save the current file, or every changed file |
 | Mod+W | Close the current tab |
 | Ctrl+Tab, Ctrl+Shift+Tab | Next or previous tab |
-| Mod+=, Mod+-, Mod+9 | In the preview: zoom in, zoom out, fit the width |
+| Mod+=, Mod+-, Mod+9 | In the PDF: zoom in, zoom out, fit the width |
 
 ## Requirements
 

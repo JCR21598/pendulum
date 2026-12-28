@@ -27,8 +27,8 @@ import { createEditorState, EditorPane, type EditorHandle, relabelEditorState } 
 import { EditorTabs, tabId, type TabsHandle } from "./EditorTabs";
 import { hasMod, isMac, modLabel } from "./keys";
 import { PdfPane, type PdfHandle, type PdfTimings } from "./PdfPane";
+import { type PreviewHandle, PreviewPane, type PreviewTab, tabAfter } from "./PreviewPane";
 import type { Place } from "./problems";
-import { type ProblemsHandle, ProblemsPane } from "./ProblemsPane";
 import { ProjectMenu } from "./ProjectMenu";
 import { workspaceQaTarget } from "./qaTarget";
 import { ProjectSession } from "./session";
@@ -171,25 +171,6 @@ function useLayoutStorage(): Storage | undefined {
   }
 }
 
-/** Whether the problems are shown is remembered, like the panes' sizes. */
-const PROBLEMS_KEY = "pendulum.problems.v1";
-
-function readProblemsOpen(storage: Storage | undefined): boolean {
-  try {
-    return storage?.getItem(PROBLEMS_KEY) === "open";
-  } catch {
-    return false;
-  }
-}
-
-function keepProblemsOpen(storage: Storage | undefined, open: boolean) {
-  try {
-    storage?.setItem(PROBLEMS_KEY, open ? "open" : "closed");
-  } catch {
-    // Storage can be full or unavailable: the choice then lasts until the app is closed.
-  }
-}
-
 interface FocusStop {
   focus(): void;
   hasFocus(): boolean;
@@ -208,8 +189,8 @@ interface FileCommands {
   saveAll(): void;
   closeTab(): void;
   compile(): void;
-  /** Show the problems of the last build and move there. */
-  problems(): void;
+  /** Show the PDF or the problems of the last build, and move there. */
+  preview(tab: PreviewTab): void;
   /** Show the next (1) or previous (-1) tab. */
   cycleTab(step: 1 | -1): void;
 }
@@ -221,8 +202,8 @@ const letterOf = (event: KeyboardEvent) =>
 /**
  * Workspace shortcuts, captured at the window so they work wherever focus is, including inside
  * CodeMirror:
- * - Mod+0 files, Mod+1 editor, Mod+2 preview, Mod+3 problems (which opens them), from every pane, so no
- *   pane may give them another use; F6 and Shift+F6 cycle files, tabs, editor, preview and problems.
+ * - Mod+0 files, Mod+1 editor, Mod+2 PDF, Mod+3 problems, from every pane, so no pane may give them
+ *   another use; F6 and Shift+F6 cycle files, tabs, editor and preview (the PDF or the problems).
  * - Mod+Enter compile.
  * - Mod+S save, Mod+Alt+S save all, Mod+W close the tab, Ctrl+Tab and Ctrl+Shift+Tab switch tabs.
  *
@@ -232,13 +213,12 @@ function useWorkspaceKeys(
   tree: RefObject<FocusStop | null>,
   tabs: RefObject<FocusStop | null>,
   editor: RefObject<FocusStop | null>,
-  pdf: RefObject<FocusStop | null>,
-  problems: RefObject<FocusStop | null>,
+  preview: RefObject<FocusStop | null>,
   commands: RefObject<FileCommands>,
 ) {
   useEffect(() => {
     const cycleFocus = (step: 1 | -1) => {
-      const stops = [tree, tabs, editor, pdf, problems].map((ref) => ref.current).filter((stop) => stop !== null);
+      const stops = [tree, tabs, editor, preview].map((ref) => ref.current).filter((stop) => stop !== null);
       const at = stops.findIndex((stop) => stop.hasFocus());
       // From outside the panes, start at the editor, where there is one.
       const next = at === -1 ? (editor.current ?? stops[0]) : stops[(at + step + stops.length) % stops.length];
@@ -251,8 +231,8 @@ function useWorkspaceKeys(
       let run: (() => void) | undefined;
       if (plainMod && event.key === "0") run = () => tree.current?.focus();
       else if (plainMod && event.key === "1") run = () => editor.current?.focus();
-      else if (plainMod && event.key === "2") run = () => pdf.current?.focus();
-      else if (plainMod && event.key === "3") run = () => commands.current.problems();
+      else if (plainMod && event.key === "2") run = () => commands.current.preview("pdf");
+      else if (plainMod && event.key === "3") run = () => commands.current.preview("problems");
       else if (event.key === "F6" && !mod && !event.altKey) run = () => cycleFocus(event.shiftKey ? -1 : 1);
       else if (plainMod && letter === "s") run = () => commands.current.save();
       else if (mod && event.altKey && !event.shiftKey && letter === "s") run = () => commands.current.saveAll();
@@ -268,7 +248,7 @@ function useWorkspaceKeys(
     };
     window.addEventListener("keydown", onKeyDown, true);
     return () => window.removeEventListener("keydown", onKeyDown, true);
-  }, [tree, tabs, editor, pdf, problems, commands]);
+  }, [tree, tabs, editor, preview, commands]);
 }
 
 /** In QA builds, hand the QA bridge a way to drive this workspace (see `src/qa/`). */
@@ -404,7 +384,7 @@ export function Workspace({ timings = AUTOSAVE_TIMINGS }: { timings?: AutosaveTi
   const editorRef = useRef<EditorHandle>(null);
   const tabsRef = useRef<TabsHandle>(null);
   const pdfRef = useRef<PdfHandle>(null);
-  const problemsRef = useRef<ProblemsHandle>(null);
+  const previewRef = useRef<PreviewHandle>(null);
   /** Mirrors `switching` for saves that wait their turn: none may start once a switch begins. */
   const switchingRef = useRef(false);
   /** Saves and keeps the open files' changes. `null` while loading, and in measurement runs. */
@@ -417,8 +397,7 @@ export function Workspace({ timings = AUTOSAVE_TIMINGS }: { timings?: AutosaveTi
   });
   const storage = useLayoutStorage();
   const layout = useDefaultLayout({ id: "pendulum.workspace.v2", panelIds: ["files", "editor", "preview"], storage });
-  const [problemsOpen, setProblemsOpen] = useState(() => readProblemsOpen(storage));
-  const rows = useDefaultLayout({ id: "pendulum.rows.v1", panelIds: problemsOpen ? ["panes", "problems"] : ["panes"], storage });
+  const [previewTab, setPreviewTab] = useState<PreviewTab>("pdf");
   const tree = useProjectTree(openSession);
   const { refresh: refreshTree } = tree;
   // Its problems depend on the project's settings, so changing those checks it again.
@@ -434,8 +413,8 @@ export function Workspace({ timings = AUTOSAVE_TIMINGS }: { timings?: AutosaveTi
     latestAutoCompile.current = autoCompile;
   });
 
-  const commands = useRef<FileCommands>({ modal: false, save() {}, saveAll() {}, compile() {}, problems() {}, closeTab() {}, cycleTab() {} });
-  useWorkspaceKeys(treeRef, tabsRef, editorRef, pdfRef, problemsRef, commands);
+  const commands = useRef<FileCommands>({ modal: false, save() {}, saveAll() {}, compile() {}, preview() {}, closeTab() {}, cycleTab() {} });
+  useWorkspaceKeys(treeRef, tabsRef, editorRef, previewRef, commands);
   useEffect(() => {
     switchingRef.current = switching;
   }, [switching]);
@@ -475,6 +454,7 @@ export function Workspace({ timings = AUTOSAVE_TIMINGS }: { timings?: AutosaveTi
         live.current.activePath = source?.path ?? null;
         setActivePath(source?.path ?? null);
         setSelected(source?.path ?? null);
+        setPreviewTab("pdf");
         const { sourceError } = next.loaded;
         setNotice(sourceError ? { tone: "error", text: sourceError } : null);
         setRecovering(countRecovery(next.loaded.recovery) > 0);
@@ -864,9 +844,14 @@ export function Workspace({ timings = AUTOSAVE_TIMINGS }: { timings?: AutosaveTi
       save: () => saveForBuild(openedDocuments, at),
       start: (task, trigger) => at.core.startBuild(task, trigger, openedBuilds.state().report?.log ?? null),
       cancel: (task) => at.core.cancelBuild(task),
-      finished: ({ mainFile, built }) => {
-        const info = live.current.load.status === "ready" ? live.current.load.loaded.info : null;
-        if (session.current === at && built && info?.mainFile === mainFile) applyInfo({ ...info, builtPdf: built });
+      finished: (report) => {
+        if (session.current !== at) return;
+        const { load, pdf } = live.current;
+        const tab = tabAfter(report, openedBuilds.state(), pdf.status === "loading" || pdf.status === "ready");
+        // Before the list changes, so the focus isn't lost with what had it.
+        if (tab) flushSync(() => setPreviewTab(tab));
+        const info = load.status === "ready" ? load.loaded.info : null;
+        if (report.built && info?.mainFile === report.mainFile) applyInfo({ ...info, builtPdf: report.built });
       },
     });
     return () => {
@@ -1075,17 +1060,11 @@ export function Workspace({ timings = AUTOSAVE_TIMINGS }: { timings?: AutosaveTi
     else editorRef.current?.goToLine(line);
   };
 
-  const showProblems = () => {
-    keepProblemsOpen(storage, true);
-    flushSync(() => setProblemsOpen(true));
-    problemsRef.current?.focus();
+  const showPreview = (tab: PreviewTab) => {
+    flushSync(() => setPreviewTab(tab));
+    previewRef.current?.focus();
   };
-
-  const closeProblems = () => {
-    keepProblemsOpen(storage, false);
-    setProblemsOpen(false);
-    (editorRef.current ?? treeRef.current)?.focus();
-  };
+  const showProblems = () => showPreview("problems");
 
   /**
    * Run a structure change. On success, take in the new workspace info and close the dialog. On
@@ -1658,8 +1637,8 @@ export function Workspace({ timings = AUTOSAVE_TIMINGS }: { timings?: AutosaveTi
       compile: () => {
         if (openedBuilds && !readOnly && !switching) void openedBuilds.compile();
       },
-      problems: () => {
-        if (loaded && !switching) showProblems();
+      preview: (tab) => {
+        if (loaded && !switching) showPreview(tab);
       },
       closeTab: () => shownPath && closeTab(shownPath),
       cycleTab: (step) => {
@@ -1714,78 +1693,85 @@ export function Workspace({ timings = AUTOSAVE_TIMINGS }: { timings?: AutosaveTi
           </p>
         )}
         {loaded && (
-          <Group orientation="vertical" className="panes" defaultLayout={rows.defaultLayout} onLayoutChanged={rows.onLayoutChanged}>
-            <Panel id="panes" minSize="30%">
-              <Group
-                orientation="horizontal"
-                className="panes"
-                defaultLayout={layout.defaultLayout}
-                onLayoutChanged={layout.onLayoutChanged}
-              >
-                <Panel id="files" minSize="12%" defaultSize="20%">
-                  <FileTree
-                    ref={treeRef}
-                    tree={tree}
-                    projectName={loaded.info.name}
-                    selected={selected}
-                    onSelect={setSelected}
-                    activePath={shownPath}
-                    mainFile={loaded.info.mainFile}
-                    dirty={dirty}
-                    readOnly={readOnly}
-                    onCommand={onCommand}
-                  />
-                </Panel>
-                <Separator className="divider" aria-label="Resize files and editor" />
-                <Panel id="editor" minSize="20%" defaultSize="40%">
-                  {shownPath ? (
-                    <EditorPane
-                      ref={editorRef}
-                      documents={loaded.documents}
-                      path={shownPath}
-                      dirty={dirty.has(shownPath)}
-                      readOnly={switching || readOnly}
-                      tabId={tabId(openPaths.indexOf(shownPath))}
-                      tabs={
-                        <EditorTabs
-                          ref={tabsRef}
-                          paths={openPaths}
-                          active={shownPath}
-                          dirty={dirty}
-                          onSelect={choose}
-                          onClose={closeTab}
-                        />
-                      }
-                      actions={
-                        <>
-                          <button
-                            type="button"
-                            className="icon-button"
-                            title={`Save (${modLabel}S)`}
-                            disabled={!dirty.has(shownPath) || switching}
-                            onClick={() => void saveFiles([shownPath])}
-                          >
-                            Save
-                          </button>
-                          <button
-                            type="button"
-                            className="icon-button"
-                            title={`Save All (${modLabel}${isMac ? "⌥" : "Alt+"}S)`}
-                            disabled={dirty.size === 0 || switching}
-                            onClick={() => void saveFiles(unsaved())}
-                          >
-                            Save All
-                          </button>
-                        </>
-                      }
+          <Group
+            orientation="horizontal"
+            className="panes"
+            defaultLayout={layout.defaultLayout}
+            onLayoutChanged={layout.onLayoutChanged}
+          >
+            <Panel id="files" minSize="12%" defaultSize="20%">
+              <FileTree
+                ref={treeRef}
+                tree={tree}
+                projectName={loaded.info.name}
+                selected={selected}
+                onSelect={setSelected}
+                activePath={shownPath}
+                mainFile={loaded.info.mainFile}
+                dirty={dirty}
+                readOnly={readOnly}
+                onCommand={onCommand}
+              />
+            </Panel>
+            <Separator className="divider" aria-label="Resize files and editor" />
+            <Panel id="editor" minSize="20%" defaultSize="40%">
+              {shownPath ? (
+                <EditorPane
+                  ref={editorRef}
+                  documents={loaded.documents}
+                  path={shownPath}
+                  dirty={dirty.has(shownPath)}
+                  readOnly={switching || readOnly}
+                  tabId={tabId(openPaths.indexOf(shownPath))}
+                  tabs={
+                    <EditorTabs
+                      ref={tabsRef}
+                      paths={openPaths}
+                      active={shownPath}
+                      dirty={dirty}
+                      onSelect={choose}
+                      onClose={closeTab}
                     />
-                  ) : (
-                    <NoFileOpen />
-                  )}
-                </Panel>
-                <Separator className="divider" aria-label="Resize editor and preview" />
-                <Panel id="preview" minSize="20%" defaultSize="40%">
-                  {loaded.pdf.status === "loaded" && loaded.info.pdfFile ? (
+                  }
+                  actions={
+                    <>
+                      <button
+                        type="button"
+                        className="icon-button"
+                        title={`Save (${modLabel}S)`}
+                        disabled={!dirty.has(shownPath) || switching}
+                        onClick={() => void saveFiles([shownPath])}
+                      >
+                        Save
+                      </button>
+                      <button
+                        type="button"
+                        className="icon-button"
+                        title={`Save All (${modLabel}${isMac ? "⌥" : "Alt+"}S)`}
+                        disabled={dirty.size === 0 || switching}
+                        onClick={() => void saveFiles(unsaved())}
+                      >
+                        Save All
+                      </button>
+                    </>
+                  }
+                />
+              ) : (
+                <NoFileOpen />
+              )}
+            </Panel>
+            <Separator className="divider" aria-label="Resize editor and preview" />
+            <Panel id="preview" minSize="20%" defaultSize="40%">
+              <PreviewPane
+                ref={previewRef}
+                tab={previewTab}
+                onSelect={setPreviewTab}
+                builds={loaded.builds}
+                pdfRef={pdfRef}
+                onGoTo={(place) => void goTo(place)}
+                onShowLog={showLog}
+                pdf={
+                  loaded.pdf.status === "loaded" && loaded.info.pdfFile ? (
                     <PdfPane
                       key={loaded.info.mainFile}
                       ref={pdfRef}
@@ -1801,22 +1787,10 @@ export function Workspace({ timings = AUTOSAVE_TIMINGS }: { timings?: AutosaveTi
                       name={loaded.info.pdfFile}
                       pdf={loaded.pdf.status === "loaded" ? { status: "missing", message: "" } : loaded.pdf}
                     />
-                  )}
-                </Panel>
-              </Group>
+                  )
+                }
+              />
             </Panel>
-            {problemsOpen && <Separator className="divider divider-row" aria-label="Resize problems" />}
-            {problemsOpen && (
-              <Panel id="problems" minSize="12%" defaultSize="25%">
-                <ProblemsPane
-                  ref={problemsRef}
-                  builds={loaded.builds}
-                  onGoTo={(place) => void goTo(place)}
-                  onShowLog={showLog}
-                  onClose={closeProblems}
-                />
-              </Panel>
-            )}
           </Group>
         )}
       </main>
@@ -1841,7 +1815,7 @@ export function Workspace({ timings = AUTOSAVE_TIMINGS }: { timings?: AutosaveTi
           </p>
         )}
         {loaded && (
-          <BuildMessage builds={loaded.builds} problemsShown={problemsOpen} onShowProblems={showProblems} onShowLog={showLog} />
+          <BuildMessage builds={loaded.builds} problemsShown={previewTab === "problems"} onShowProblems={showProblems} onShowLog={showLog} />
         )}
         {notice && (
           <p className={`notice notice-${notice.tone}`} role={notice.tone === "error" ? "alert" : "status"}>

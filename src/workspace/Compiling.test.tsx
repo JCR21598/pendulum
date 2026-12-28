@@ -115,7 +115,7 @@ describe("Compile", () => {
     await waitFor(() => expect(shown()).toBe("%PDF-1.7 build 1"));
     p.platform.build = async () => sampleBuild(report);
     await userEvent.click(compile());
-    await screen.findByText("chapter.tex, line 4: Undefined control sequence.");
+    await screen.findByRole("button", { name: "Error: Undefined control sequence. chapter.tex, line 4" });
     await status("Compile failed: 1 error");
     await settle();
     expect(shown()).toBe("%PDF-1.7 build 1");

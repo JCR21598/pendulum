@@ -6,7 +6,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { PlatformError, type ProjectChanges } from "../platform";
 import { sampleWorkspace } from "../test/fakePlatform";
 import { type FakeProject, fakeProject } from "../test/fakeProject";
-import { editor, editorView, expandPath, item, openWorkspace, typeInEditor } from "../test/workspace";
+import { editor, editorView, expandPath, fileTabs, item, openWorkspace, typeInEditor } from "../test/workspace";
 
 vi.mock("./pdf/viewer", () => ({
   loadPdf: vi.fn(() => ({ promise: Promise.resolve({ numPages: 1 }), destroy: vi.fn(async () => {}) })),
@@ -107,7 +107,7 @@ describe("a file without unsaved changes", () => {
     p.platform.readText = (path) => readText(path === "main.tex" ? "Main.tex" : path); // as such disks do
     elsewhere(p, { "main.tex": null, "Main.tex": "renamed\n" });
     expect(await text("Main.tex")).toBe("renamed\n");
-    expect(screen.getAllByRole("tab")).toHaveLength(1);
+    expect(fileTabs()).toHaveLength(1);
   });
 });
 

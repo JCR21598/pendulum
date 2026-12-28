@@ -5,7 +5,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { PlatformError } from "../platform";
 import { type FakePlatform, versionOf } from "../test/fakePlatform";
 import { type FakeProject, fakeProject } from "../test/fakeProject";
-import { contextMenu, editor, editorView, expandPath, item, openWorkspace, typeInEditor } from "../test/workspace";
+import { contextMenu, editor, editorView, expandPath, fileTabs, item, openWorkspace, typeInEditor } from "../test/workspace";
 
 vi.mock("./pdf/viewer", () => ({
   loadPdf: vi.fn(() => ({ promise: Promise.resolve({ numPages: 1 }), destroy: vi.fn(async () => {}) })),
@@ -37,7 +37,7 @@ const button = (name: string | RegExp, within_: HTMLElement = document.body) => 
 const dialog = (name: string | RegExp) => screen.findByRole("dialog", { name });
 const noDialog = () => waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
 const text = async (path: string) => (await editorView(path)).state.doc.toString();
-const tabs = () => screen.getAllByRole("tab").map((t) => t.getAttribute("aria-label"));
+const tabs = () => fileTabs().map((t) => t.getAttribute("aria-label"));
 const keptTexts = (p: FakeProject) => Object.fromEntries([...p.journal.values()].map((e) => [e.path, e.text]));
 
 async function openFile(path: string) {

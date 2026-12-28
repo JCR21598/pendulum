@@ -7,7 +7,6 @@ import { type Place, type Problem, problemsOf } from "./problems";
 export interface ProblemsHandle {
   /** Focus the problem last chosen, or the first one. */
   focus(): void;
-  hasFocus(): boolean;
 }
 
 /** Which build the problems are of, and `old` when that isn't the project as it is now. */
@@ -57,13 +56,11 @@ export function ProblemsPane({
   builds,
   onGoTo,
   onShowLog,
-  onClose,
   ref,
 }: {
   builds: Builds;
   onGoTo(place: Place): void;
   onShowLog(): void;
-  onClose(): void;
   ref?: Ref<ProblemsHandle>;
 }) {
   const state = useBuildState(builds);
@@ -77,10 +74,7 @@ export function ProblemsPane({
   const focused = useRef(false);
   const buttons = () => buttonsIn(bodyRef.current);
 
-  useImperativeHandle(ref, () => ({
-    focus: () => focusIn(bodyRef.current),
-    hasFocus: () => !!bodyRef.current?.closest("section")?.contains(document.activeElement),
-  }));
+  useImperativeHandle(ref, () => ({ focus: () => focusIn(bodyRef.current) }));
 
   // A newer build can have fewer problems than the one whose list had the focus, or the first ones.
   useEffect(() => {
@@ -108,24 +102,18 @@ export function ProblemsPane({
 
   const { text, old } = headline(state);
   return (
-    <section className="pane" aria-labelledby="problems-title">
+    <div className="pane">
       <header className="pane-header">
-        <h2 id="problems-title" className="pane-title problems-title">
-          Problems
-        </h2>
-        <span id="problems-build" className="pane-note problems-build" title={text}>
+        <span id="problems-build" className="pane-note problems-build">
           {text}
         </span>
-        <div className="pane-actions">
-          {(report !== null || (status !== "idle" && status !== "notRun")) && (
+        {(report !== null || (status !== "idle" && status !== "notRun")) && (
+          <div className="pane-actions">
             <button type="button" className="icon-button" title="Everything the build printed" onClick={onShowLog}>
               Show Log
             </button>
-          )}
-          <button type="button" className="icon-button" title="Close" aria-label="Close problems" onClick={onClose}>
-            <span aria-hidden="true">×</span>
-          </button>
-        </div>
+          </div>
+        )}
         <span className="pane-hint" aria-hidden="true">
           <kbd>{modLabel}</kbd>
           <kbd>3</kbd>
@@ -143,7 +131,7 @@ export function ProblemsPane({
           </ul>
         )}
       </div>
-    </section>
+    </div>
   );
 }
 
