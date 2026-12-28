@@ -10,11 +10,6 @@ use tauri::{Runtime, WebviewWindowBuilder};
 #[cfg(target_os = "macos")]
 const ALPHA: f64 = 0.01;
 
-/// Keep WebView2 drawing in a window nobody can see (`CalculateNativeWinOcclusion` is what stops it).
-/// The rest is what wry passes by default, which these replace.
-#[cfg(windows)]
-const BROWSER_ARGS: &str = "--disable-features=msWebOOUI,msPdfOOUI,msSmartScreenProtection,CalculateNativeWinOcclusion";
-
 /// Launch without a Dock icon or menu bar, out of the app switcher, and without taking focus from
 /// the app in use. Call it on the main thread, after Tauri has built the app (it must be the one to
 /// create the `NSApplication`, which it subclasses) and before the app runs.
@@ -62,7 +57,7 @@ pub fn place<'a, R: Runtime, M: tauri::Manager<R>>(
 pub fn place<'a, R: Runtime, M: tauri::Manager<R>>(
     window: WebviewWindowBuilder<'a, R, M>,
 ) -> WebviewWindowBuilder<'a, R, M> {
-    unobtrusive(window).visible(false).focusable(false).additional_browser_args(BROWSER_ARGS)
+    unobtrusive(window).visible(false).focusable(false)
 }
 
 /// Make a placed window see-through and click-through, on every Space, full-screen ones included, and

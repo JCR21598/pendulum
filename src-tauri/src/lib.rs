@@ -246,12 +246,6 @@ pub fn run() {
                 {
                     window = window.always_on_top(true).visible_on_all_workspaces(true);
                 }
-                // Apps that share WebView2's folder must pass it the same arguments, and the user's own
-                // Pendulum may be running.
-                #[cfg(windows)]
-                {
-                    window = window.data_directory(app.path().app_local_data_dir()?.join("diagnostics"));
-                }
             }
             #[cfg(feature = "qa")]
             if let Some(qa) = &qa {
