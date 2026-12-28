@@ -76,10 +76,13 @@ function memoryMb(pid, before) {
 
 /** The pid of the app that has the keyboard focus (macOS): 0 if no app has it, null if macOS didn't say. */
 function frontmostPid() {
-  const lsappinfo = (...args) => spawnSync("lsappinfo", args, { encoding: "utf8" }).stdout?.trim() ?? "";
+  const lsappinfo = (...args) => {
+    const { status, stdout } = spawnSync("lsappinfo", args, { encoding: "utf8" });
+    return status === 0 ? stdout.trim() : "";
+  };
   const front = lsappinfo("front");
   if (/^\[ *NULL *\]$/.test(front)) return 0;
-  const pid = front && lsappinfo("info", "-only", "pid", front).match(/=(\d+)/)?.[1];
+  const pid = front && lsappinfo("info", "-only", "pid", front).match(/^"pid"=(\d+)$/)?.[1];
   return pid ? Number(pid) : null; // also when that app quit in between
 }
 
