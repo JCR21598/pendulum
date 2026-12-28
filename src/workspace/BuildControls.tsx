@@ -10,9 +10,11 @@ export const isRunning = ({ status }: BuildState) => status === "saving" || stat
 
 export const count = (n: number, what: string) => `${n} ${what}${n === 1 ? "" : "s"}`;
 
-export function tally({ diagnostics }: BuildReport): { errors: number; warnings: number } {
+/** How much there is to correct. Like in the list, a failure that no diagnostic is about is an error too. */
+export function tally({ outcome, message, diagnostics }: BuildReport): { errors: number; warnings: number } {
   const errors = diagnostics.filter((d) => d.severity === "error").length;
-  return { errors, warnings: diagnostics.length - errors };
+  const unexplained = outcome !== "succeeded" && message !== null ? 1 : 0;
+  return { errors: errors + unexplained, warnings: diagnostics.length - errors };
 }
 
 /** How a build went, and whether that needs attention. */

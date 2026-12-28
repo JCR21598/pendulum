@@ -163,6 +163,49 @@ it("takes the PDF's place when a build fails, until the project compiles again",
   expect(document.activeElement).toBe(await pdf());
 });
 
+it("brings the focus along from the tabs", async () => {
+  const p = await compiled(sampleBuild());
+  act(() => screen.getByRole("tab", { name: "PDF" }).focus());
+  p.platform.build = async () => failed(FOUND.syntax);
+  await press("{Enter}");
+  await waitFor(() => expect(document.activeElement).toBe(screen.getByRole("tab", { name: "Problems, 1 error", selected: true })));
+  p.platform.build = async () => sampleBuild();
+  await press("{Enter}");
+  await waitFor(() => expect(document.activeElement).toBe(screen.getByRole("tab", { name: "PDF", selected: true })));
+});
+
+it("takes the PDF's place once that turns out to be unreadable, after an automatic build failed", async () => {
+  let reject!: (error: Error) => void;
+  vi.mocked(loadPdf).mockReturnValueOnce({
+    promise: new Promise((_, no) => (reject = no)),
+    destroy: async () => {},
+  } as unknown as ReturnType<typeof loadPdf>);
+  const project = fakeProject(FILES, { build: async () => failed(FOUND.syntax) });
+  const open = project.platform.openWorkspace;
+  project.platform.openWorkspace = async () => ({ ...(await open()), buildTrusted: true });
+  await openWorkspace(project);
+  await screen.findByRole("button", { name: "Compile failed: 1 error" });
+  expect(shown()).toBe("PDF");
+  await act(async () => reject(new Error("Invalid PDF structure.")));
+  expect(await listed()).toHaveLength(1);
+});
+
+it("has the focus after the log closes, when what opened it is gone", async () => {
+  const p = await compiled(failed(FOUND.warnings[2]!));
+  let finish!: (report: BuildReport) => void;
+  p.platform.build = () => new Promise((resolve) => (finish = resolve));
+  await press("3");
+  await press("{Enter}");
+  await waitFor(async () => expect(await headline()).toMatch(/^Compiling main\.tex/));
+  await userEvent.keyboard("{Enter}");
+  const log = await screen.findByRole("dialog", { name: "Build Log" });
+  await act(async () => finish(sampleBuild()));
+  await waitFor(() => expect(shown()).toBe("PDF"));
+  expect(log.contains(document.activeElement)).toBe(true);
+  await userEvent.keyboard("{Escape}");
+  await waitFor(async () => expect(document.activeElement).toBe(await pdf()));
+});
+
 it.each([
   { build: "failed", trigger: "manual", hasPdf: true, before: null, tab: "problems" },
   { build: "timedOut", trigger: "manual", hasPdf: true, before: "succeeded", tab: "problems" },
@@ -252,6 +295,7 @@ it("shows the log of the build it lists, also after a later one was cancelled", 
 
 it("says why a build was stopped, and what to do before the first one", async () => {
   await compiled(sampleBuild({ outcome: "timedOut", built: null, message: "The build was stopped because it took too long." }));
+  expect(shown()).toBe("Problems1, 1 error");
   expect(await listed()).toEqual(["✕Error: The build was stopped because it took too long. Show Log"]);
   cleanup();
   await openWorkspace(fakeProject(FILES));

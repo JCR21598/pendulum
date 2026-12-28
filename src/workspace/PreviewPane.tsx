@@ -67,10 +67,11 @@ export function PreviewPane({
     hasFocus: () => !!paneRef.current?.contains(document.activeElement),
   }));
 
-  // What had the focus may just have been hidden.
+  // The focus goes along when a build brings up the other tab.
   useLayoutEffect(() => {
-    const at = document.activeElement?.closest('[role="tabpanel"]');
-    if (at && paneRef.current?.contains(at) && at.id !== panelId(tab)) focusShown();
+    const at = document.activeElement;
+    if (tabsRef.current?.contains(at)) focusTab(tab);
+    else if (paneRef.current?.contains(at) && !at?.closest(`#${panelId(tab)}`)) focusShown();
   });
 
   const onKeyDown = (event: KeyboardEvent) => {

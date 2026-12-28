@@ -62,8 +62,9 @@ A project is an ordinary folder of LaTeX sources; Pendulum never moves its files
   has a switch and a longer wait. Untrusted projects compile only when you ask.
 - **Changing something during a build** lets it finish, then builds once more with the latest text. A build stops early
   when you press **Cancel**, press Compile after a change, change the settings it was built with, or close the project.
-- **The last good PDF stays** when a build fails, is cancelled or runs out of time. The status bar gives the first
-  error with its file and line. A new PDF keeps your place and zoom.
+- **The last good PDF stays** when a build fails, is cancelled or runs out of time. While the
+  problems aren't on screen, the status bar gives the first error with its file and line. A new PDF keeps your place
+  and zoom.
 - **Problems** is a tab next to the PDF (⌘3 or Ctrl+3, or click the build status). It lists the errors and warnings of
   the last finished build, with its main file and time. Choosing one opens its file at its line. A message that repeats
   is listed once with all its places. The list says when it is from an earlier build, or when the project has changed

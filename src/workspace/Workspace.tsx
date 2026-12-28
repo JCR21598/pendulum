@@ -945,6 +945,10 @@ export function Workspace({ timings = AUTOSAVE_TIMINGS }: { timings?: AutosaveTi
   );
   const onPdfError = useCallback((message: string) => {
     live.current.pdf = { status: "error", message };
+    // A build that failed while the PDF was loading left it on screen.
+    const { load } = live.current;
+    const report = load.status === "ready" ? load.loaded.builds.state().report : null;
+    if (report && report.outcome !== "succeeded") setPreviewTab("problems");
   }, []);
 
   const qaTarget = useCallback(
@@ -1626,6 +1630,14 @@ export function Workspace({ timings = AUTOSAVE_TIMINGS }: { timings?: AutosaveTi
     if (recoveryShown.current && !showRecovery && dialog === null && quit.closing === null) editorRef.current?.focusCursor();
     recoveryShown.current = showRecovery;
   }, [showRecovery, dialog, quit.closing]);
+
+  // What the log was opened with can be gone by the time it closes: another build may have finished.
+  const logShown = useRef(false);
+  useEffect(() => {
+    const shown = dialog?.kind === "log";
+    if (logShown.current && !shown && document.activeElement === document.body) previewRef.current?.focus();
+    logShown.current = shown;
+  }, [dialog]);
 
   const shownPath = loaded && activePath && loaded.documents.has(activePath) ? activePath : null;
   // The shortcuts act on what is shown now.

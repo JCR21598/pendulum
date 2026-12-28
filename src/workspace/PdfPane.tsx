@@ -4,7 +4,6 @@ import { loadPdf, PdfViewer } from "./pdf/viewer";
 
 export interface PdfHandle {
   focus(): void;
-  hasFocus(): boolean;
   viewer(): PdfViewer | null;
 }
 
@@ -107,7 +106,6 @@ export const PdfPane = memo(function PdfPane({
     ref,
     () => ({
       focus: () => scrollRef.current?.focus(),
-      hasFocus: () => !!scrollRef.current && scrollRef.current.contains(document.activeElement),
       viewer: () => viewerRef.current,
     }),
     [],
