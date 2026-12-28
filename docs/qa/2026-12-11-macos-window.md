@@ -28,6 +28,20 @@ no Dock icon or menu bar and isn't in the app switcher, and it never activates.
 The `invisible` screenshot shows the full workspace, including the edited line and the rendered first PDF page, even
 though nothing of the window is visible on the display.
 
+## Update (2026-12-28): smoke and measurement runs too
+
+`npm run smoke` and `npm run measure` launch the release `.app`, and used to put its window on top of every other
+window, on every Space, and take focus. They now share this window (`src-tauri/src/background.rs`). Same machine:
+
+- **Public API only.** The release build has no access to WebKit's occlusion switch, and doesn't need it in this
+  placement: a measurement run fired all 647 animation frames it asked for and missed none, at `alphaValue` 0.01 and at 0. Both
+  kinds of run now use 0.01, in case WebKit treats full transparency as covered (see the table below).
+- **Focus.** macOS brings an app *bundle* to the front while launching it, before Tauri applies the accessory policy.
+  That took the keyboard for 0.3–0.5 s per launch, even with an invisible window. Setting the policy before Tauri
+  starts prevents it. The prohibited policy doesn't work: the window counts as hidden and never draws.
+- **Check.** `npm run smoke` asks macOS which app is in front every 50 ms and fails if it is Pendulum. It failed 3 of
+  3 runs without the early policy and passed 3 of 3 with it.
+
 ## What didn't work, and why the design looks like this
 
 Measured while choosing the default, with a temporary placement switch that has since been removed:

@@ -1,4 +1,4 @@
-//! macOS parts of QA mode: WKWebView snapshots, and keeping an off-screen window drawing.
+//! macOS parts of QA mode: WKWebView snapshots, and keeping an invisible window drawing.
 
 use super::{Png, QaError};
 use block2::RcBlock;
@@ -11,30 +11,18 @@ use std::sync::mpsc;
 use std::time::Duration;
 use tauri::{WebviewWindow, Wry};
 
-/// Make the QA window invisible without pausing its web view (see `docs/qa/` for the evidence):
-///
-/// - fully transparent, and clicks pass through it;
-/// - on every Space, full-screen ones included, and left alone by Mission Control: a window on a
-///   Space that isn't showing isn't on screen, and stops drawing;
-/// - WebKit's window occlusion detection off. WebKit stops drawing, and stops the animation frames
-///   pdf.js renders with, when it considers the window occluded, and a transparent window is. The
-///   switch is private WKWebView API, which is acceptable because only QA builds use it.
+/// Turn off WebKit's window occlusion detection for the QA window. WebKit stops drawing, and stops the
+/// animation frames pdf.js renders with, when it considers the window occluded, as it can a
+/// see-through one. The switch is private WKWebView API, which is acceptable because only QA
+/// builds use it.
 ///
 /// Runs on the main thread after this returns. A WebKit without the switch is logged, and the QA
 /// state then reports `rendering: false`.
-pub fn make_invisible(window: &WebviewWindow<Wry>) -> Result<(), QaError> {
+pub fn ignore_occlusion(window: &WebviewWindow<Wry>) -> Result<(), QaError> {
     window
         .with_webview(|webview| {
-            // SAFETY: on macOS `ns_window` and `inner` are the live NSWindow and WKWebView, and
-            // this closure runs on the main thread. Private API is only called after checking
-            // that the view responds to it.
-            let ns_window = unsafe { &*(webview.ns_window() as *const AnyObject) };
-            let () = unsafe { msg_send![ns_window, setAlphaValue: 0.0f64] };
-            let () = unsafe { msg_send![ns_window, setIgnoresMouseEvents: true] };
-            // NSWindowCollectionBehavior: CanJoinAllSpaces | Stationary | IgnoresCycle | FullScreenAuxiliary.
-            let behavior: usize = unsafe { msg_send![ns_window, collectionBehavior] };
-            let all_spaces: usize = 1 | (1 << 4) | (1 << 6) | (1 << 8);
-            let () = unsafe { msg_send![ns_window, setCollectionBehavior: behavior | all_spaces] };
+            // SAFETY: on macOS `inner` is the live WKWebView, and this closure runs on the main
+            // thread. Private API is only called after checking that the view responds to it.
             let view = unsafe { &*(webview.inner() as *const AnyObject) };
             let switch = sel!(_setWindowOcclusionDetectionEnabled:);
             let available: bool = unsafe { msg_send![view, respondsToSelector: switch] };

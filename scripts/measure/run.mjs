@@ -5,9 +5,10 @@
 //   npm run measure -- --runs 5       # startup, editor and PDF timings, plus memory
 //
 // Options: --app <binary> (defaults to this platform's release build), --runs <n>, --out <file.jsonl>.
-// Run on an unlocked, awake display: web views pause animation frames in hidden windows, and the
-// report flags it (env.rafMissed, env.hidden).
-import { execFileSync, spawn } from "node:child_process";
+// On macOS the app runs in the background: its window is invisible and never takes focus. Elsewhere
+// it stays on top. Run on an unlocked, awake display: web views pause animation frames in hidden
+// windows, and the report flags it (env.rafMissed, env.hidden).
+import { execFileSync, spawn, spawnSync } from "node:child_process";
 import { mkdirSync, writeFileSync } from "node:fs";
 import os from "node:os";
 import { dirname, join, resolve } from "node:path";
@@ -73,6 +74,12 @@ function memoryMb(pid, before) {
   return kb ? Math.round((kb / 1024) * 10) / 10 : null; // 0 means the process was already exiting
 }
 
+/** The pid of the app that has the keyboard focus (macOS). */
+function frontmostPid() {
+  const lsappinfo = (...args) => spawnSync("lsappinfo", args, { encoding: "utf8" }).stdout ?? "";
+  return Number(lsappinfo("info", "-only", "pid", lsappinfo("front").trim()).match(/=(\d+)/)?.[1]);
+}
+
 function launch(run) {
   return new Promise((resolveRun) => {
     const before = new Set(processes()?.keys() ?? []);
@@ -87,6 +94,7 @@ function launch(run) {
       events: {},
       memory: { readyMb: null, peakMb: null },
       hiddenEvents: 0,
+      tookFocus: false,
       exitCode: null,
       error: null,
     };
@@ -95,10 +103,15 @@ function launch(run) {
       const mb = memoryMb(child.pid, before);
       if (mb !== null) peak = Math.max(peak, mb);
     }, 250);
+    // Smoke only: asking this often would slow down what a measurement run times.
+    const focusCheck =
+      process.platform === "darwin" && mode === "smoke"
+        ? setInterval(() => (result.tookFocus ||= frontmostPid() === child.pid), 50)
+        : null;
     const timer = setTimeout(() => {
       result.error =
         result.events.visibility?.hidden === 1
-          ? `timed out after ${RUN_TIMEOUT_MS / 1000} s with the window hidden: WebKit pauses rendering for hidden windows, so keep it visible`
+          ? `timed out after ${RUN_TIMEOUT_MS / 1000} s with the window hidden: WebKit pauses rendering for hidden windows, so keep the screen unlocked and awake`
           : `timed out after ${RUN_TIMEOUT_MS / 1000} s`;
       child.kill("SIGKILL");
     }, RUN_TIMEOUT_MS);
@@ -124,6 +137,7 @@ function launch(run) {
     });
     child.on("exit", (code) => {
       clearInterval(sampler);
+      clearInterval(focusCheck);
       clearTimeout(timer);
       result.exitCode = code;
       result.memory.peakMb = peak || null;
@@ -222,8 +236,9 @@ if (opts.out || mode === "measure") {
 
 if (mode === "smoke") {
   const passed = results.filter(
-    (r) => complete(r) && r.events.ready?.["pdf.pages"] > 0 && r.events.ready?.["source.chars"] > 0,
+    (r) => complete(r) && r.events.ready?.["pdf.pages"] > 0 && r.events.ready?.["source.chars"] > 0 && !r.tookFocus,
   ).length;
+  if (results.some((r) => r.tookFocus)) console.log("The app took focus from the one in use. Automated runs must stay in the background.");
   const ok = passed === results.length;
   console.log(
     ok
