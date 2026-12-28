@@ -37,8 +37,8 @@ window, on every Space, and take focus. They now share this window (`src-tauri/s
   placement: a measurement run fired all 647 animation frames it asked for and missed none, at `alphaValue` 0.01 and at 0. Both
   kinds of run now use 0.01, in case WebKit treats full transparency as covered (see the table below).
 - **Focus.** macOS brings an app *bundle* to the front while launching it, before Tauri applies the accessory policy.
-  That took the keyboard for 0.3–0.5 s per launch, even with an invisible window. Setting the policy before Tauri
-  starts prevents it. The prohibited policy doesn't work: the window counts as hidden and never draws.
+  That took the keyboard for 0.3–0.5 s per launch, even with an invisible window. Setting the policy before the
+  app runs prevents it. The prohibited policy doesn't work: the window counts as hidden and never draws.
 - **Check.** `npm run smoke` asks macOS which app is in front every 50 ms and fails if it is Pendulum. It failed 3 of
   3 runs without the early policy and passed 3 of 3 with it.
 

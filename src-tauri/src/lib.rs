@@ -156,10 +156,6 @@ pub fn run() {
         automated || qa_window.is_some(),
         in_background || matches!(qa_window, Some(qa::WindowMode::Invisible | qa::WindowMode::Offscreen)),
     );
-    #[cfg(target_os = "macos")]
-    if in_background {
-        background::launch_in_background();
-    }
     let closing = Arc::new(closing::CloseGuard::default());
     let builder = closing.attach(register_commands(tauri::Builder::default()));
     let close_sink = Arc::clone(&closing);
@@ -261,10 +257,9 @@ pub fn run() {
         })
         .build(tauri::generate_context!())
         .expect("Pendulum failed to start");
-    // Tauri sets the policy again once the app has launched, so it needs to know too.
     #[cfg(target_os = "macos")]
     if in_background {
-        app.set_activation_policy(tauri::ActivationPolicy::Accessory);
+        background::launch_in_background(&mut app);
     }
     app.run(move |app, event| match event {
         #[cfg(target_os = "macos")]

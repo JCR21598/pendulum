@@ -13,13 +13,16 @@ pub const SIZE: (f64, f64) = (1280.0, 800.0);
 const ALPHA: f64 = 0.01;
 
 /// Launch without a Dock icon or menu bar, out of the app switcher, and without taking focus from
-/// the app in use. Call it on the main thread before Tauri starts: macOS brings an app bundle to the
-/// front while launching it, before the policy given to Tauri applies.
+/// the app in use. Call it on the main thread, after Tauri has built the app (it must be the one to
+/// create the `NSApplication`, which it subclasses) and before the app runs.
 #[cfg(target_os = "macos")]
-pub fn launch_in_background() {
+pub fn launch_in_background(app: &mut tauri::App) {
     use objc2::runtime::AnyObject;
     use objc2::{class, msg_send};
 
+    // Tauri applies its policy only once the app has launched. macOS brings an app bundle to the
+    // front before that, unless it already has this policy.
+    app.set_activation_policy(tauri::ActivationPolicy::Accessory);
     /// `NSApplicationActivationPolicyAccessory`.
     const ACCESSORY: isize = 1;
     // SAFETY: `setActivationPolicy:` takes any policy, and this is the main thread.
