@@ -30,7 +30,7 @@
 1. **Shell:** Tauri-first prototype with a Rust core. Accepted.
 2. **OS scope:** macOS, Windows and Linux. Mobile and an online version are future considerations.
 3. **GitHub sign-in:** the conventional browser OAuth flow with PKCE.
-4. **Licence:** closed source for now. Keep it open-able:
+4. **Licence:** open source under the [MIT License](../../../LICENSE) since 2026-12-28; closed source before that. These still apply:
    - no secrets in the repo;
    - permissive dependencies;
    - publish the bundled Git (GPLv2) source.

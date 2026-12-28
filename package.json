@@ -2,6 +2,7 @@
   "name": "pendulum",
   "private": true,
   "version": "0.1.0",
+  "license": "MIT",
   "description": "Pendulum: a local-first LaTeX editor for the desktop.",
   "type": "module",
   "engines": {

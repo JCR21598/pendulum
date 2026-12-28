@@ -373,3 +373,7 @@ Known limits:
 | macOS (Apple silicon) | ✅ | ✅ | [docs/perf/2026-12-09-macos.md](docs/perf/2026-12-09-macos.md), [docs/ci/README.md](docs/ci/README.md) |
 | Windows | ✅ | ✅ | [docs/ci/README.md](docs/ci/README.md) |
 | Linux | ✅ | ✅ | [docs/ci/README.md](docs/ci/README.md) |
+
+## License
+
+[MIT](LICENSE)
