@@ -14,6 +14,12 @@ If the local environment cannot cover these checks, use the full macOS
 [platform smoke workflow](docs/ci/README.md#platform-build-smoke). Run full smoke on all
 three platforms before a release.
 
+## Running the app
+
+People keep working while agents run the app, so never open a visible Pendulum window unless asked to. Check the real app
+with [QA mode](README.md#qa-mode), `npm run smoke` or `npm run measure`, which stay in the background on macOS.
+Don't start `npm run dev`, open the built `.app` or pass `--window visible` for your own checks.
+
 ## Trello workflow
 
 Stories are tracked on the Pendulum Trello board.
