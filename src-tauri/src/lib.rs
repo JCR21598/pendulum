@@ -144,7 +144,7 @@ pub fn run() {
     let mode = DiagnosticsMode::from_env();
     #[cfg(feature = "qa")]
     let qa = qa::QaSettings::from_env().unwrap_or_else(|e| panic!("QA mode: {e}"));
-    #[cfg(feature = "qa")]
+    #[cfg(all(feature = "qa", target_os = "macos"))]
     let qa_window = qa.as_ref().map(|qa| qa.window);
     // Smoke, measurement and QA runs. Those with an invisible window run in the background.
     #[cfg(target_os = "macos")]
