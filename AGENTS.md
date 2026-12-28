@@ -1,6 +1,6 @@
 # Agent guidelines
 
-This repo will be public: never commit secrets, personal contact details or local machine paths.
+This repo is public: never commit secrets, personal contact details or local machine paths.
 
 ## Before opening a PR
 

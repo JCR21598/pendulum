@@ -3,6 +3,7 @@ name = "fake-latexmk"
 description = "Test-only stand-in for latexmk and test-project verification helpers. Never ships in release builds."
 version.workspace = true
 edition.workspace = true
+license.workspace = true
 publish.workspace = true
 
 [[bin]]

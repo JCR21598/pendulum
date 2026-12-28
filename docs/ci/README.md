@@ -80,30 +80,10 @@ The TeX packages are listed in the job, with the reason for each. A new fixture 
   - On `pull_request` events, cache writes are gated on `github.event.pull_request.head.repo.full_name == github.repository` (`save-if` / `if`), so untrusted/fork PRs never get write-capable cache access.
 - **Line endings**: `.gitattributes` sets `* text=auto eol=lf` so Windows runners check out LF files and pass `artifacts.rs` byte-for-byte contract checks.
 
-## Estimating private repository usage
+## Runner cost
 
-[GitHub Pro](https://docs.github.com/en/billing/concepts/product-billing/github-actions)
-includes $18 of shared monthly compute and 1 GB of artifact storage. At the December 2026
-[runner rates](https://docs.github.com/en/billing/reference/actions-runner-pricing), round
-each job up to a minute and multiply by $0.002 for Linux slim, $0.006 for Linux, $0.010 for
-Windows or $0.062 for macOS. Include retries and cancelled jobs that started.
-
-For example, assume one successful PR update followed by one merge. The old workflow
-averaged about 8¢ per run across 17 successful PR runs with both TeX suites. Reusing setup,
-removing packaging and adding the two slim jobs gives these estimates from the same step times.
-
-| Change | Previous PR + merge | Estimated PR + merge |
-|---|---:|---:|
-| Frontend only | 8¢ + 8¢ | 4¢ + 0¢ |
-| Rust source | 8¢ + 8¢ | 6¢ + 0¢ |
-| Cargo.lock | 8¢ + 8¢ | 6¢ + 6¢ |
-
-Cache misses can make dependency changes more expensive. Budget separately for manual runs
-and four or five full Monday runs each month. For example, 11 Linux minutes, 29 Windows
-minutes and 8 macOS minutes cost about 85¢ together. Check the
-[account billing dashboard](https://github.com/settings/billing/usage) for actual usage.
-Filter by repository and Actions to isolate this project, then check the account total.
-Other repositories and services can draw from the same allowance.
+Standard GitHub-hosted runners are [free for public repositories](https://docs.github.com/en/billing/concepts/product-billing/github-actions),
+and every job here uses one. Larger runners are billed even for public repositories.
 
 ## Verification record (2026-12-22): build sandbox
 
@@ -156,3 +136,4 @@ Verified via `gh api` against `JCR21598/pendulum` on 2026-12-11:
   - Default workflow token (`actions/permissions/workflow`): `default_workflow_permissions: "read"`, `can_approve_pull_request_reviews: false`.
   - General merge settings (`repos/JCR21598/pendulum`): `default_branch: "main"`, `allow_squash_merge: true`, `allow_merge_commit: true`, `allow_rebase_merge: true`, `delete_branch_on_merge: false`, `allow_auto_merge: false`.
 - **Update (2026-12-26)**: the repository now uses the required `Check` ruleset described [above](#regular-ci).
+- **Update (2026-12-28)**: the repository is public. CI runs for outside contributors need approval first.
