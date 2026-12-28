@@ -5,15 +5,18 @@
 //   npm run measure -- --runs 5       # startup, editor and PDF timings, plus memory
 //
 // Options: --app <binary> (defaults to this platform's release build), --runs <n>, --out <file.jsonl>.
-// On macOS the app runs in the background: its window is invisible and never takes focus. Elsewhere
-// it stays on top. Run on an unlocked, awake display: web views pause animation frames in hidden
-// windows, and the report flags it (env.rafMissed, env.hidden).
-import { execFileSync, spawn, spawnSync } from "node:child_process";
-import { mkdirSync, writeFileSync } from "node:fs";
+// The app runs in the background: its window can't be seen and never takes focus. On Linux that takes
+// a virtual display (Xvfb), which draws in software, so compare timings only with other such runs.
+// Run on an unlocked, awake display: web views pause animation frames in hidden windows, and the
+// report flags it (env.rafMissed, env.hidden).
+import { execFileSync, spawn } from "node:child_process";
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import os from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { parseArgs } from "node:util";
+import { startVirtualDisplay } from "../virtual-display.mjs";
+import { watchFocus } from "./focus.mjs";
 
 const root = resolve(dirname(fileURLToPath(import.meta.url)), "../..");
 const DEFAULT_APP = {
@@ -33,6 +36,8 @@ const { values: opts } = parseArgs({
 const app = resolve(root, opts.app ?? DEFAULT_APP ?? "");
 const mode = opts.smoke ? "smoke" : "measure";
 const runs = Number(opts.runs ?? (opts.smoke ? 1 : 5));
+/** Whether to check that the app leaves the focus alone. On Linux it has a display of its own. */
+const CHECK_FOCUS = mode === "smoke" && process.platform !== "linux";
 const RUN_TIMEOUT_MS = mode === "smoke" ? 60_000 : 180_000;
 
 /** pid → { ppid, rssKb, comm } for every process, where `ps` exists (macOS, Linux). */
@@ -74,33 +79,40 @@ function memoryMb(pid, before) {
   return kb ? Math.round((kb / 1024) * 10) / 10 : null; // 0 means the process was already exiting
 }
 
-/** The pid of the app that has the keyboard focus (macOS): 0 if no app has it, null if macOS didn't say. */
-function frontmostPid() {
-  const lsappinfo = (...args) => {
-    const { status, stdout } = spawnSync("lsappinfo", args, { encoding: "utf8" });
-    return status === 0 ? stdout.trim() : "";
-  };
-  const front = lsappinfo("front");
-  if (/^\[ *NULL *\]$/.test(front)) return 0;
-  const pid = front && lsappinfo("info", "-only", "pid", front).match(/^"pid"=(\d+)$/)?.[1];
-  return pid ? Number(pid) : null; // also when that app quit in between
+async function launch(run) {
+  const displayDir = process.platform === "linux" ? mkdtempSync(join(os.tmpdir(), "pendulum-display-")) : null;
+  let display;
+  let focus;
+  try {
+    display = displayDir && (await startVirtualDisplay(displayDir));
+    // Smoke only: asking this often would slow down what a measurement run times.
+    focus = CHECK_FOCUS ? await watchFocus() : null;
+    const before = focus?.pids.length;
+    const { pid, ...result } = await runApp(run, display?.env);
+    const seen = focus?.pids.slice(before) ?? [];
+    return { ...result, focus: { checks: seen.length, taken: seen.includes(pid) } };
+  } finally {
+    focus?.stop();
+    display?.stop();
+    if (displayDir) rmSync(displayDir, { recursive: true, force: true });
+  }
 }
 
-function launch(run) {
+function runApp(run, env) {
   return new Promise((resolveRun) => {
     const before = new Set(processes()?.keys() ?? []);
     const started = performance.now();
     const child = spawn(app, [], {
-      env: { ...process.env, PENDULUM_DIAGNOSTICS: mode },
+      env: { ...process.env, ...env, PENDULUM_DIAGNOSTICS: mode },
       stdio: ["ignore", "pipe", "inherit"],
     });
     const result = {
+      pid: child.pid,
       run,
       mode,
       events: {},
       memory: { readyMb: null, peakMb: null },
       hiddenEvents: 0,
-      focus: { checks: 0, taken: false },
       exitCode: null,
       error: null,
     };
@@ -109,15 +121,6 @@ function launch(run) {
       const mb = memoryMb(child.pid, before);
       if (mb !== null) peak = Math.max(peak, mb);
     }, 250);
-    // Smoke only: asking this often would slow down what a measurement run times.
-    const focusCheck =
-      process.platform === "darwin" && mode === "smoke"
-        ? setInterval(() => {
-            const pid = frontmostPid();
-            if (pid !== null) result.focus.checks++;
-            if (pid === child.pid) result.focus.taken = true;
-          }, 50)
-        : null;
     const timer = setTimeout(() => {
       result.error =
         result.events.visibility?.hidden === 1
@@ -147,7 +150,6 @@ function launch(run) {
     });
     child.on("exit", (code) => {
       clearInterval(sampler);
-      clearInterval(focusCheck);
       clearTimeout(timer);
       result.exitCode = code;
       result.memory.peakMb = peak || null;
@@ -246,9 +248,9 @@ if (opts.out || mode === "measure") {
 
 if (mode === "smoke") {
   const focusProblem = (r) => {
-    if (process.platform !== "darwin") return null; // only macOS runs the app in the background
+    if (!CHECK_FOCUS) return null;
     if (r.focus.taken) return "the app took focus from the one in use; automated runs must stay in the background";
-    return r.focus.checks ? null : "could not check whether the app took focus: `lsappinfo` didn't name the app in front";
+    return r.focus.checks ? null : "could not check whether the app took focus: the system didn't name the app in front";
   };
   for (const r of results) if (focusProblem(r)) console.log(`run ${r.run}: ${focusProblem(r)}`);
   const passed = results.filter(

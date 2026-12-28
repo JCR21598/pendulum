@@ -518,6 +518,24 @@ describe("QA mode", () => {
     }
   });
 
+  it("runs on a display of its own, which ends with the app", { skip: process.platform !== "linux" }, async () => {
+    await as(join(scratch, "display"), "qa-test/display", async () => {
+      const run = await start({ build: false });
+      try {
+        const env = readFileSync(`/proc/${run.pid}/environ`, "utf8").split("\0");
+        const display = env.find((entry) => entry.startsWith("DISPLAY=:"))?.slice("DISPLAY=:".length);
+        assert.ok(display && `:${display}` !== process.env.DISPLAY, "not the user's display");
+        assert.ok(!env.some((entry) => entry.startsWith("WAYLAND_DISPLAY=")));
+        const socket = `/tmp/.X11-unix/X${display}`;
+        assert.ok(existsSync(socket));
+        await stop();
+        await until("the display is gone", () => !existsSync(socket));
+      } finally {
+        await stop();
+      }
+    });
+  });
+
   it("fails to start, with the app's log, when the app exits during startup", async () => {
     await as(join(scratch, "broken"), "qa-test/broken", async () => {
       try {

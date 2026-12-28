@@ -139,9 +139,9 @@ jobs:
 
       # Drives the real app window (QA build) through startup, the QA bridge, editing and saving.
       # In this job rather than its own, to reuse the setup and Rust cache.
-      - name: Run desktop QA smoke under Xvfb
+      - name: Run desktop QA smoke
         timeout-minutes: 10
-        run: xvfb-run -a npm run test:qa
+        run: npm run test:qa
 
   tex:
     name: Real TeX security and correctness

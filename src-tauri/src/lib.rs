@@ -17,6 +17,7 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 use tauri::{Manager, Runtime, WebviewUrl, WebviewWindowBuilder};
 
+#[cfg(any(target_os = "macos", windows))]
 mod background;
 mod closing;
 mod events;
@@ -25,6 +26,9 @@ mod qa;
 
 /// How long the app takes to stop programs it runs in the background before it ends.
 const SHUTDOWN: Duration = Duration::from_secs(1);
+
+/// The main window's size.
+const WINDOW_SIZE: (f64, f64) = (1280.0, 800.0);
 
 /// How the app was started. Measurement and smoke runs set `PENDULUM_DIAGNOSTICS`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -226,18 +230,28 @@ pub fn run() {
 
             let mut window = WebviewWindowBuilder::new(app, "main", WebviewUrl::default())
                 .title("Pendulum")
-                .inner_size(background::SIZE.0, background::SIZE.1)
+                .inner_size(WINDOW_SIZE.0, WINDOW_SIZE.1)
                 .min_inner_size(720.0, 480.0);
             if let Some(script) = mode.init_script() {
                 // Web views pause rendering in windows that are hidden or fully covered, so runs would
-                // measure the window stacking, not the app. macOS can keep an invisible window drawing;
-                // elsewhere the window stays on top of the others.
+                // measure the window stacking, not the app. macOS and Windows can keep a window nobody
+                // sees drawing. On Linux the scripts give the app a display of its own; without one, its
+                // window stays on top of the others.
                 window = window.initialization_script(script);
-                window = if cfg!(target_os = "macos") {
-                    background::place(window)
-                } else {
-                    window.always_on_top(true).visible_on_all_workspaces(true)
-                };
+                #[cfg(any(target_os = "macos", windows))]
+                {
+                    window = background::place(window);
+                }
+                #[cfg(not(any(target_os = "macos", windows)))]
+                {
+                    window = window.always_on_top(true).visible_on_all_workspaces(true);
+                }
+                // Apps that share WebView2's folder must pass it the same arguments, and the user's own
+                // Pendulum may be running.
+                #[cfg(windows)]
+                {
+                    window = window.data_directory(app.path().app_local_data_dir()?.join("diagnostics"));
+                }
             }
             #[cfg(feature = "qa")]
             if let Some(qa) = &qa {
@@ -245,7 +259,7 @@ pub fn run() {
             }
             #[allow(unused_variables)]
             let window = window.build()?;
-            #[cfg(target_os = "macos")]
+            #[cfg(any(target_os = "macos", windows))]
             if mode != DiagnosticsMode::Off {
                 background::hide(&window)?;
             }
