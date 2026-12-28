@@ -226,7 +226,10 @@ const keepAwake =
 
 const results = [];
 for (let run = 1; run <= runs; run++) {
-  const result = await launch(run);
+  const result = await launch(run).catch((error) => {
+    console.error(error.message); // no virtual display
+    process.exit(1);
+  });
   results.push(result);
   const ready = result.events.ready;
   console.log(

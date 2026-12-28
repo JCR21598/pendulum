@@ -56,13 +56,13 @@ pub fn place<'a, R: Runtime, M: tauri::Manager<R>>(
     unobtrusive(window).position(1.0 - crate::WINDOW_SIZE.0, 100.0).always_on_top(true).visible_on_all_workspaces(true)
 }
 
-/// Place a window beyond every display, where it can't be clicked or focused.
+/// Prepare a window that [`hide`] then puts beyond every display. It starts hidden: Tauri ignores a
+/// starting position on no display, and would show the window on the main one. It can't be focused.
 #[cfg(windows)]
 pub fn place<'a, R: Runtime, M: tauri::Manager<R>>(
     window: WebviewWindowBuilder<'a, R, M>,
 ) -> WebviewWindowBuilder<'a, R, M> {
-    // Windows keeps coordinates within 16 bits, also once they are scaled for the display.
-    unobtrusive(window).position(-10_000.0, 100.0).focusable(false).additional_browser_args(BROWSER_ARGS)
+    unobtrusive(window).visible(false).focusable(false).additional_browser_args(BROWSER_ARGS)
 }
 
 /// Make a placed window see-through and click-through, on every Space, full-screen ones included, and
@@ -84,19 +84,31 @@ pub fn hide<R: Runtime>(window: &tauri::WebviewWindow<R>) -> tauri::Result<()> {
     Ok(())
 }
 
-/// Leave a placed window out of Alt+Tab and the taskbar, and show it on every virtual desktop: Windows
-/// treats a window on another desktop as hidden.
+/// Show a placed window beyond every display, without activating it. It stays out of Alt+Tab and the
+/// taskbar, and is on every virtual desktop: Windows treats a window on another one as hidden. Fails if
+/// the window is on a display after all.
 #[cfg(windows)]
 pub fn hide<R: Runtime>(window: &tauri::WebviewWindow<R>) -> tauri::Result<()> {
+    use windows_sys::Win32::Graphics::Gdi::{MONITOR_DEFAULTTONULL, MonitorFromWindow};
     use windows_sys::Win32::UI::WindowsAndMessaging::{
-        GWL_EXSTYLE, GetWindowLongPtrW, SetWindowLongPtrW, WS_EX_APPWINDOW, WS_EX_TOOLWINDOW,
+        GWL_EXSTYLE, GetWindowLongPtrW, SWP_NOACTIVATE, SWP_NOSIZE, SWP_NOZORDER, SWP_SHOWWINDOW, SetWindowLongPtrW,
+        SetWindowPos, WS_EX_APPWINDOW, WS_EX_TOOLWINDOW,
     };
 
+    /// Far from any display, and still a coordinate every part of Windows can handle (16 bits).
+    const BEYOND: i32 = -30_000;
     let hwnd = window.hwnd()?.0;
-    // SAFETY: `hwnd` is the live window, and these only read and set its style bits.
-    unsafe {
+    // SAFETY: `hwnd` is the live window, and these only read and set its style, place and visibility.
+    let on_display = unsafe {
         let style = GetWindowLongPtrW(hwnd, GWL_EXSTYLE);
         SetWindowLongPtrW(hwnd, GWL_EXSTYLE, (style & !(WS_EX_APPWINDOW as isize)) | WS_EX_TOOLWINDOW as isize);
+        // Not Tauri's `show`, which activates the window.
+        let flags = SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE | SWP_SHOWWINDOW;
+        SetWindowPos(hwnd, std::ptr::null_mut(), BEYOND, BEYOND, 0, 0, flags);
+        !MonitorFromWindow(hwnd, MONITOR_DEFAULTTONULL).is_null()
+    };
+    if on_display {
+        return Err(std::io::Error::other("the window of this automated run is still on a display").into());
     }
     Ok(())
 }
