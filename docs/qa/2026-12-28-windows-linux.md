@@ -27,7 +27,8 @@ The window is at −30000, −30000. It never activates, and is out of the taskb
 
 A Wayland app can't place or hide its window, or decline focus. So the scripts start the app on a virtual display
 (Xvfb, `scripts/virtual-display.mjs`), which needs a key to connect. It ends with its last connection. The script holds
-one until the app is up, so nothing stays behind when either of them is killed.
+one until the app is up, so the display ends when both are gone, also if they are killed. The exception is a script
+killed in the moment before it has connected: then an idle Xvfb stays behind.
 
 | | Before | After |
 |---|---|---|

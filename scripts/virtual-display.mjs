@@ -43,6 +43,7 @@ function connect(number, key) {
  *
  * The display ends with its last connection. This script holds one until `release`, or until the script
  * ends in any way, so a display that no app got to use doesn't stay behind. Release it once the app is up.
+ * Only a script killed in the moment between the display's start and that connection leaves it running.
  */
 export async function startVirtualDisplay(dir) {
   const key = randomBytes(16);
