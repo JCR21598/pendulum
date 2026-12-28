@@ -27,6 +27,8 @@ afterEach(() => {
   delete window.__PENDULUM_QA_DRAIN__;
 });
 
+/** For waits that include the first render, which takes over a second on a busy machine. */
+const SLOW = { timeout: 4000 };
 const SECTION = "\\section{Intro}\nFirst line.\n";
 
 function qaPlatform(overrides: Partial<FakePlatform> = {}) {
@@ -65,7 +67,7 @@ function qaPlatform(overrides: Partial<FakePlatform> = {}) {
     await waitFor(() => {
       reply = replies.find((r) => r.id === id);
       expect(reply).toBeDefined();
-    }, { timeout: 4000 });
+    }, SLOW);
     return reply!;
   };
   const readyState = async () => {
@@ -73,7 +75,7 @@ function qaPlatform(overrides: Partial<FakePlatform> = {}) {
     await waitFor(async () => {
       state = (await send({ command: "state", args: { text: false } })).state;
       expect(state?.ready).toBe(true);
-    });
+    }, SLOW);
     return state!;
   };
   return { send, readyState, writeText, disk };
@@ -82,7 +84,7 @@ function qaPlatform(overrides: Partial<FakePlatform> = {}) {
 describe("QA bridge", () => {
   it("reports the workspace state as JSON", async () => {
     const { readyState } = qaPlatform();
-    await waitFor(async () => expect((await readyState()).toolchain.status).toBe("checked"));
+    await waitFor(async () => expect((await readyState()).toolchain.status).toBe("checked"), SLOW);
     const state = await readyState();
     expect(state).toEqual({
       ready: true,
