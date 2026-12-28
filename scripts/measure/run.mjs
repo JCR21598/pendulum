@@ -93,7 +93,7 @@ async function launch(run) {
     return { ...result, focus: { checks: seen.length, taken: seen.includes(pid) } };
   } finally {
     focus?.stop();
-    display?.stop();
+    display?.release();
     if (displayDir) rmSync(displayDir, { recursive: true, force: true });
   }
 }

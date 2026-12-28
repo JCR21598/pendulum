@@ -20,13 +20,14 @@ The window is at −30000, −30000. It never activates, and is out of the taskb
   made no difference to WebView2, so the app doesn't.
 - **What didn't work.** Giving the window that position when creating it: Tauri ignores a starting position on no
   display and shows the window on the main one. It took no focus and passed every check, and only a screenshot showed it.
-  So the window starts hidden, is shown once it has been moved, and the run fails if Windows still finds it on a display.
+  So the window starts hidden, and is shown only once Windows confirms that it is on no display. Otherwise the run fails.
 - **Check.** `npm run smoke` asks Windows which app has the focus every 50 ms, and fails if it is Pendulum.
 
 ## Linux: a display of its own
 
 A Wayland app can't place or hide its window, or decline focus. So the scripts start the app on a virtual display
-(Xvfb, `scripts/virtual-display.mjs`), which needs a key to connect and ends with the app.
+(Xvfb, `scripts/virtual-display.mjs`), which needs a key to connect. It ends with its last connection. The script holds
+one until the app is up, so nothing stays behind when either of them is killed.
 
 | | Before | After |
 |---|---|---|

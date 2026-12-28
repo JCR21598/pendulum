@@ -208,12 +208,20 @@ export async function start(options = {}) {
   const run = { pid: child.pid, port: null, token, runDir, branch, window, project, startedAt: new Date().toISOString() };
   mkdirSync(stateDir(), { recursive: true });
   writeFileSync(runFile(), JSON.stringify(run, null, 2), { mode: 0o600 });
+  try {
+    return await untilReady(run);
+  } finally {
+    display?.release();
+  }
+}
 
+/** Wait until the app that `run` describes has its workspace ready, and return its details and state. */
+async function untilReady(run) {
+  const { runDir } = run;
   const timeoutMs = startTimeoutMs();
   const deadline = Date.now() + timeoutMs;
   while (!run.port) {
     if (!isOurApp(run.pid)) {
-      display?.stop();
       throw new QaError("exited", `The QA app exited during startup. Log:\n${logTail(run)}`);
     }
     if (Date.now() > deadline) throw new QaError("timeout", `The QA app did not start. Log:\n${logTail(run)}`);

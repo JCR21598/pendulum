@@ -3,7 +3,7 @@
 // Needs a desktop session with an awake, unlocked display (web views stop drawing otherwise), so
 // it is not part of `npm test`. Builds the QA app first.
 import assert from "node:assert/strict";
-import { execFileSync, spawnSync } from "node:child_process";
+import { execFileSync, spawn, spawnSync } from "node:child_process";
 import { chmodSync, copyFileSync, cpSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
 import os from "node:os";
 import { basename, delimiter, join, resolve } from "node:path";
@@ -534,6 +534,17 @@ describe("QA mode", () => {
         await stop();
       }
     });
+  });
+
+  it("leaves no display behind when the launcher is killed before the app starts", { skip: process.platform !== "linux" }, async () => {
+    const script = `import { startVirtualDisplay } from ${JSON.stringify(join(ROOT, "scripts/virtual-display.mjs"))};
+      console.log((await startVirtualDisplay(${JSON.stringify(scratch)})).env.DISPLAY);`;
+    const launcher = spawn(process.execPath, ["--input-type=module", "-e", script], { stdio: ["ignore", "pipe", "inherit"] });
+    const display = await new Promise((resolve) => launcher.stdout.once("data", (line) => resolve(String(line).trim().slice(1))));
+    const socket = `/tmp/.X11-unix/X${display}`;
+    assert.ok(existsSync(socket));
+    launcher.kill("SIGKILL");
+    await until("the display is gone", () => !existsSync(socket));
   });
 
   it("fails to start, with the app's log, when the app exits during startup", async () => {

@@ -79,9 +79,9 @@ pub fn hide<R: Runtime>(window: &tauri::WebviewWindow<R>) -> tauri::Result<()> {
     Ok(())
 }
 
-/// Show a placed window beyond every display, without activating it. It stays out of Alt+Tab and the
-/// taskbar, and is on every virtual desktop: Windows treats a window on another one as hidden. Fails if
-/// the window is on a display after all.
+/// Move a placed window beyond every display, then show it, without activating it. It stays out of Alt+Tab and the
+/// taskbar, and is on every virtual desktop: Windows treats a window on another one as hidden. If it is
+/// still on a display, this fails and the window stays hidden.
 #[cfg(windows)]
 pub fn hide<R: Runtime>(window: &tauri::WebviewWindow<R>) -> tauri::Result<()> {
     use windows_sys::Win32::Graphics::Gdi::{MONITOR_DEFAULTTONULL, MonitorFromWindow};
@@ -94,16 +94,18 @@ pub fn hide<R: Runtime>(window: &tauri::WebviewWindow<R>) -> tauri::Result<()> {
     const BEYOND: i32 = -30_000;
     let hwnd = window.hwnd()?.0;
     // SAFETY: `hwnd` is the live window, and these only read and set its style, place and visibility.
-    let on_display = unsafe {
+    let shown = unsafe {
         let style = GetWindowLongPtrW(hwnd, GWL_EXSTYLE);
         SetWindowLongPtrW(hwnd, GWL_EXSTYLE, (style & !(WS_EX_APPWINDOW as isize)) | WS_EX_TOOLWINDOW as isize);
-        // Not Tauri's `show`, which activates the window.
-        let flags = SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE | SWP_SHOWWINDOW;
-        SetWindowPos(hwnd, std::ptr::null_mut(), BEYOND, BEYOND, 0, 0, flags);
-        !MonitorFromWindow(hwnd, MONITOR_DEFAULTTONULL).is_null()
+        // Not Tauri's `set_position` and `show`: the latter activates the window.
+        let place = |flags| {
+            let flags = SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE | flags;
+            SetWindowPos(hwnd, std::ptr::null_mut(), BEYOND, BEYOND, 0, 0, flags) != 0
+        };
+        place(0) && MonitorFromWindow(hwnd, MONITOR_DEFAULTTONULL).is_null() && place(SWP_SHOWWINDOW)
     };
-    if on_display {
-        return Err(std::io::Error::other("the window of this automated run is still on a display").into());
+    if !shown {
+        return Err(std::io::Error::other("could not keep the window of this automated run off every display").into());
     }
     Ok(())
 }
