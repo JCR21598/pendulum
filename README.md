@@ -163,8 +163,10 @@ Run everything from the repository root.
 
 Builds are unsigned for now. On macOS, open an unsigned build with right-click → Open the first time.
 
-`npm run smoke` and `npm run measure` need a release build (`npm run build` or `npm run build:app`) and a visible,
+`npm run smoke` and `npm run measure` need a release build (`npm run build` or `npm run build:app`) and an awake,
 unlocked display: web views pause rendering in hidden windows, and the scripts report that when it happens.
+On macOS both run in the background, with the same invisible window as [QA mode](#qa-mode), so you can keep working,
+and `npm run smoke` fails if the app takes focus. On Windows and Linux the window stays on top until the run ends.
 
 ## QA mode
 

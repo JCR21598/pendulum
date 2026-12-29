@@ -5,9 +5,10 @@
 //   npm run measure -- --runs 5       # startup, editor and PDF timings, plus memory
 //
 // Options: --app <binary> (defaults to this platform's release build), --runs <n>, --out <file.jsonl>.
-// Run on an unlocked, awake display: web views pause animation frames in hidden windows, and the
-// report flags it (env.rafMissed, env.hidden).
-import { execFileSync, spawn } from "node:child_process";
+// On macOS the app runs in the background: its window is invisible and never takes focus. Elsewhere
+// it stays on top. Run on an unlocked, awake display: web views pause animation frames in hidden
+// windows, and the report flags it (env.rafMissed, env.hidden).
+import { execFileSync, spawn, spawnSync } from "node:child_process";
 import { mkdirSync, writeFileSync } from "node:fs";
 import os from "node:os";
 import { dirname, join, resolve } from "node:path";
@@ -73,6 +74,18 @@ function memoryMb(pid, before) {
   return kb ? Math.round((kb / 1024) * 10) / 10 : null; // 0 means the process was already exiting
 }
 
+/** The pid of the app that has the keyboard focus (macOS): 0 if no app has it, null if macOS didn't say. */
+function frontmostPid() {
+  const lsappinfo = (...args) => {
+    const { status, stdout } = spawnSync("lsappinfo", args, { encoding: "utf8" });
+    return status === 0 ? stdout.trim() : "";
+  };
+  const front = lsappinfo("front");
+  if (/^\[ *NULL *\]$/.test(front)) return 0;
+  const pid = front && lsappinfo("info", "-only", "pid", front).match(/^"pid"=(\d+)$/)?.[1];
+  return pid ? Number(pid) : null; // also when that app quit in between
+}
+
 function launch(run) {
   return new Promise((resolveRun) => {
     const before = new Set(processes()?.keys() ?? []);
@@ -87,6 +100,7 @@ function launch(run) {
       events: {},
       memory: { readyMb: null, peakMb: null },
       hiddenEvents: 0,
+      focus: { checks: 0, taken: false },
       exitCode: null,
       error: null,
     };
@@ -95,10 +109,19 @@ function launch(run) {
       const mb = memoryMb(child.pid, before);
       if (mb !== null) peak = Math.max(peak, mb);
     }, 250);
+    // Smoke only: asking this often would slow down what a measurement run times.
+    const focusCheck =
+      process.platform === "darwin" && mode === "smoke"
+        ? setInterval(() => {
+            const pid = frontmostPid();
+            if (pid !== null) result.focus.checks++;
+            if (pid === child.pid) result.focus.taken = true;
+          }, 50)
+        : null;
     const timer = setTimeout(() => {
       result.error =
         result.events.visibility?.hidden === 1
-          ? `timed out after ${RUN_TIMEOUT_MS / 1000} s with the window hidden: WebKit pauses rendering for hidden windows, so keep it visible`
+          ? `timed out after ${RUN_TIMEOUT_MS / 1000} s with the window hidden: WebKit pauses rendering for hidden windows, so keep the screen unlocked and awake`
           : `timed out after ${RUN_TIMEOUT_MS / 1000} s`;
       child.kill("SIGKILL");
     }, RUN_TIMEOUT_MS);
@@ -124,6 +147,7 @@ function launch(run) {
     });
     child.on("exit", (code) => {
       clearInterval(sampler);
+      clearInterval(focusCheck);
       clearTimeout(timer);
       result.exitCode = code;
       result.memory.peakMb = peak || null;
@@ -221,8 +245,14 @@ if (opts.out || mode === "measure") {
 }
 
 if (mode === "smoke") {
+  const focusProblem = (r) => {
+    if (process.platform !== "darwin") return null; // only macOS runs the app in the background
+    if (r.focus.taken) return "the app took focus from the one in use; automated runs must stay in the background";
+    return r.focus.checks ? null : "could not check whether the app took focus: `lsappinfo` didn't name the app in front";
+  };
+  for (const r of results) if (focusProblem(r)) console.log(`run ${r.run}: ${focusProblem(r)}`);
   const passed = results.filter(
-    (r) => complete(r) && r.events.ready?.["pdf.pages"] > 0 && r.events.ready?.["source.chars"] > 0,
+    (r) => complete(r) && r.events.ready?.["pdf.pages"] > 0 && r.events.ready?.["source.chars"] > 0 && !focusProblem(r),
   ).length;
   const ok = passed === results.length;
   console.log(

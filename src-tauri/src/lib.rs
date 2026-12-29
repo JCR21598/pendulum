@@ -17,6 +17,7 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 use tauri::{Manager, Runtime, WebviewUrl, WebviewWindowBuilder};
 
+mod background;
 mod closing;
 mod events;
 #[cfg(feature = "qa")]
@@ -143,14 +144,24 @@ pub fn run() {
     let mode = DiagnosticsMode::from_env();
     #[cfg(feature = "qa")]
     let qa = qa::QaSettings::from_env().unwrap_or_else(|e| panic!("QA mode: {e}"));
-    #[cfg(feature = "qa")]
+    #[cfg(all(feature = "qa", target_os = "macos"))]
     let qa_window = qa.as_ref().map(|qa| qa.window);
+    // Smoke, measurement and QA runs. Those with an invisible window run in the background.
+    #[cfg(target_os = "macos")]
+    let automated = mode != DiagnosticsMode::Off;
+    #[cfg(target_os = "macos")]
+    let in_background = automated;
+    #[cfg(all(feature = "qa", target_os = "macos"))]
+    let (automated, in_background) = (
+        automated || qa_window.is_some(),
+        in_background || matches!(qa_window, Some(qa::WindowMode::Invisible | qa::WindowMode::Offscreen)),
+    );
     let closing = Arc::new(closing::CloseGuard::default());
     let builder = closing.attach(register_commands(tauri::Builder::default()));
     let close_sink = Arc::clone(&closing);
-    // QA runs never take focus from the app the user is working in.
-    #[cfg(all(feature = "qa", target_os = "macos"))]
-    let builder = builder.activate_ignoring_other_apps(qa_window.is_none());
+    // Automated runs never take focus from the app the user is working in.
+    #[cfg(target_os = "macos")]
+    let builder = builder.activate_ignoring_other_apps(!automated);
     #[allow(unused_mut)]
     let mut app = builder
         .setup(move |app| {
@@ -215,19 +226,29 @@ pub fn run() {
 
             let mut window = WebviewWindowBuilder::new(app, "main", WebviewUrl::default())
                 .title("Pendulum")
-                .inner_size(1280.0, 800.0) // QA mode's window placement assumes this width
+                .inner_size(background::SIZE.0, background::SIZE.1)
                 .min_inner_size(720.0, 480.0);
             if let Some(script) = mode.init_script() {
-                // Web views pause rendering in windows that are hidden or fully covered, and macOS may
-                // open a newly launched app behind the active one. Keep diagnostics windows on top and
-                // on every Space so runs measure the app, not the window stacking.
-                window = window.initialization_script(script).always_on_top(true).visible_on_all_workspaces(true);
+                // Web views pause rendering in windows that are hidden or fully covered, so runs would
+                // measure the window stacking, not the app. macOS can keep an invisible window drawing;
+                // elsewhere the window stays on top of the others.
+                window = window.initialization_script(script);
+                window = if cfg!(target_os = "macos") {
+                    background::place(window)
+                } else {
+                    window.always_on_top(true).visible_on_all_workspaces(true)
+                };
             }
             #[cfg(feature = "qa")]
             if let Some(qa) = &qa {
                 window = qa.configure_window(window);
             }
-            window.build()?;
+            #[allow(unused_variables)]
+            let window = window.build()?;
+            #[cfg(target_os = "macos")]
+            if mode != DiagnosticsMode::Off {
+                background::hide(&window)?;
+            }
             #[cfg(feature = "qa")]
             if let Some(qa) = qa.clone() {
                 qa::start(app.handle(), qa, bridge)?;
@@ -236,10 +257,9 @@ pub fn run() {
         })
         .build(tauri::generate_context!())
         .expect("Pendulum failed to start");
-    // An invisible QA window's app has no Dock icon or menu bar and isn't in the app switcher.
-    #[cfg(all(feature = "qa", target_os = "macos"))]
-    if matches!(qa_window, Some(qa::WindowMode::Invisible | qa::WindowMode::Offscreen)) {
-        app.set_activation_policy(tauri::ActivationPolicy::Accessory);
+    #[cfg(target_os = "macos")]
+    if in_background {
+        background::launch_in_background(&mut app);
     }
     app.run(move |app, event| match event {
         #[cfg(target_os = "macos")]
