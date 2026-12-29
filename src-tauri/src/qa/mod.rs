@@ -11,6 +11,7 @@
 #[cfg(target_os = "macos")]
 mod macos;
 
+use crate::background;
 use pendulum_core::dispatch::{Core, CoreConfig, QaSink};
 use pendulum_core::error::CoreError;
 use pendulum_core::process::ToolchainSearch;
@@ -35,8 +36,6 @@ const UI_TIMEOUT: Duration = Duration::from_secs(20);
 const OPEN_TIMEOUT: Duration = Duration::from_secs(90);
 /// How much longer than a build may take the app gets to save files before it, and show the PDF after it.
 const COMPILE_MARGIN: Duration = Duration::from_secs(60);
-/// The main window's width, as `lib.rs` builds it.
-const WIDTH: f64 = 1280.0;
 /// Largest request line accepted from a client: an edit can carry a long line of text.
 const MAX_REQUEST_BYTES: u64 = 1024 * 1024;
 
@@ -44,7 +43,7 @@ const MAX_REQUEST_BYTES: u64 = 1024 * 1024;
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub enum WindowMode {
-    /// macOS: a borderless, fully transparent window that ignores clicks, floats on every Space and
+    /// macOS: a borderless, see-through window that ignores clicks, floats on every Space and
     /// overlaps the main display by one point (a window on no display stops drawing), out of the
     /// Dock and the app switcher, never focused. Elsewhere this falls back to `Visible`.
     Invisible,
@@ -148,14 +147,7 @@ impl QaSettings {
             window = window.data_directory(std::fs::read_link(&app_data).unwrap_or(app_data).join("webview"));
         }
         window = match self.window {
-            // Borderless, because macOS keeps a titled window's title bar on screen. One point of
-            // the window overlaps the main display: windows on no display stop drawing.
-            WindowMode::Invisible => window
-                .position(1.0 - WIDTH, 100.0)
-                .decorations(false)
-                .skip_taskbar(true)
-                .always_on_top(true)
-                .visible_on_all_workspaces(true),
+            WindowMode::Invisible => background::place(window),
             WindowMode::Visible => window.position(24.0, 48.0).always_on_top(true).visible_on_all_workspaces(true),
             WindowMode::Offscreen => window.position(-20_000.0, -20_000.0).decorations(false).skip_taskbar(true),
         };
@@ -402,7 +394,8 @@ pub fn start(app: &AppHandle<Wry>, settings: QaSettings, bridge: Arc<Bridge>) ->
     if settings.window == WindowMode::Invisible
         && let Some(window) = app.get_webview_window("main")
     {
-        macos::make_invisible(&window).map_err(|e| e.message)?;
+        background::hide(&window).map_err(|e| e.to_string())?;
+        macos::ignore_occlusion(&window).map_err(|e| e.message)?;
     }
 
     let listener = TcpListener::bind(("127.0.0.1", 0)).map_err(|e| format!("control port: {e}"))?;
