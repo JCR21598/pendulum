@@ -17,7 +17,7 @@ three platforms before a release.
 ## Running the app
 
 People keep working while agents run the app, so never open a visible Pendulum window unless asked to. Check the real app
-with [QA mode](README.md#qa-mode), `npm run smoke` or `npm run measure`, which stay in the background on macOS.
+with [QA mode](README.md#qa-mode), `npm run smoke` or `npm run measure`, which stay in the background.
 Don't start `npm run dev`, open the built `.app` or pass `--window visible` for your own checks.
 
 ## Trello workflow

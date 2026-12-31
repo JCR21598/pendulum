@@ -3,7 +3,7 @@
 // Needs a desktop session with an awake, unlocked display (web views stop drawing otherwise), so
 // it is not part of `npm test`. Builds the QA app first.
 import assert from "node:assert/strict";
-import { execFileSync, spawnSync } from "node:child_process";
+import { execFileSync, spawn, spawnSync } from "node:child_process";
 import { chmodSync, copyFileSync, cpSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
 import os from "node:os";
 import { basename, delimiter, join, resolve } from "node:path";
@@ -516,6 +516,35 @@ describe("QA mode", () => {
       await as(join(scratch, "one"), "qa-test/one", () => stop());
       await as(join(scratch, "other"), "qa-test/two", () => stop());
     }
+  });
+
+  it("runs on a display of its own, which ends with the app", { skip: process.platform !== "linux" }, async () => {
+    await as(join(scratch, "display"), "qa-test/display", async () => {
+      const run = await start({ build: false });
+      try {
+        const env = readFileSync(`/proc/${run.pid}/environ`, "utf8").split("\0");
+        const display = env.find((entry) => entry.startsWith("DISPLAY=:"))?.slice("DISPLAY=:".length);
+        assert.ok(display && `:${display}` !== process.env.DISPLAY, "not the user's display");
+        assert.ok(!env.some((entry) => entry.startsWith("WAYLAND_DISPLAY=")));
+        const socket = `/tmp/.X11-unix/X${display}`;
+        assert.ok(existsSync(socket));
+        await stop();
+        await until("the display is gone", () => !existsSync(socket));
+      } finally {
+        await stop();
+      }
+    });
+  });
+
+  it("leaves no display behind when the launcher is killed before the app starts", { skip: process.platform !== "linux" }, async () => {
+    const script = `import { startVirtualDisplay } from ${JSON.stringify(join(ROOT, "scripts/virtual-display.mjs"))};
+      console.log((await startVirtualDisplay(${JSON.stringify(scratch)})).env.DISPLAY);`;
+    const launcher = spawn(process.execPath, ["--input-type=module", "-e", script], { stdio: ["ignore", "pipe", "inherit"] });
+    const display = await new Promise((resolve) => launcher.stdout.once("data", (line) => resolve(String(line).trim().slice(1))));
+    const socket = `/tmp/.X11-unix/X${display}`;
+    assert.ok(existsSync(socket));
+    launcher.kill("SIGKILL");
+    await until("the display is gone", () => !existsSync(socket));
   });
 
   it("fails to start, with the app's log, when the app exits during startup", async () => {

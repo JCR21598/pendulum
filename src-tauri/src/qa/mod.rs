@@ -11,7 +11,6 @@
 #[cfg(target_os = "macos")]
 mod macos;
 
-use crate::background;
 use pendulum_core::dispatch::{Core, CoreConfig, QaSink};
 use pendulum_core::error::CoreError;
 use pendulum_core::process::ToolchainSearch;
@@ -45,7 +44,8 @@ const MAX_REQUEST_BYTES: u64 = 1024 * 1024;
 pub enum WindowMode {
     /// macOS: a borderless, see-through window that ignores clicks, floats on every Space and
     /// overlaps the main display by one point (a window on no display stops drawing), out of the
-    /// Dock and the app switcher, never focused. Elsewhere this falls back to `Visible`.
+    /// Dock and the app switcher, never focused. Windows: a window beyond every display that can't be
+    /// focused. Linux: an ordinary window, on the virtual display the launcher starts for it.
     Invisible,
     /// On screen, on top and labelled with the title. Never focused; closes itself when idle like
     /// every QA window.
@@ -88,8 +88,8 @@ impl QaSettings {
             return Err("PENDULUM_QA_TOKEN must be at least 32 characters".into());
         }
         let window = match var("PENDULUM_QA_WINDOW").as_deref() {
-            None | Some("" | "invisible") if cfg!(target_os = "macos") => WindowMode::Invisible,
-            None | Some("" | "invisible" | "visible") => WindowMode::Visible,
+            None | Some("" | "invisible") => WindowMode::Invisible,
+            Some("visible") => WindowMode::Visible,
             Some("offscreen") => WindowMode::Offscreen,
             Some(other) => {
                 return Err(format!("unknown PENDULUM_QA_WINDOW {other:?}: use invisible, visible or offscreen"));
@@ -147,7 +147,10 @@ impl QaSettings {
             window = window.data_directory(std::fs::read_link(&app_data).unwrap_or(app_data).join("webview"));
         }
         window = match self.window {
-            WindowMode::Invisible => background::place(window),
+            #[cfg(any(target_os = "macos", windows))]
+            WindowMode::Invisible => crate::background::place(window),
+            #[cfg(not(any(target_os = "macos", windows)))]
+            WindowMode::Invisible => window,
             WindowMode::Visible => window.position(24.0, 48.0).always_on_top(true).visible_on_all_workspaces(true),
             WindowMode::Offscreen => window.position(-20_000.0, -20_000.0).decorations(false).skip_taskbar(true),
         };
@@ -390,11 +393,12 @@ struct Server {
 /// waits for, and the idle timeout.
 pub fn start(app: &AppHandle<Wry>, settings: QaSettings, bridge: Arc<Bridge>) -> Result<(), String> {
     std::fs::create_dir_all(settings.app_data_dir()).map_err(|e| format!("app data folder: {e}"))?;
-    #[cfg(target_os = "macos")]
+    #[cfg(any(target_os = "macos", windows))]
     if settings.window == WindowMode::Invisible
         && let Some(window) = app.get_webview_window("main")
     {
-        background::hide(&window).map_err(|e| e.to_string())?;
+        crate::background::hide(&window).map_err(|e| e.to_string())?;
+        #[cfg(target_os = "macos")]
         macos::ignore_occlusion(&window).map_err(|e| e.message)?;
     }
 
@@ -699,8 +703,7 @@ mod tests {
 
         let settings = QaSettings::from_vars(vars(&[("PENDULUM_QA_BRANCH", "feat/qa")])).unwrap().unwrap();
         assert_eq!(settings.title(), "Pendulum QA · feat/qa");
-        let default = if cfg!(target_os = "macos") { WindowMode::Invisible } else { WindowMode::Visible };
-        assert_eq!(settings.window, default);
+        assert_eq!(settings.window, WindowMode::Invisible);
         assert_eq!(settings.app_data_dir(), run.path().join("app-data"));
         assert_eq!(settings.idle, Duration::from_secs(1800));
         assert_eq!(settings.build_limits(), Limits::default());

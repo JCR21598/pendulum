@@ -28,6 +28,7 @@ import os from "node:os";
 import { basename, dirname, isAbsolute, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { parseArgs } from "node:util";
+import { startVirtualDisplay } from "../virtual-display.mjs";
 import { RUN_MARKER, RUN_PREFIX, removeRunDir, runsBinary } from "./ownership.mjs";
 
 const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "../..");
@@ -179,12 +180,20 @@ export async function start(options = {}) {
   const branch = branchName();
   const window = options.window ?? (options.resume ? existing.window : "invisible");
   const log = openSync(join(runDir, "app.log"), options.resume ? "a" : "w");
+  let display = null;
+  if (window === "invisible" && process.platform === "linux") {
+    display = await startVirtualDisplay(runDir).catch((error) => {
+      if (!options.resume) removeRunDir(runDir, token);
+      throw new QaError("display", error.message);
+    });
+  }
   const child = spawn(BINARY, [], {
     cwd: runDir,
     detached: true,
     stdio: ["ignore", log, log],
     env: {
       ...process.env,
+      ...display?.env,
       PENDULUM_DIAGNOSTICS: "",
       PENDULUM_QA_RUN_DIR: runDir,
       PENDULUM_QA_TOKEN: token,
@@ -199,7 +208,16 @@ export async function start(options = {}) {
   const run = { pid: child.pid, port: null, token, runDir, branch, window, project, startedAt: new Date().toISOString() };
   mkdirSync(stateDir(), { recursive: true });
   writeFileSync(runFile(), JSON.stringify(run, null, 2), { mode: 0o600 });
+  try {
+    return await untilReady(run);
+  } finally {
+    display?.release();
+  }
+}
 
+/** Wait until the app that `run` describes has its workspace ready, and return its details and state. */
+async function untilReady(run) {
+  const { runDir } = run;
   const timeoutMs = startTimeoutMs();
   const deadline = Date.now() + timeoutMs;
   while (!run.port) {

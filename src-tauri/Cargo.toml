@@ -40,6 +40,10 @@ objc2-app-kit = { version = "0.3", optional = true, default-features = false, fe
 objc2-web-kit = { version = "0.3", optional = true, default-features = false, features = ["std", "block2", "objc2-app-kit", "WKWebView", "WKSnapshotConfiguration"] }
 block2 = { version = "0.6", optional = true }
 
+[target.'cfg(windows)'.dependencies]
+# Keeps the window of automated runs out of sight; see `src/background.rs`.
+windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_Graphics_Gdi", "Win32_UI_WindowsAndMessaging"] }
+
 [dev-dependencies]
 tauri = { version = "2.13", features = ["test"] }
 tempfile.workspace = true

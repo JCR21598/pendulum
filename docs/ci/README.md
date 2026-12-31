@@ -33,7 +33,7 @@ and security tests. Every selected platform uses pinned, checksummed TinyTeX wit
 | What to check | Platform | Scope |
 |---|---|---|
 | Sandbox and security tests only | `windows`, `linux`, `macos` or `all` | `sandbox` |
-| Linux release build, launch under Xvfb and .deb | `linux` | `all` |
+| Linux release build, launch and .deb | `linux` | `all` |
 | macOS release build, launch, desktop QA and .app | `macos` | `all` |
 | Windows release build, launch, desktop QA and NSIS installer | `windows` | `all` |
 | All three before a release | `all` | `all` |
@@ -52,7 +52,8 @@ gh workflow run platform-smoke.yml -f platform=all -f scope=all
 An ordinary merge gets no second integration check. Packaging and platform-specific
 regressions can wait until Monday unless someone starts a full run earlier. Before merging platform-sensitive changes, check the affected platform. On macOS,
 follow the [local checks](../../AGENTS.md#before-opening-a-pr) with an unlocked display.
-Screenshots, window titles and detecting a window that fails to draw are macOS-only QA checks.
+Screenshots, window titles and detecting a window that fails to draw are macOS-only QA checks. No check looks at the
+screen on Windows. Instead, the app refuses an automated run whose window is on a display.
 
 ### Desktop QA smoke
 

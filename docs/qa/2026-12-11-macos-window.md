@@ -76,6 +76,5 @@ Two more findings:
   builds call it, after checking that the web view responds to it; the release binary contains no reference to it.
   If a future macOS drops it, the app logs that, and QA state will show `rendering: false`. Use
   `npm run qa -- --window visible` until it's fixed.
-- **Other platforms (not verified yet).** Windows and Linux use the `visible` window: labelled with "QA" and the
-  branch, on top, never focused, and closed when idle (30 minutes by default). Screenshots are macOS-only for now
-  and return `unsupported` elsewhere. The CI story should run `npm run test:qa` there (on Linux under `xvfb-run`).
+- **Other platforms.** See [2026-12-28-windows-linux.md](2026-12-28-windows-linux.md). Screenshots are macOS-only for
+  now and return `unsupported` elsewhere.
