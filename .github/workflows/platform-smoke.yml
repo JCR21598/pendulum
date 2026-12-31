@@ -131,7 +131,7 @@ jobs:
 
       - name: Run Linux app smoke check
         if: inputs.scope != 'sandbox'
-        run: xvfb-run -a npm run smoke
+        run: npm run smoke
 
       - name: Upload Linux build artifact
         if: inputs.scope != 'sandbox'

@@ -1,11 +1,9 @@
 //! Windows for automated runs (QA mode, `npm run smoke` and `npm run measure`), which must keep
 //! drawing without getting in the way of whoever is using the computer. Public API only: release
-//! builds include this. See `docs/qa/` for the macOS evidence.
+//! builds include this. See `docs/qa/` for the evidence. Linux has no window that does this: there the
+//! scripts give the app a virtual display of its own (`scripts/virtual-display.mjs`).
 
 use tauri::{Runtime, WebviewWindowBuilder};
-
-/// The main window's size, as `lib.rs` builds it.
-pub const SIZE: (f64, f64) = (1280.0, 800.0);
 
 /// Invisible to people, but not fully transparent: WebKit can take such a window for a covered one,
 /// and stop drawing.
@@ -32,20 +30,34 @@ pub fn launch_in_background(app: &mut tauri::App) {
     }
 }
 
-/// Place a window that [`hide`] then makes invisible: borderless, because macOS keeps a titled
-/// window's title bar on screen, with one point of it over the main display, because a window on no
-/// display stops drawing. Never focused.
-pub fn place<'a, R: Runtime, M: tauri::Manager<R>>(
+/// Settings for a window that [`hide`] then finishes. Never focused.
+fn unobtrusive<'a, R: Runtime, M: tauri::Manager<R>>(
     window: WebviewWindowBuilder<'a, R, M>,
 ) -> WebviewWindowBuilder<'a, R, M> {
     window
-        .position(1.0 - SIZE.0, 100.0)
         .decorations(false)
         .focused(false)
         .skip_taskbar(true)
-        .always_on_top(true)
-        .visible_on_all_workspaces(true)
         .background_throttling(tauri::utils::config::BackgroundThrottlingPolicy::Disabled)
+}
+
+/// Place a window that [`hide`] then makes invisible: borderless, because macOS keeps a titled
+/// window's title bar on screen, with one point of it over the main display, because a window on no
+/// display stops drawing.
+#[cfg(target_os = "macos")]
+pub fn place<'a, R: Runtime, M: tauri::Manager<R>>(
+    window: WebviewWindowBuilder<'a, R, M>,
+) -> WebviewWindowBuilder<'a, R, M> {
+    unobtrusive(window).position(1.0 - crate::WINDOW_SIZE.0, 100.0).always_on_top(true).visible_on_all_workspaces(true)
+}
+
+/// Prepare a window that [`hide`] then puts beyond every display. It starts hidden: Tauri ignores a
+/// starting position on no display, and would show the window on the main one. It can't be focused.
+#[cfg(windows)]
+pub fn place<'a, R: Runtime, M: tauri::Manager<R>>(
+    window: WebviewWindowBuilder<'a, R, M>,
+) -> WebviewWindowBuilder<'a, R, M> {
+    unobtrusive(window).visible(false).focusable(false)
 }
 
 /// Make a placed window see-through and click-through, on every Space, full-screen ones included, and
@@ -64,5 +76,36 @@ pub fn hide<R: Runtime>(window: &tauri::WebviewWindow<R>) -> tauri::Result<()> {
     let behavior: usize = unsafe { msg_send![ns_window, collectionBehavior] };
     let all_spaces: usize = 1 | (1 << 4) | (1 << 6) | (1 << 8);
     let () = unsafe { msg_send![ns_window, setCollectionBehavior: behavior | all_spaces] };
+    Ok(())
+}
+
+/// Move a placed window beyond every display, then show it, without activating it. It stays out of Alt+Tab and the
+/// taskbar, and is on every virtual desktop: Windows treats a window on another one as hidden. If it is
+/// still on a display, this fails and the window stays hidden.
+#[cfg(windows)]
+pub fn hide<R: Runtime>(window: &tauri::WebviewWindow<R>) -> tauri::Result<()> {
+    use windows_sys::Win32::Graphics::Gdi::{MONITOR_DEFAULTTONULL, MonitorFromWindow};
+    use windows_sys::Win32::UI::WindowsAndMessaging::{
+        GWL_EXSTYLE, GetWindowLongPtrW, SWP_NOACTIVATE, SWP_NOSIZE, SWP_NOZORDER, SWP_SHOWWINDOW, SetWindowLongPtrW,
+        SetWindowPos, WS_EX_APPWINDOW, WS_EX_TOOLWINDOW,
+    };
+
+    /// Far from any display, and still a coordinate every part of Windows can handle (16 bits).
+    const BEYOND: i32 = -30_000;
+    let hwnd = window.hwnd()?.0;
+    // SAFETY: `hwnd` is the live window, and these only read and set its style, place and visibility.
+    let shown = unsafe {
+        let style = GetWindowLongPtrW(hwnd, GWL_EXSTYLE);
+        SetWindowLongPtrW(hwnd, GWL_EXSTYLE, (style & !(WS_EX_APPWINDOW as isize)) | WS_EX_TOOLWINDOW as isize);
+        // Not Tauri's `set_position` and `show`: the latter activates the window.
+        let place = |flags| {
+            let flags = SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE | flags;
+            SetWindowPos(hwnd, std::ptr::null_mut(), BEYOND, BEYOND, 0, 0, flags) != 0
+        };
+        place(0) && MonitorFromWindow(hwnd, MONITOR_DEFAULTTONULL).is_null() && place(SWP_SHOWWINDOW)
+    };
+    if !shown {
+        return Err(std::io::Error::other("could not keep the window of this automated run off every display").into());
+    }
     Ok(())
 }

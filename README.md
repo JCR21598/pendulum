@@ -157,7 +157,7 @@ Run everything from the repository root.
 | `npm run contract` | Regenerate the TypeScript bindings and JSON Schema after changing the Rust contract types. |
 | `npm run qa` | Build and start a QA app that automated checks drive from the command line. See [QA mode](#qa-mode). |
 | `npm run qa:stop` | Stop this checkout's QA app and delete its temporary folder. |
-| `npm run test:qa` | End-to-end checks of QA mode against the real app. Needs an unlocked, awake display, so it isn't part of `npm test`. CI runs it on Linux under Xvfb for every PR, and weekly on macOS and Windows. |
+| `npm run test:qa` | End-to-end checks of QA mode against the real app. Needs an unlocked, awake display, so it isn't part of `npm test`. CI runs it on Linux for every PR, and weekly on macOS and Windows. |
 | `npm run test:tex` | Compile all LaTeX test projects in `fixtures/test-projects/` with real TeX Live and check expected results (skips cleanly when TeX is missing). |
 | `npm run test:tex:required` | The same, but fails when TeX tools are missing or any project was skipped. See [when CI runs it](docs/ci/README.md#regular-ci). |
 
@@ -165,8 +165,9 @@ Builds are unsigned for now. On macOS, open an unsigned build with right-click â
 
 `npm run smoke` and `npm run measure` need a release build (`npm run build` or `npm run build:app`) and an awake,
 unlocked display: web views pause rendering in hidden windows, and the scripts report that when it happens.
-On macOS both run in the background, with the same invisible window as [QA mode](#qa-mode), so you can keep working,
-and `npm run smoke` fails if the app takes focus. On Windows and Linux the window stays on top until the run ends.
+Both run in the background, with the same unseen window as [QA mode](#qa-mode), so you can keep working. On macOS and
+Windows `npm run smoke` fails if the app takes focus. On Linux they need Xvfb (Debian and Ubuntu:
+`sudo apt install xvfb`), which draws in software, so timings there don't compare with those on a real display.
 
 ## QA mode
 
@@ -227,9 +228,11 @@ How it works:
   the app there turns down the run's token. The app listens on 127.0.0.1 and answers only requests that carry the run's
   token.
 - **Never in the way.** On macOS the window is invisible (transparent, click-through, no Dock icon, never focused)
-  but keeps drawing; [docs/qa/2026-12-11-macos-window.md](docs/qa/2026-12-11-macos-window.md) has the evidence.
-  Elsewhere, or with `--window visible`, it is an on-top window labelled with the branch. Either way it closes itself
-  after 30 idle minutes.
+  but keeps drawing; [docs/qa/2026-12-11-macos-window.md](docs/qa/2026-12-11-macos-window.md) has the evidence. On
+  Windows it is beyond every display, out of the taskbar and Alt+Tab, and can't be focused. On Linux the app runs on a
+  virtual display of its own, which needs Xvfb. [docs/qa/2026-12-28-windows-linux.md](docs/qa/2026-12-28-windows-linux.md)
+  covers both. With `--window visible` it is an on-top window labelled with the branch. Either way it closes itself after
+  30 idle minutes.
 - **No silent hangs.** Web views stop drawing on a locked or sleeping screen. Then `state` reports
   `window.rendering: false`, `screenshot` fails with `notRendering`, and commands that wait for the UI fail with
   `timeout` after 20 s. `compile` waits as long as a build may take, and a minute more.
