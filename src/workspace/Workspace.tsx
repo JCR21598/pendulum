@@ -1,4 +1,5 @@
 import { type RefObject, useCallback, useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore } from "react";
+import { flushSync } from "react-dom";
 import { Group, Panel, Separator, useDefaultLayout } from "react-resizable-panels";
 import {
   type EntryKind,
@@ -26,6 +27,8 @@ import { createEditorState, EditorPane, type EditorHandle, relabelEditorState } 
 import { EditorTabs, tabId, type TabsHandle } from "./EditorTabs";
 import { hasMod, isMac, modLabel } from "./keys";
 import { PdfPane, type PdfHandle, type PdfTimings } from "./PdfPane";
+import { type PreviewHandle, PreviewPane, type PreviewTab, tabAfter } from "./PreviewPane";
+import type { Place } from "./problems";
 import { ProjectMenu } from "./ProjectMenu";
 import { workspaceQaTarget } from "./qaTarget";
 import { ProjectSession } from "./session";
@@ -90,7 +93,7 @@ type Dialog =
   | { kind: "trash"; path: string; entry: EntryKind; unsaved: string[] }
   | { kind: "discard"; unsaved: string[]; run: () => void }
   | { kind: "compile" }
-  | { kind: "log" }
+  | { kind: "log"; log: number | null }
   | { kind: "conflict"; path: string }
   | { kind: "close"; path: string };
 
@@ -186,6 +189,8 @@ interface FileCommands {
   saveAll(): void;
   closeTab(): void;
   compile(): void;
+  /** Show the PDF or the problems of the last build, and move there. */
+  preview(tab: PreviewTab): void;
   /** Show the next (1) or previous (-1) tab. */
   cycleTab(step: 1 | -1): void;
 }
@@ -197,8 +202,8 @@ const letterOf = (event: KeyboardEvent) =>
 /**
  * Workspace shortcuts, captured at the window so they work wherever focus is, including inside
  * CodeMirror:
- * - Mod+0 files, Mod+1 editor, Mod+2 preview, from every pane, so no pane may give them another use;
- *   F6 and Shift+F6 cycle files, tabs, editor and preview.
+ * - Mod+0 files, Mod+1 editor, Mod+2 PDF, Mod+3 problems, from every pane, so no pane may give them
+ *   another use; F6 and Shift+F6 cycle files, tabs, editor and preview (the PDF or the problems).
  * - Mod+Enter compile.
  * - Mod+S save, Mod+Alt+S save all, Mod+W close the tab, Ctrl+Tab and Ctrl+Shift+Tab switch tabs.
  *
@@ -208,12 +213,12 @@ function useWorkspaceKeys(
   tree: RefObject<FocusStop | null>,
   tabs: RefObject<FocusStop | null>,
   editor: RefObject<FocusStop | null>,
-  pdf: RefObject<FocusStop | null>,
+  preview: RefObject<FocusStop | null>,
   commands: RefObject<FileCommands>,
 ) {
   useEffect(() => {
     const cycleFocus = (step: 1 | -1) => {
-      const stops = [tree, tabs, editor, pdf].map((ref) => ref.current).filter((stop) => stop !== null);
+      const stops = [tree, tabs, editor, preview].map((ref) => ref.current).filter((stop) => stop !== null);
       const at = stops.findIndex((stop) => stop.hasFocus());
       // From outside the panes, start at the editor, where there is one.
       const next = at === -1 ? (editor.current ?? stops[0]) : stops[(at + step + stops.length) % stops.length];
@@ -226,7 +231,8 @@ function useWorkspaceKeys(
       let run: (() => void) | undefined;
       if (plainMod && event.key === "0") run = () => tree.current?.focus();
       else if (plainMod && event.key === "1") run = () => editor.current?.focus();
-      else if (plainMod && event.key === "2") run = () => pdf.current?.focus();
+      else if (plainMod && event.key === "2") run = () => commands.current.preview("pdf");
+      else if (plainMod && event.key === "3") run = () => commands.current.preview("problems");
       else if (event.key === "F6" && !mod && !event.altKey) run = () => cycleFocus(event.shiftKey ? -1 : 1);
       else if (plainMod && letter === "s") run = () => commands.current.save();
       else if (mod && event.altKey && !event.shiftKey && letter === "s") run = () => commands.current.saveAll();
@@ -242,7 +248,7 @@ function useWorkspaceKeys(
     };
     window.addEventListener("keydown", onKeyDown, true);
     return () => window.removeEventListener("keydown", onKeyDown, true);
-  }, [tree, tabs, editor, pdf, commands]);
+  }, [tree, tabs, editor, preview, commands]);
 }
 
 /** In QA builds, hand the QA bridge a way to drive this workspace (see `src/qa/`). */
@@ -378,6 +384,7 @@ export function Workspace({ timings = AUTOSAVE_TIMINGS }: { timings?: AutosaveTi
   const editorRef = useRef<EditorHandle>(null);
   const tabsRef = useRef<TabsHandle>(null);
   const pdfRef = useRef<PdfHandle>(null);
+  const previewRef = useRef<PreviewHandle>(null);
   /** Mirrors `switching` for saves that wait their turn: none may start once a switch begins. */
   const switchingRef = useRef(false);
   /** Saves and keeps the open files' changes. `null` while loading, and in measurement runs. */
@@ -390,6 +397,7 @@ export function Workspace({ timings = AUTOSAVE_TIMINGS }: { timings?: AutosaveTi
   });
   const storage = useLayoutStorage();
   const layout = useDefaultLayout({ id: "pendulum.workspace.v2", panelIds: ["files", "editor", "preview"], storage });
+  const [previewTab, setPreviewTab] = useState<PreviewTab>("pdf");
   const tree = useProjectTree(openSession);
   const { refresh: refreshTree } = tree;
   // Its problems depend on the project's settings, so changing those checks it again.
@@ -405,8 +413,8 @@ export function Workspace({ timings = AUTOSAVE_TIMINGS }: { timings?: AutosaveTi
     latestAutoCompile.current = autoCompile;
   });
 
-  const commands = useRef<FileCommands>({ modal: false, save() {}, saveAll() {}, compile() {}, closeTab() {}, cycleTab() {} });
-  useWorkspaceKeys(treeRef, tabsRef, editorRef, pdfRef, commands);
+  const commands = useRef<FileCommands>({ modal: false, save() {}, saveAll() {}, compile() {}, preview() {}, closeTab() {}, cycleTab() {} });
+  useWorkspaceKeys(treeRef, tabsRef, editorRef, previewRef, commands);
   useEffect(() => {
     switchingRef.current = switching;
   }, [switching]);
@@ -446,6 +454,7 @@ export function Workspace({ timings = AUTOSAVE_TIMINGS }: { timings?: AutosaveTi
         live.current.activePath = source?.path ?? null;
         setActivePath(source?.path ?? null);
         setSelected(source?.path ?? null);
+        setPreviewTab("pdf");
         const { sourceError } = next.loaded;
         setNotice(sourceError ? { tone: "error", text: sourceError } : null);
         setRecovering(countRecovery(next.loaded.recovery) > 0);
@@ -472,6 +481,15 @@ export function Workspace({ timings = AUTOSAVE_TIMINGS }: { timings?: AutosaveTi
     live.current.activePath = path;
     setActivePath(path);
   }, []);
+
+  /** Show an open file because the user chose it: one still being read no longer comes up. */
+  const choose = useCallback(
+    (path: string) => {
+      opening.current++;
+      activate(path);
+    },
+    [activate],
+  );
 
   /** Replace the loaded workspace in place (same documents), keeping QA's view in step. */
   const patchLoaded = useCallback((patch: (loaded: Loaded) => Loaded) => {
@@ -824,11 +842,16 @@ export function Workspace({ timings = AUTOSAVE_TIMINGS }: { timings?: AutosaveTi
     const unlisten = at.listen((event) => openedBuilds.heard(event));
     const stop = openedBuilds.start(openedDocuments, {
       save: () => saveForBuild(openedDocuments, at),
-      start: (task, trigger) => at.core.startBuild(task, trigger),
+      start: (task, trigger) => at.core.startBuild(task, trigger, openedBuilds.state().report?.log ?? null),
       cancel: (task) => at.core.cancelBuild(task),
-      finished: ({ mainFile, built }) => {
-        const info = live.current.load.status === "ready" ? live.current.load.loaded.info : null;
-        if (session.current === at && built && info?.mainFile === mainFile) applyInfo({ ...info, builtPdf: built });
+      finished: (report) => {
+        if (session.current !== at) return;
+        const { load, pdf } = live.current;
+        const tab = tabAfter(report, openedBuilds.state(), pdf.status === "loading" || pdf.status === "ready");
+        // Before the list changes, so the focus isn't lost with what had it.
+        if (tab) flushSync(() => setPreviewTab(tab));
+        const info = load.status === "ready" ? load.loaded.info : null;
+        if (report.built && info?.mainFile === report.mainFile) applyInfo({ ...info, builtPdf: report.built });
       },
     });
     return () => {
@@ -922,6 +945,10 @@ export function Workspace({ timings = AUTOSAVE_TIMINGS }: { timings?: AutosaveTi
   );
   const onPdfError = useCallback((message: string) => {
     live.current.pdf = { status: "error", message };
+    // A build that failed while the PDF was loading left it on screen.
+    const { load } = live.current;
+    const report = load.status === "ready" ? load.loaded.builds.state().report : null;
+    if (report && report.outcome !== "succeeded") setPreviewTab("problems");
   }, []);
 
   const qaTarget = useCallback(
@@ -931,7 +958,7 @@ export function Workspace({ timings = AUTOSAVE_TIMINGS }: { timings?: AutosaveTi
         toolchain: latestToolchain,
         editor: editorRef,
         pdf: pdfRef,
-        activate,
+        activate: choose,
         save: async (path) => {
           const documents = openDocuments();
           return !!documents && saveDocument(documents, path, projectWriter());
@@ -945,7 +972,7 @@ export function Workspace({ timings = AUTOSAVE_TIMINGS }: { timings?: AutosaveTi
           void Promise.resolve(autosave.current?.dropAll()).then(() => setGeneration((g) => g + 1));
         },
       }),
-    [openDocuments, saveDocument, projectWriter, activate, leaveSession],
+    [openDocuments, saveDocument, projectWriter, choose, leaveSession],
   );
   useQaBridge(platform, qaTarget);
 
@@ -1026,6 +1053,22 @@ export function Workspace({ timings = AUTOSAVE_TIMINGS }: { timings?: AutosaveTi
     activate(path);
     return path;
   };
+
+  /** Open the file a problem is in, with the cursor on its line. */
+  const goTo = async ({ file, line }: Place) => {
+    const opened = await openFile(file);
+    // Something else can have come up while it was read.
+    if (opened === null || live.current.activePath !== opened || commands.current.modal) return;
+    flushSync(() => activate(opened)); // so the editor shows it
+    if (line === null) editorRef.current?.focus();
+    else editorRef.current?.goToLine(line);
+  };
+
+  const showPreview = (tab: PreviewTab) => {
+    flushSync(() => setPreviewTab(tab));
+    previewRef.current?.focus();
+  };
+  const showProblems = () => showPreview("problems");
 
   /**
    * Run a structure change. On success, take in the new workspace info and close the dialog. On
@@ -1230,7 +1273,8 @@ export function Workspace({ timings = AUTOSAVE_TIMINGS }: { timings?: AutosaveTi
 
   const showLog = () => {
     setDialogError(null);
-    setDialog({ kind: "log" });
+    // Of the build whose problems are shown. One started since has a log of its own.
+    setDialog({ kind: "log", log: loaded?.builds.state().report?.log ?? null });
   };
 
   const openCompileSettings = () => {
@@ -1587,6 +1631,14 @@ export function Workspace({ timings = AUTOSAVE_TIMINGS }: { timings?: AutosaveTi
     recoveryShown.current = showRecovery;
   }, [showRecovery, dialog, quit.closing]);
 
+  // What the log was opened with can be gone by the time it closes: another build may have finished.
+  const logShown = useRef(false);
+  useEffect(() => {
+    const shown = dialog?.kind === "log";
+    if (logShown.current && !shown && document.activeElement === document.body) previewRef.current?.focus();
+    logShown.current = shown;
+  }, [dialog]);
+
   const shownPath = loaded && activePath && loaded.documents.has(activePath) ? activePath : null;
   // The shortcuts act on what is shown now.
   useLayoutEffect(() => {
@@ -1597,11 +1649,14 @@ export function Workspace({ timings = AUTOSAVE_TIMINGS }: { timings?: AutosaveTi
       compile: () => {
         if (openedBuilds && !readOnly && !switching) void openedBuilds.compile();
       },
+      preview: (tab) => {
+        if (loaded && !switching) showPreview(tab);
+      },
       closeTab: () => shownPath && closeTab(shownPath),
       cycleTab: (step) => {
         if (shownPath === null || openPaths.length < 2) return;
         const i = openPaths.indexOf(shownPath);
-        activate(openPaths[(i + step + openPaths.length) % openPaths.length]!);
+        choose(openPaths[(i + step + openPaths.length) % openPaths.length]!);
       },
     };
   });
@@ -1626,7 +1681,7 @@ export function Workspace({ timings = AUTOSAVE_TIMINGS }: { timings?: AutosaveTi
           {state.status !== "error" && (
             <ToolchainBadge status={toolchain.checking ? null : toolchain.result} disabled={switching} onOpen={openCompileSettings} />
           )}
-          {loaded && <BuildControls builds={loaded.builds} disabled={switching || readOnly} onShowLog={showLog} />}
+          {loaded && <BuildControls builds={loaded.builds} disabled={switching || readOnly} onShowProblems={showProblems} />}
         </div>
       </header>
       {readOnly && <ReadOnlyNotice busy={claiming || switching} onClaim={() => void claim()} />}
@@ -1686,7 +1741,7 @@ export function Workspace({ timings = AUTOSAVE_TIMINGS }: { timings?: AutosaveTi
                       paths={openPaths}
                       active={shownPath}
                       dirty={dirty}
-                      onSelect={activate}
+                      onSelect={choose}
                       onClose={closeTab}
                     />
                   }
@@ -1719,23 +1774,34 @@ export function Workspace({ timings = AUTOSAVE_TIMINGS }: { timings?: AutosaveTi
             </Panel>
             <Separator className="divider" aria-label="Resize editor and preview" />
             <Panel id="preview" minSize="20%" defaultSize="40%">
-              {loaded.pdf.status === "loaded" && loaded.info.pdfFile ? (
-                <PdfPane
-                  key={loaded.info.mainFile}
-                  ref={pdfRef}
-                  name={loaded.info.pdfFile}
-                  // The sample's came with the app.
-                  note={loaded.pdf.build === null && loaded.info.autosave ? "From your project folder" : undefined}
-                  data={loaded.pdf.data}
-                  onReady={onPdfReady}
-                  onError={onPdfError}
-                />
-              ) : (
-                <PdfUnavailable
-                  name={loaded.info.pdfFile}
-                  pdf={loaded.pdf.status === "loaded" ? { status: "missing", message: "" } : loaded.pdf}
-                />
-              )}
+              <PreviewPane
+                ref={previewRef}
+                tab={previewTab}
+                onSelect={setPreviewTab}
+                builds={loaded.builds}
+                pdfRef={pdfRef}
+                onGoTo={(place) => void goTo(place)}
+                onShowLog={showLog}
+                pdf={
+                  loaded.pdf.status === "loaded" && loaded.info.pdfFile ? (
+                    <PdfPane
+                      key={loaded.info.mainFile}
+                      ref={pdfRef}
+                      name={loaded.info.pdfFile}
+                      // The sample's came with the app.
+                      note={loaded.pdf.build === null && loaded.info.autosave ? "From your project folder" : undefined}
+                      data={loaded.pdf.data}
+                      onReady={onPdfReady}
+                      onError={onPdfError}
+                    />
+                  ) : (
+                    <PdfUnavailable
+                      name={loaded.info.pdfFile}
+                      pdf={loaded.pdf.status === "loaded" ? { status: "missing", message: "" } : loaded.pdf}
+                    />
+                  )
+                }
+              />
             </Panel>
           </Group>
         )}
@@ -1760,7 +1826,9 @@ export function Workspace({ timings = AUTOSAVE_TIMINGS }: { timings?: AutosaveTi
             </button>
           </p>
         )}
-        {loaded && <BuildMessage builds={loaded.builds} onShowLog={showLog} />}
+        {loaded && (
+          <BuildMessage builds={loaded.builds} problemsShown={previewTab === "problems"} onShowProblems={showProblems} onShowLog={showLog} />
+        )}
         {notice && (
           <p className={`notice notice-${notice.tone}`} role={notice.tone === "error" ? "alert" : "status"}>
             <span>{notice.text}</span>
@@ -1858,7 +1926,9 @@ export function Workspace({ timings = AUTOSAVE_TIMINGS }: { timings?: AutosaveTi
           onCancel={closeDialog}
         />
       )}
-      {dialog?.kind === "log" && loaded && <BuildLogDialog key={loaded.session.id} core={loaded.session.core} onClose={closeDialog} />}
+      {dialog?.kind === "log" && loaded && (
+        <BuildLogDialog key={loaded.session.id} core={loaded.session.core} log={dialog.log} onClose={closeDialog} />
+      )}
       {dialog?.kind === "close" && (
         <SaveChangesDialog
           title={`Save changes to ${nameOf(dialog.path)}?`}

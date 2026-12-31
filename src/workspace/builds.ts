@@ -1,4 +1,4 @@
-import type { BuildReport, BuildTrigger, SessionEvent } from "../platform";
+import type { BuildReport, BuildTrigger, Diagnostic, SessionEvent } from "../platform";
 import type { Documents } from "./documents";
 
 /** How long after the last change an automatic build starts, unless the user chooses otherwise. */
@@ -39,13 +39,28 @@ export interface BuildState {
   readonly trigger: BuildTrigger;
   /** The build under way isn't the last: something changed since it began. */
   readonly again: boolean;
+  /** The main file of the build under way, once the core has started it. */
+  readonly mainFile: string | null;
   /** The last build that ended by itself, also while the next one is under way. */
   readonly report: BuildReport | null;
+  /** When that build ended, in milliseconds since 1970. */
+  readonly reportedAt: number;
+  /** Something changed since that build began, so what it says about lines may be off. */
+  readonly outdated: boolean;
   /** Why the last build didn't work out, until the next one begins. */
   readonly message: string | null;
 }
 
-const NO_BUILD: BuildState = { status: "idle", trigger: "manual", again: false, report: null, message: null };
+const NO_BUILD: BuildState = {
+  status: "idle",
+  trigger: "manual",
+  again: false,
+  mainFile: null,
+  report: null,
+  reportedAt: 0,
+  outdated: false,
+  message: null,
+};
 
 interface Run {
   readonly task: number;
@@ -64,12 +79,18 @@ const BUILD_FILE = /\.(aux|log|fls|fdb_latexmk|synctex(\.gz)?|toc|lof|lot|out|bb
 /** Not from 0: the page can be loaded again in the same session, and then has to tell its builds from earlier ones. */
 let lastTask = crypto.getRandomValues(new Uint32Array(1))[0]! >>> 1;
 
+/** Where a diagnostic is, for people. `null` when that isn't known. */
+export function placeOf({ file, line }: Pick<Diagnostic, "file" | "line">): string | null {
+  if (file === null) return null;
+  return line === null ? file : `${file}, line ${line}`;
+}
+
 /** What to tell about a build that failed: its first error, with where it is. */
 export function explain({ message, diagnostics }: BuildReport): string | null {
   const error = diagnostics.find((d) => d.severity === "error");
   if (message !== null || !error) return message;
-  const place = error.file === null ? "" : `${error.file}${error.line === null ? "" : `, line ${error.line}`}: `;
-  return place + error.message;
+  const place = placeOf(error);
+  return place === null ? error.message : `${place}: ${error.message}`;
 }
 
 /**
@@ -89,6 +110,8 @@ export class Builds {
   #revision = 0;
   /** The revision last built, or that a build was tried of. */
   #built = -1;
+  /** The revision that the last report is about. */
+  #reported = -1;
   #timer: ReturnType<typeof setTimeout> | undefined;
   /** An automatic build waits for the one under way, or for `hold`. */
   #due = false;
@@ -129,7 +152,7 @@ export class Builds {
   changed(paths?: readonly string[]) {
     if (paths && !paths.some((path) => !BUILD_FILE.test(path))) return;
     this.#revision++;
-    if (this.#run) this.#show({ again: this.#options.automatic });
+    this.#show(this.#run ? { again: this.#options.automatic } : {});
     if (!this.#options.automatic) return;
     this.#forgetChanges(); // the wait starts anew, also for one that was over already
     this.#timer = setTimeout(() => {
@@ -146,6 +169,7 @@ export class Builds {
     if (!options.automatic) this.#forgetChanges();
     if (before.settings !== options.settings) {
       this.#revision++;
+      this.#show({});
       const run = this.#run;
       // One that is still saving reads the settings after that.
       if (run && !run.started) run.revision = this.#revision;
@@ -189,7 +213,8 @@ export class Builds {
   /** Take in what the core says about a build. */
   heard({ task, event }: SessionEvent) {
     if (task !== this.#run?.task) return;
-    if (event.kind === "build.failed") this.#end({ outcome: "notRun", message: event.data.message });
+    if (event.kind === "build.started") this.#show({ mainFile: event.data.mainFile });
+    else if (event.kind === "build.failed") this.#end({ outcome: "notRun", message: event.data.message });
     else if (event.kind === "build.finished") {
       const report = event.data;
       this.#work?.finished(report);
@@ -230,7 +255,7 @@ export class Builds {
     const run: Run = { task: ++lastTask, trigger, revision: this.#revision, started: false, result, settle };
     this.#run = run;
     stale?.settle({ outcome: "superseded" });
-    this.#show({ status: "saving", trigger, again: false, message: null });
+    this.#show({ status: "saving", trigger, again: false, mainFile: null, message: null });
 
     const failed = (error: unknown) => {
       const message = error instanceof Error ? error.message : String(error);
@@ -258,9 +283,11 @@ export class Builds {
     if (!run) return;
     this.#run = null;
     this.#built = run.revision;
-    const report = "report" in result ? result.report : this.#state.report;
+    const reported = "report" in result ? { report: result.report, reportedAt: Date.now() } : {};
+    if ("report" in result) this.#reported = run.revision;
     const failed = "report" in result && result.outcome !== "succeeded" ? explain(result.report) : null;
-    this.#show({ status: result.outcome, again: false, report, message: "message" in result ? result.message : failed });
+    const message = "message" in result ? result.message : failed;
+    this.#show({ status: result.outcome, again: false, mainFile: null, ...reported, message });
     run.settle(result);
     this.#next();
   }
@@ -273,6 +300,7 @@ export class Builds {
 
   #show(change: Partial<BuildState>) {
     const next = { ...this.#state, ...change };
+    next.outdated = next.report !== null && this.#reported !== this.#revision;
     if ((Object.keys(next) as (keyof BuildState)[]).every((key) => next[key] === this.#state[key])) return;
     this.#state = next;
     for (const listener of [...this.#listeners]) listener();

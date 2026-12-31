@@ -24,6 +24,15 @@
     "BuildArgs": {
       "additionalProperties": false,
       "properties": {
+        "keepLog": {
+          "description": "`log` of the [`BuildReport`] that is shown, if any. That log stays while there is no newer report to\nshow. Only the UI knows: it can have cancelled a build that finished here.",
+          "format": "uint32",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
         "task": {
           "description": "As in [`TaskArgs`].",
           "format": "uint32",
@@ -44,7 +53,7 @@
       "description": "Part of a build's log.",
       "properties": {
         "log": {
-          "description": "Which build's log it is. When that isn't the one asked for, a newer build has replaced it, and this\nis the first part of the new one.",
+          "description": "Which build's log it is. When that isn't the one asked for, a newer build has replaced it, and this\nis the first part of the latest one.",
           "format": "uint32",
           "minimum": 0,
           "type": "integer"
@@ -109,6 +118,12 @@
           "minimum": 0,
           "type": "integer"
         },
+        "log": {
+          "description": "The number of its log. A later build replaces it, unless [`BuildArgs`] ask to keep it.",
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
         "mainFile": {
           "type": "string"
         },
@@ -127,6 +142,7 @@
         "outcome",
         "mainFile",
         "diagnostics",
+        "log",
         "elapsedMs"
       ],
       "type": "object"
@@ -553,7 +569,7 @@
       "additionalProperties": false,
       "properties": {
         "log": {
-          "description": "The log that `offset` is in: `log` of the part before, or `null` for the first part.",
+          "description": "The log that `offset` is in: `log` of a [`BuildReport`] or of the part before, or `null` for the latest.",
           "format": "uint32",
           "minimum": 0,
           "type": [
@@ -1980,7 +1996,7 @@
         },
         {
           "additionalProperties": false,
-          "description": "Read part of everything the last build had to say.",
+          "description": "Read part of everything a build had to say: the latest one, or the one whose log was kept.",
           "properties": {
             "args": {
               "$ref": "#/$defs/LogArgs"

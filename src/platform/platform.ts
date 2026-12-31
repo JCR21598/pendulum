@@ -108,15 +108,16 @@ export interface ProjectPlatform {
    * Build the project from what is on disk, in place of a build under way. Resolves once it has
    * started; how it goes comes as `build.*` events with this `task` number, a new one each time. An
    * `automatic` build fails with `forbidden` unless the user trusts the project.
+   * `keepLog` is the log of the report on screen, which can still be read afterwards.
    */
-  startBuild(task: number, trigger: BuildTrigger): Promise<void>;
+  startBuild(task: number, trigger: BuildTrigger, keepLog: number | null): Promise<void>;
   /** Stop the build with this number, if it is still under way. It sends no more events. */
   cancelBuild(task: number): Promise<void>;
   /** The PDF of the build with this number. Fails with `notFound` once a newer one has replaced it. */
   readBuiltPdf(build: number): Promise<Uint8Array>;
   /**
-   * Everything the last build printed, in parts: the one that starts at `offset` of log number `log`, or the
-   * first one for `null`. When a newer build has replaced that log, it is the first part of the new one.
+   * Everything a build printed, in parts: the one that starts at `offset` of log number `log`, as its report
+   * names it. For `null`, or when a newer build has replaced that log, it is the first part of the latest one.
    */
   readBuildLog(log: number | null, offset: number): Promise<BuildLog>;
   /**

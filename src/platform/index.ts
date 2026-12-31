@@ -6,6 +6,7 @@ export type {
   Bibliography,
   BuildReport,
   BuildTrigger,
+  Diagnostic,
   DiskState,
   Distribution,
   Engine,

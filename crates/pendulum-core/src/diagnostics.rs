@@ -48,12 +48,13 @@ const TEX_FILES: &[&str] = &[
 const SUMMARIES: &[&str] = &["There were undefined", "There were multiply-defined", "Label(s) may have changed"];
 
 /// Extract errors and warnings. `log` is the engine's, `blg` the bibliography program's, and `output`
-/// what latexmk printed, which stands in for either one that is empty. `project` is the project
+/// what latexmk printed, which also stands in for either one that is empty. `project` is the project
 /// folder, as the build saw it, and `sources` is for looking something up in it.
 pub fn parse(log: &str, blg: &str, output: &str, project: &Path, sources: Option<&Scope>) -> Vec<Diagnostic> {
     let mut found = Found { list: Vec::new(), project, sources };
     found.tex(if log.is_empty() { output } else { log });
     found.bibliography(if blg.is_empty() { output } else { blg });
+    found.missing_bibliographies(output);
     found.list
 }
 
@@ -70,7 +71,7 @@ impl Found<'_> {
         if self.list.iter().filter(|item| item.severity == severity).count() == most {
             return;
         }
-        let line = line.filter(|_| file.is_some());
+        let line = line.filter(|&line| file.is_some() && line > 0);
         let item = Diagnostic { severity, message: cut(message.trim(), MAX_MESSAGE).to_string(), file, line };
         if !self.list.contains(&item) {
             self.list.push(item);
@@ -116,20 +117,76 @@ impl Found<'_> {
     }
 
     fn bibliography(&mut self, text: &str) {
-        for line in text.lines().map(|line| cut(line, MAX_LINE).trim()) {
-            // BibTeX: `<message>---line <N> of file <file.bib>`
+        let mut lines = text.lines().map(|line| cut(line, MAX_LINE).trim()).peekable();
+        let mut before = "";
+        // The `.bib` file Biber is reading. It names a copy of its own in messages about it.
+        let mut source = None;
+        while let Some(line) = lines.next() {
+            // BibTeX: `<message>---line <N> of file <file.bib>`. After the name of a file, the place has a
+            // line of its own.
             if let Some((message, place)) = line.split_once("---line ") {
-                if let Some((number, file)) = place.split_once(" of file ")
-                    && let Ok(number) = number.trim().parse()
-                {
-                    let file = self.project_file(file.trim());
+                if let Some((file, number)) = self.bibtex_place(place) {
+                    let message = if message.is_empty() { before } else { message };
                     self.push(Severity::Error, message, file, Some(number));
                 }
+            } else if let Some((message, _)) = line.split_once("---while reading file ") {
+                self.push(Severity::Error, message, None, None);
+            } else if let Some(message) = line.strip_prefix("Warning--") {
+                let place = lines.peek().and_then(|next| self.bibtex_place(next.strip_prefix("--line ")?));
+                let (file, number) = place.map_or((None, None), |(file, number)| (file, Some(number)));
+                self.push(Severity::Warning, message, file, number);
             // Biber: `[12] Utils.pm:411> ERROR - <message>`
             } else if let Some((_, message)) = line.split_once("> ERROR - ") {
-                self.push(Severity::Error, message, None, None);
+                self.biber(Severity::Error, message, source);
             } else if let Some((_, message)) = line.split_once("> WARN - ") {
-                self.push(Severity::Warning, message, None, None);
+                self.biber(Severity::Warning, message, source);
+            } else if let Some((_, name)) = line.split_once("> INFO - Found BibTeX data source '") {
+                source = name.strip_suffix('\'');
+            }
+            before = line;
+        }
+    }
+
+    /// `<N> of file <file.bib>`.
+    fn bibtex_place(&self, place: &str) -> Option<(Option<String>, u32)> {
+        let (number, file) = place.split_once(" of file ")?;
+        // An `.aux` file is LaTeX's, in the output folder.
+        let file = self.project_file(file.trim()).filter(|file| !file.ends_with(".aux"));
+        Some((file, number.trim().parse().ok()?))
+    }
+
+    /// `message` can be `BibTeX subsystem: <copy of source>, line <N>, <message>`.
+    fn biber(&mut self, severity: Severity, message: &str, source: Option<&str>) {
+        let placed = || {
+            let (_, rest) = message.strip_prefix("BibTeX subsystem: ")?.split_once(", line ")?;
+            let (number, message) = rest.split_once(", ")?;
+            Some((message, number.parse().ok()?))
+        };
+        match placed() {
+            Some((message, number)) => {
+                let file = source.and_then(|name| self.project_file(name));
+                self.push(severity, message, file, Some(number));
+            }
+            None => self.push(severity, message, None, None),
+        }
+    }
+
+    /// The `.bib` files latexmk didn't find. It runs neither BibTeX nor Biber then, and the build goes on:
+    ///
+    /// ```text
+    /// Reason: I am configured only to use bibtex/biber if all .bib files exist,
+    /// but the following didn't:
+    ///   nope.bib
+    /// ```
+    fn missing_bibliographies(&mut self, output: &str) {
+        let mut lines = output.lines().map(|line| cut(line, MAX_LINE).trim_end());
+        while let Some(line) = lines.next() {
+            if line != "but the following didn't:" {
+                continue;
+            }
+            for name in lines.by_ref().map_while(|line| line.strip_prefix("  ")) {
+                let message = format!("{} was not found, so there is no bibliography.", name.trim());
+                self.push(Severity::Warning, &message, None, None);
             }
         }
     }
@@ -371,6 +428,48 @@ mod tests {
                 nowhere(Severity::Warning, "I didn't find a database entry for 'nope' (section 0)"),
                 nowhere(Severity::Error, "Cannot find 'refs.bib'!"),
             ]
+        );
+        // Lines count from 1.
+        let found = parse("", "Bad---line 0 of file refs.bib\n", "", Path::new("/p"), None);
+        assert_eq!((found[0].file.as_deref(), found[0].line), (Some("refs.bib"), None));
+    }
+
+    #[test]
+    fn bibtex_warnings_and_missing_files_are_reported() {
+        let bibtex = "I couldn't open style file nostyle.bst\n\
+                      ---line 3 of file main.aux\n : \\bibstyle{nostyle\n\
+                      I found no style file---while reading file main.aux\n\
+                      Warning--string name \"foo\" is undefined\n--line 7 of file bib/refs.bib\n\
+                      Warning--empty journal in a\n";
+        assert_eq!(
+            parse("", bibtex, "", Path::new("/p"), None),
+            [
+                nowhere(Severity::Error, "I couldn't open style file nostyle.bst"),
+                nowhere(Severity::Error, "I found no style file"),
+                at(Severity::Warning, "string name \"foo\" is undefined", "bib/refs.bib", 7),
+                nowhere(Severity::Warning, "empty journal in a"),
+            ]
+        );
+        let latexmk = "Reason: I am configured only to use bibtex/biber if all .bib files exist,\n\
+                       but the following didn't:\n  one.bib\n  bib/two.bib\nLatexmk: All targets are up-to-date\n";
+        assert_eq!(
+            parse("a log", "", latexmk, Path::new("/p"), None),
+            ["one.bib", "bib/two.bib"]
+                .map(|name| nowhere(Severity::Warning, &format!("{name} was not found, so there is no bibliography.")))
+        );
+    }
+
+    #[test]
+    fn biber_errors_are_placed_in_the_file_it_was_reading() {
+        let error = "ERROR - BibTeX subsystem: /tmp/biber_tmp_x/8f_1.utf8, line 6, syntax error: found \"author\", expected end";
+        let biber = format!(
+            "[94] bibtex.pm:1519> INFO - Found BibTeX data source 'bib/ok.bib'\n\
+             [106] bibtex.pm:1519> INFO - Found BibTeX data source 'bib/refs.bib'\n\
+             [106] Utils.pm:480> {error}\n"
+        );
+        assert_eq!(
+            parse("", &biber, "", Path::new("/p"), None),
+            [at(Severity::Error, "syntax error: found \"author\", expected end", "bib/refs.bib", 6)]
         );
     }
 

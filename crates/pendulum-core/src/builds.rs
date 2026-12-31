@@ -6,7 +6,7 @@
 //! ```text
 //! builds/<project>/
 //!   project.json            which folder it is for, written at each build
-//!   log-<n>.txt             everything the last build had to say, numbered since the next one replaces it
+//!   log-<n>.txt             everything a build had to say: the latest one, and the one that is still shown
 //!   cache/                  what TeX's tools keep between builds
 //!   work/<settings>-<n>/out/ where the engine works, kept so that the next build is quick
 //!   results/<build>/        the PDF, its SyncTeX data and result.json
@@ -215,38 +215,41 @@ impl ProjectBuilds {
         self.dir.join(format!("log-{number}.txt"))
     }
 
-    /// The numbers of the logs there are: one, but for the moment that a new one takes its place.
+    /// The numbers of the logs there are.
     fn logs(&self) -> Vec<u32> {
         let files = fs::read_dir(&self.dir).into_iter().flatten().flatten();
         let number = |name: &str| name.strip_prefix("log-")?.strip_suffix(".txt")?.parse().ok();
         files.filter_map(|file| number(file.file_name().to_str()?)).collect()
     }
 
-    /// Start the log of a new build, in place of the last one's.
-    fn new_log(&self) -> io::Result<File> {
+    /// Start the log of a new build. It takes the place of all others but log number `keep`.
+    fn new_log(&self, keep: Option<u32>) -> io::Result<(u32, File)> {
         let old = self.logs();
-        let log = File::create(self.log(old.iter().max().map_or(1, |last| last + 1)))?;
-        for number in old {
-            let _ = fs::remove_file(self.log(number));
+        let number = old.iter().max().map_or(1, |last| last + 1);
+        let log = File::create(self.log(number))?;
+        for old in old.into_iter().filter(|&old| Some(old) != keep) {
+            let _ = fs::remove_file(self.log(old));
         }
-        Ok(log)
+        Ok((number, log))
     }
 
-    /// Part of the last build's log, from byte `offset`. That counts in log number `log`: if there is a newer
-    /// one, this starts at its beginning.
+    /// Part of log number `log`, from byte `offset`. Without a number, or when a newer build has replaced
+    /// that log, this is the start of the latest one.
     pub fn read_log(&self, log: Option<u32>, offset: u32) -> Result<BuildLog, CoreError> {
         let io = |_| CoreError::new(ErrorCode::Io, "the build log could not be read");
         let none = || CoreError::new(ErrorCode::NotFound, "the project has no build log yet");
-        let (latest, mut file) = loop {
-            let latest = self.logs().into_iter().max().ok_or_else(none)?;
-            match File::open(self.log(latest)) {
-                Ok(file) => break (latest, file),
+        let (number, mut file) = loop {
+            let logs = self.logs();
+            let asked = log.filter(|asked| logs.contains(asked));
+            let number = asked.or_else(|| logs.into_iter().max()).ok_or_else(none)?;
+            match File::open(self.log(number)) {
+                Ok(file) => break (number, file),
                 // Replaced at this very moment.
                 Err(e) if e.kind() == io::ErrorKind::NotFound => {}
                 Err(e) => return Err(io(e)),
             }
         };
-        let offset = if log == Some(latest) { offset } else { 0 };
+        let offset = if log == Some(number) { offset } else { 0 };
         file.seek(SeekFrom::Start(offset.into())).map_err(io)?;
         // Room for the rest of a character the page would end in.
         let mut bytes = Vec::new();
@@ -258,7 +261,7 @@ impl ProjectBuilds {
             bytes.truncate(end);
         }
         let next = more.then(|| offset.saturating_add(bytes.len() as u32));
-        Ok(BuildLog { log: latest, text: String::from_utf8_lossy(&bytes).into_owned(), next })
+        Ok(BuildLog { log: number, text: String::from_utf8_lossy(&bytes).into_owned(), next })
     }
 
     fn result(&self, build: u32) -> PathBuf {
@@ -421,6 +424,8 @@ pub(crate) struct BuildRequest {
     pub main_file: Option<String>,
     pub trust: Option<TrustStore>,
     pub trigger: BuildTrigger,
+    /// As in [`crate::contract::BuildArgs`].
+    pub keep_log: Option<u32>,
     pub toolchain: ToolchainSearch,
 }
 
@@ -466,7 +471,7 @@ impl BuildRequest {
             output: work.output.clone(),
             cache: builds.dir.join("cache"),
         };
-        let mut log = builds.new_log().map_err(no_log)?;
+        let (log_number, mut log) = builds.new_log(self.keep_log).map_err(no_log)?;
         let limits = self.store.limits;
         let mut done = work.run(&build, &installation.tex, &sources, &limits, cancel, &log)?;
         if done.failed_on_leftovers {
@@ -521,7 +526,16 @@ impl BuildRequest {
             _ => None,
         };
         let elapsed_ms = u32::try_from(finished.elapsed.as_millis()).unwrap_or(u32::MAX);
-        Ok(ProjectEvent::BuildFinished(BuildReport { outcome, main_file, message, diagnostics, built, elapsed_ms }))
+        let log = log_number;
+        Ok(ProjectEvent::BuildFinished(BuildReport {
+            outcome,
+            main_file,
+            message,
+            diagnostics,
+            built,
+            log,
+            elapsed_ms,
+        }))
     }
 }
 
@@ -923,11 +937,18 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let builds = ProjectBuilds { dir: dir.path().to_path_buf() };
         assert_eq!(builds.read_log(None, 0).unwrap_err().code, ErrorCode::NotFound);
-        builds.new_log().unwrap().write_all(&vec![b'a'; LOG_PAGE + 5]).unwrap();
+        let new = |keep, text: &[u8]| builds.new_log(keep).unwrap().1.write_all(text).unwrap();
+        new(None, &vec![b'a'; LOG_PAGE + 5]);
         let first = builds.read_log(None, 0).unwrap();
         let rest = builds.read_log(Some(first.log), first.next.unwrap()).unwrap();
         assert_eq!((rest.log, &*rest.text, rest.next), (first.log, "aaaaa", None));
-        builds.new_log().unwrap().write_all(b"new").unwrap();
+        // Kept however many builds there are since, of which only the latest has a log too.
+        new(Some(first.log), b"cancelled");
+        new(Some(first.log), b"new");
+        assert_eq!(builds.read_log(Some(first.log), first.next.unwrap()).unwrap(), rest);
+        assert_eq!(&*builds.read_log(None, 0).unwrap().text, "new");
+        assert_eq!(builds.logs().len(), 2);
+        new(None, b"new");
         let rest = builds.read_log(Some(first.log), first.next.unwrap()).unwrap();
         assert_eq!((rest.log != first.log, &*rest.text), (true, "new"));
         assert_eq!(builds.logs().len(), 1);

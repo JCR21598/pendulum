@@ -1,6 +1,6 @@
 import { type KeyboardEvent, type MouseEvent, type Ref, useImperativeHandle, useLayoutEffect, useRef } from "react";
 import { EDITOR_PANEL_ID } from "./EditorPane";
-import { modLabel } from "./keys";
+import { modLabel, nextTab } from "./keys";
 import { nameOf, parentOf } from "./tree/paths";
 
 export interface TabsHandle {
@@ -75,14 +75,7 @@ export function EditorTabs({
 
   const onKeyDown = (event: KeyboardEvent<HTMLButtonElement>, path: string) => {
     if (event.altKey || event.ctrlKey || event.metaKey) return;
-    const i = paths.indexOf(path);
-    const n = paths.length;
-    const next = {
-      ArrowRight: paths[(i + 1) % n],
-      ArrowLeft: paths[(i - 1 + n) % n],
-      Home: paths[0],
-      End: paths[n - 1],
-    }[event.key];
+    const next = nextTab(event.key, paths, path);
     if (event.key === "Delete") {
       event.preventDefault();
       closedByKey.current = path;

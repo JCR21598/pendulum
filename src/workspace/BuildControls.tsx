@@ -1,19 +1,37 @@
 import { useEffect, useRef, useState, useSyncExternalStore } from "react";
-import { type ProjectPlatform } from "../platform";
+import type { BuildReport, ProjectPlatform } from "../platform";
 import type { Builds, BuildState } from "./builds";
 import { Modal } from "./dialogs";
 import { isMac, modLabel } from "./keys";
 
-const useBuildState = (builds: Builds) => useSyncExternalStore(builds.subscribe, builds.state);
+export const useBuildState = (builds: Builds) => useSyncExternalStore(builds.subscribe, builds.state);
 
-const isRunning = ({ status }: BuildState) => status === "saving" || status === "building";
+export const isRunning = ({ status }: BuildState) => status === "saving" || status === "building";
 
-const count = (n: number, what: string) => `${n} ${what}${n === 1 ? "" : "s"}`;
+export const count = (n: number, what: string) => `${n} ${what}${n === 1 ? "" : "s"}`;
+
+/** How much there is to correct. Like in the list, a failure that no diagnostic is about is an error too. */
+export function tally({ outcome, message, diagnostics }: BuildReport): { errors: number; warnings: number } {
+  const errors = diagnostics.filter((d) => d.severity === "error").length;
+  const unexplained = outcome !== "succeeded" && message !== null ? 1 : 0;
+  return { errors: errors + unexplained, warnings: diagnostics.length - errors };
+}
+
+/** How a build went, and whether that needs attention. */
+export function describeReport(report: BuildReport): [text: string, tone: string] {
+  const { errors, warnings } = tally(report);
+  switch (report.outcome) {
+    case "succeeded":
+      return [`Compiled in ${(report.elapsedMs / 1000).toFixed(1)} s${warnings > 0 ? ` · ${count(warnings, "warning")}` : ""}`, "badge-ok"];
+    case "failed":
+      return [errors > 0 ? `Compile failed: ${count(errors, "error")}` : "Compile failed", "badge-warn"];
+    case "timedOut":
+      return ["Compile took too long", "badge-warn"];
+  }
+}
 
 /** How the last build went, or how far the one under way is, and whether that needs attention. */
 function describe({ status, again, report }: BuildState): [text: string, tone: string] {
-  const errors = report?.diagnostics.filter((d) => d.severity === "error").length ?? 0;
-  const warnings = report?.diagnostics.filter((d) => d.severity === "warning").length ?? 0;
   switch (status) {
     case "idle":
       return ["", ""];
@@ -21,14 +39,10 @@ function describe({ status, again, report }: BuildState): [text: string, tone: s
       return ["Saving…", ""];
     case "building":
       return [again ? "Compiling… then again with your latest changes" : "Compiling…", ""];
-    case "succeeded": {
-      const seconds = ((report?.elapsedMs ?? 0) / 1000).toFixed(1);
-      return [`Compiled in ${seconds} s${warnings > 0 ? ` · ${count(warnings, "warning")}` : ""}`, "badge-ok"];
-    }
+    case "succeeded":
     case "failed":
-      return [errors > 0 ? `Compile failed: ${count(errors, "error")}` : "Compile failed", "badge-warn"];
     case "timedOut":
-      return ["Compile took too long", "badge-warn"];
+      return report ? describeReport(report) : ["", ""];
     case "cancelled":
       return ["Compile cancelled", ""];
     case "notRun":
@@ -37,7 +51,7 @@ function describe({ status, again, report }: BuildState): [text: string, tone: s
 }
 
 /** The Compile and Cancel buttons, and how it goes. */
-export function BuildControls({ builds, disabled, onShowLog }: { builds: Builds; disabled: boolean; onShowLog(): void }) {
+export function BuildControls({ builds, disabled, onShowProblems }: { builds: Builds; disabled: boolean; onShowProblems(): void }) {
   const state = useBuildState(builds);
   const running = isRunning(state);
   const [text, tone] = describe(state);
@@ -47,7 +61,7 @@ export function BuildControls({ builds, disabled, onShowLog }: { builds: Builds;
       <div className="build-status" aria-live={state.trigger === "manual" ? "polite" : "off"}>
         {text !== "" &&
           (state.report && !running ? (
-            <button type="button" className={`badge ${tone}`} title="Show the build log" onClick={onShowLog}>
+            <button type="button" className={`badge ${tone}`} title={`Show problems (${modLabel}3)`} onClick={onShowProblems}>
               {text}
             </button>
           ) : (
@@ -73,17 +87,33 @@ export function BuildControls({ builds, disabled, onShowLog }: { builds: Builds;
 }
 
 /** Why the last build didn't work out, for the status bar. */
-export function BuildMessage({ builds, onShowLog }: { builds: Builds; onShowLog(): void }) {
+export function BuildMessage({
+  builds,
+  problemsShown,
+  onShowProblems,
+  onShowLog,
+}: {
+  builds: Builds;
+  /** The problems are on screen, and say it already. */
+  problemsShown: boolean;
+  onShowProblems(): void;
+  onShowLog(): void;
+}) {
   const state = useBuildState(builds);
-  if (state.message === null) return null;
+  if (state.message === null || (problemsShown && state.status !== "notRun")) return null;
   return (
     <p className="notice notice-error" role={state.trigger === "manual" ? "alert" : undefined}>
       <span>{state.message}</span>
       <span>
         {state.status !== "notRun" && (
-          <button type="button" className="link-button" onClick={onShowLog}>
-            Show Log
-          </button>
+          <>
+            <button type="button" className="link-button" onClick={onShowProblems}>
+              Show Problems
+            </button>
+            <button type="button" className="link-button" onClick={onShowLog}>
+              Show Log
+            </button>
+          </>
         )}
         <button type="button" className="link-button" aria-label="Dismiss compile message" onClick={() => builds.dismiss()}>
           ×
@@ -93,14 +123,14 @@ export function BuildMessage({ builds, onShowLog }: { builds: Builds; onShowLog(
   );
 }
 
-/** Everything the last build printed. It can be very long, so it comes in parts. */
-export function BuildLogDialog({ core, onClose }: { core: ProjectPlatform; onClose(): void }) {
+/** Everything a build printed: the one with this log, or the latest. It can be very long, so it comes in parts. */
+export function BuildLogDialog({ core, log, onClose }: { core: ProjectPlatform; log: number | null; onClose(): void }) {
   const [text, setText] = useState("");
   /** Where the next part starts; `null` at the end. */
   const [next, setNext] = useState<number | null>(0);
   const [error, setError] = useState<string | null>(null);
   const [asked, setAsked] = useState(0);
-  const from = useRef<{ log: number | null; offset: number }>({ log: null, offset: 0 });
+  const from = useRef<{ log: number | null; offset: number }>({ log, offset: 0 });
 
   useEffect(() => {
     let current = true;

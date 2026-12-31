@@ -4,7 +4,7 @@ import userEvent from "@testing-library/user-event";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { type FakePlatform, versionOf } from "../test/fakePlatform";
 import { type FakeProject, fakeProject } from "../test/fakeProject";
-import { editor, editorView, expandPath, item, openWorkspace, typeInEditor } from "../test/workspace";
+import { editor, editorView, expandPath, fileTabs, item, openWorkspace, typeInEditor } from "../test/workspace";
 
 vi.mock("./pdf/viewer", () => ({
   loadPdf: vi.fn(() => ({ promise: Promise.resolve({ numPages: 1 }), destroy: vi.fn(async () => {}) })),
@@ -94,7 +94,7 @@ describe("closing the app", () => {
     await noDialog();
     expect(confirmClose).not.toHaveBeenCalled();
     expect((await editorView("chapters/intro.tex")).state.doc.toString()).toBe("% intro\nIntro\n");
-    expect(screen.getAllByRole("tab").map((t) => t.getAttribute("aria-label"))).toEqual([
+    expect(fileTabs().map((t) => t.getAttribute("aria-label"))).toEqual([
       "main.tex, unsaved changes",
       "intro.tex, unsaved changes",
     ]);
@@ -110,7 +110,7 @@ describe("closing the app", () => {
     await editor("chapters/intro.tex");
     await userEvent.click(screen.getByRole("tab", { name: /main\.tex/ }));
     await typeInEditor("main.tex", "% edit\n");
-    const shown = () => screen.getByRole("tab", { selected: true }).getAttribute("aria-label");
+    const shown = () => fileTabs().find((t) => t.getAttribute("aria-selected") === "true")!.getAttribute("aria-label");
     const keys = [
       ...["0", "1", "2", "s", "w"].map((key) => ({ key, ctrlKey: true })),
       { key: "s", ctrlKey: true, altKey: true },

@@ -475,6 +475,7 @@ impl Core {
                     main_file: project.config.main_file.clone(),
                     trust: self.trust.clone(),
                     trigger: args.trigger,
+                    keep_log: args.keep_log,
                     toolchain: project.config.toolchain.clone(),
                 };
                 // Again when it is its turn; this one leaves a build that is running alone.
