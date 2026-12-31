@@ -33,6 +33,9 @@ python3 summarize.py e.jsonl t.jsonl
 
 Package sizes in the findings were measured with empty assets; a build with the test assets embeds ~18 MB more.
 
+The recorded results used Tauri 2.12.5. The probe has since moved to 2.13.0 for a `glib` security fix, and the
+benchmarks were not rerun.
+
 Both windows open always-on-top and on every Space, and the driver declares user activity every 20 s so the
 screensaver can't start. Still, run it on an unlocked display and leave the Mac alone. WebKit stops animation frames and throttles timers in
 windows it considers hidden, so Tauri results from a locked screen are incomplete. The page
