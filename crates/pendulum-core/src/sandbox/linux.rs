@@ -4,7 +4,8 @@
 //! The rules are prepared before forking. The child only applies them, right before it starts the
 //! program, and everything it starts inherits them for good.
 
-use super::{Access, IsolationCapability, Job, Limits, Unavailable, Usage, unix};
+use super::unix::{self, Watchdog};
+use super::{Access, IsolationCapability, Job, Limits, Unavailable, Usage};
 use crate::error::{CoreError, ErrorCode};
 use std::ffi::{CString, OsString};
 use std::io;
@@ -12,7 +13,7 @@ use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
 use std::os::unix::ffi::OsStrExt;
 use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
-use std::process::{Child, ChildStderr, ChildStdout, Command, Stdio};
+use std::process::{Child, ChildStderr, ChildStdout};
 use std::time::{Duration, Instant};
 
 /// Runtime libraries and programs every build may read and run. Missing ones are skipped.
@@ -351,7 +352,10 @@ impl Tree {
         })?;
         let mut program = filter(ARCH.expect("check_support requires a known architecture"));
         let limits = *limits;
-        let watchdog = Watchdog::start()?;
+        let watchdog = Watchdog::start().map_err(|e| {
+            let why = format!("The program that ends a build when Pendulum crashes could not be started ({e}).");
+            Unavailable::new(IsolationCapability::Processes, why)
+        })?;
         let mut cmd = unix::command(&job.program, job, watchdog.group());
         cmd.args(&job.args);
         // SAFETY: the closure runs between fork and exec, and only makes system calls on memory
@@ -394,10 +398,10 @@ impl Tree {
     /// keeps them all in one process group, so a signal to it reaches every one.
     pub fn kill(&mut self) -> Option<i32> {
         let pgid = self.watchdog.group();
-        kill_group(pgid);
+        self.watchdog.kill_group();
         let deadline = Instant::now() + Duration::from_secs(5);
         while !group_members(pgid, None).is_empty() && Instant::now() < deadline {
-            kill_group(pgid);
+            self.watchdog.kill_group();
             std::thread::sleep(Duration::from_millis(2));
         }
         self.child.wait().ok().and_then(|status| status.code())
@@ -409,47 +413,6 @@ impl Drop for Tree {
     fn drop(&mut self) {
         self.kill();
     }
-}
-
-/// Leads the process group that a build runs in, and kills all of it when the app is gone, if it crashes
-/// in the middle of a build, say. It is there before the build, so nothing ever runs without it.
-struct Watchdog(Child);
-
-impl Watchdog {
-    fn start() -> Result<Self, Unavailable> {
-        // `read` returns once nobody can write to the pipe any more, which only the app can. A build that is
-        // just being started still has the app's end, until it is in the group and its program runs.
-        let started = Command::new("/bin/sh")
-            .args(["-c", "read -r _; kill -s KILL -- \"-$$\""])
-            .env_clear()
-            .current_dir("/")
-            .stdin(Stdio::piped())
-            .stdout(Stdio::null())
-            .stderr(Stdio::null())
-            .process_group(0)
-            .spawn();
-        started.map(Self).map_err(|e| {
-            let why = format!("The program that ends a build when Pendulum crashes could not be started ({e}).");
-            Unavailable::new(IsolationCapability::Processes, why)
-        })
-    }
-
-    /// The group's number. No other group gets it while this is here.
-    fn group(&self) -> libc::pid_t {
-        self.0.id() as libc::pid_t
-    }
-}
-
-impl Drop for Watchdog {
-    fn drop(&mut self) {
-        let _ = self.0.kill();
-        let _ = self.0.wait();
-    }
-}
-
-fn kill_group(pgid: libc::pid_t) {
-    // SAFETY: killpg only sends a signal. The group's leader, the watchdog, hasn't been reaped, so the id is ours.
-    unsafe { libc::killpg(pgid, libc::SIGKILL) };
 }
 
 /// Apply the sandbox to the calling process. Only makes system calls.

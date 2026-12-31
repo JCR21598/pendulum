@@ -37,6 +37,11 @@ and security tests. Every selected platform uses pinned, checksummed TinyTeX wit
 | macOS release build, launch, desktop QA and .app | `macos` | `all` |
 | Windows release build, launch, desktop QA and NSIS installer | `windows` | `all` |
 | All three before a release | `all` | `all` |
+| Only the [app's own TeX Live](../managed-tex.md): install, extend, compile, replace, remove | any | `managed-tex` |
+
+Monday's runs and `scope=all` include `managed-tex`. It downloads TeX Live from its public archive
+like the app does, so it can also fail because of those sites. On Windows it runs as a user without
+administrator rights ([`managed-windows.ps1`](../../scripts/tex/managed-windows.ps1)).
 
 Full runs include Rust tests and keep the native packages for seven days. Regular CI builds
 the QA app and publishes no installer. To get a package, choose both inputs explicitly.

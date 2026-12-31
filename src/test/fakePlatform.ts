@@ -1,4 +1,4 @@
-import type { BuildReport, BuildTrigger, Program, ProjectChanges, SessionEvent, ToolchainStatus, WorkspaceInfo } from "../platform/bindings";
+import type { BuildReport, BuildTrigger, ManagedTexStatus, Program, ProjectChanges, SessionEvent, ToolchainStatus, WorkspaceInfo } from "../platform/bindings";
 import { type Platform, PlatformError, type ProjectPlatform } from "../platform/platform";
 
 export const SAMPLE_SOURCE = "\\documentclass[11pt]{article}\n\\begin{document}\nHello\n\\end{document}\n";
@@ -53,6 +53,8 @@ export function sampleToolchain(missing: Program[] = [], overrides: Partial<Tool
     ),
     compatible: !missing.includes("latexmk"),
     isolated: true,
+    managed: false,
+    managedHelps: false,
     issues: [],
     ...overrides,
   };
@@ -60,7 +62,21 @@ export function sampleToolchain(missing: Program[] = [], overrides: Partial<Tool
 
 /** What the core reports about a build that worked, with any fields replaced. */
 export function sampleBuild(overrides: Partial<BuildReport> = {}): BuildReport {
-  return { outcome: "succeeded", mainFile: "main.tex", message: null, diagnostics: [], built: { build: 1 }, elapsedMs: 1200, ...overrides };
+  return { outcome: "succeeded", mainFile: "main.tex", message: null, diagnostics: [], built: { build: 1 }, missingFiles: [], elapsedMs: 1200, ...overrides };
+}
+
+/** Pendulum's own TeX Live on a computer where it isn't installed, with any fields replaced. */
+export function sampleTex(overrides: Partial<ManagedTexStatus> = {}): ManagedTexStatus {
+  return {
+    available: true,
+    offer: { release: "2025", downloadBytes: 227e6, diskBytes: 450e6, keptBytes: 0 },
+    installed: null,
+    work: null,
+    busyElsewhere: false,
+    problem: null,
+    finished: null,
+    ...overrides,
+  };
 }
 
 const unsupported = async (): Promise<never> => {
@@ -118,6 +134,12 @@ export function fakePlatform(overrides: Partial<FakePlatform> = {}): FakePlatfor
     recentProjects: async () => [],
     openRecentProject: unsupported,
     forgetRecentProject: async () => [],
+    readTex: async () => sampleTex(),
+    installTex: unsupported,
+    findTexPackages: async () => [],
+    addTexPackages: unsupported,
+    cancelTex: unsupported,
+    removeTex: unsupported,
     claimProject: () => fake.openWorkspace(),
     updateSettings: unsupported,
     setBuildTrust: unsupported,

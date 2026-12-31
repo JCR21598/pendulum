@@ -7,22 +7,24 @@ use crate::contract::{
 };
 use crate::error::{CoreError, ErrorCode};
 use crate::files::{MAX_PDF_BYTES, MAX_TEXT_BYTES, read_pdf, read_text, version_of, write_text};
+use crate::managed::ManagedTex;
 use crate::ownership::{Owners, Ownership};
-use crate::process::ToolchainSearch;
+use crate::process::{Program, ToolchainSearch};
 use crate::qa::QaReply;
 use crate::recent::RecentStore;
 use crate::recovery::RecoveryStore;
+use crate::sandbox;
 use crate::scope::Scope;
 use crate::session::{Background, EventSink, Session, Task, TaskKind};
 use crate::settings::{self, ProjectSettings, SETTINGS_FILE, SettingsUpdate};
-use crate::toolchain;
+use crate::toolchain::{self, Severity};
 use crate::trust::TrustStore;
 use crate::watch::{Folders, watch};
 use std::io;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock, RwLock, RwLockReadGuard};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 /// What the host tells the core about the project to open.
 #[derive(Debug, Clone)]
@@ -123,6 +125,7 @@ pub struct Core {
     recovery: Option<RecoveryStore>,
     owners: Option<Owners>,
     builds: Option<Arc<BuildStore>>,
+    managed: Option<Arc<ManagedTex>>,
     /// Serializes changes to the project's files. `pendulum.json` is read, changed and written
     /// whole, and a save must not land halfway through a move or trash of the same file: its last
     /// step would bring the file back under its old name.
@@ -146,6 +149,7 @@ impl Core {
             recovery: None,
             owners: None,
             builds: None,
+            managed: None,
             changes: Mutex::new(()),
             trash: Box::new(os_trash),
         })
@@ -204,6 +208,12 @@ impl Core {
     /// Keep builds in an app data folder, and enable building.
     pub fn with_builds(mut self, store: BuildStore) -> Self {
         self.builds = Some(Arc::new(store));
+        self
+    }
+
+    /// Use the TeX Live that the app installs, if the user has it do that, and enable the `tex.*` commands.
+    pub fn with_managed_tex(mut self, tex: Arc<ManagedTex>) -> Self {
+        self.managed = Some(tex);
         self
     }
 
@@ -290,8 +300,14 @@ impl Core {
     /// The app is about to end: cancel the background work, and give it up to `limit` to stop the
     /// programs it runs. Returns whether all of it did.
     pub fn shut_down(&self, limit: Duration) -> bool {
+        let end = Instant::now() + limit;
+        if let Some(tex) = &self.managed {
+            tex.cancel();
+        }
         self.project().session.end();
-        self.background.wait_until_idle(limit)
+        let idle = self.background.wait_until_idle(limit);
+        let left = end.saturating_duration_since(Instant::now());
+        self.managed.as_ref().is_none_or(|tex| tex.shut_down(left)) && idle
     }
 
     /// Validate a JSON request and run it. Requests about the open project need the `session` they
@@ -461,8 +477,9 @@ impl Core {
                 let project = self.project_in(session)?;
                 let settings = settings::load(&project.sources, project.config.main_file.as_deref());
                 let search = project.config.toolchain.clone();
-                let builds = self.builds.clone();
-                let work = move |task: &Task| Ok(detect_toolchain(task, search, &settings, builds.as_deref()));
+                let (builds, managed) = (self.builds.clone(), self.managed.clone());
+                let work =
+                    move |task: &Task| detect_toolchain(task, search, &settings, builds.as_deref(), managed.as_deref());
                 project.session.start(TaskKind::Toolchain, args.task, work)?;
                 json(Response::Ack)
             }
@@ -476,6 +493,7 @@ impl Core {
                     trust: self.trust.clone(),
                     trigger: args.trigger,
                     toolchain: project.config.toolchain.clone(),
+                    managed: self.managed.clone(),
                 };
                 // Again when it is its turn; this one leaves a build that is running alone.
                 if args.trigger == BuildTrigger::Automatic
@@ -498,6 +516,17 @@ impl Core {
                 let project = self.project_in(session)?;
                 json(Response::BuildLog(self.build_store()?.project(&project.sources).read_log(args.log, args.offset)?))
             }
+            Request::TexStatus => json(Response::ManagedTex(Box::new(self.managed_tex()?.status()))),
+            Request::TexInstall => self.change_tex(ManagedTex::install),
+            Request::TexFindPackages(args) => {
+                json(Response::TexPackages(self.managed_tex()?.find_packages(&args.files)?))
+            }
+            Request::TexAddPackages(args) => self.change_tex(|tex| tex.add_packages(args.packages)),
+            Request::TexCancel => self.change_tex(|tex| {
+                tex.cancel();
+                Ok(())
+            }),
+            Request::TexRemove => self.change_tex(ManagedTex::remove),
             Request::AppClose(args) => {
                 let sink = self
                     .close
@@ -530,6 +559,17 @@ impl Core {
         self.builds.as_ref().ok_or_else(|| CoreError::new(ErrorCode::Forbidden, "builds are not available"))
     }
 
+    fn managed_tex(&self) -> Result<&Arc<ManagedTex>, CoreError> {
+        self.managed.as_ref().ok_or_else(|| CoreError::new(ErrorCode::Forbidden, "installing LaTeX is not available"))
+    }
+
+    /// Do something with the app's own TeX Live, and say how it is then.
+    fn change_tex(&self, change: impl FnOnce(&Arc<ManagedTex>) -> Result<(), CoreError>) -> Result<Reply, CoreError> {
+        let tex = self.managed_tex()?;
+        change(tex)?;
+        Ok(Reply::Json(Response::ManagedTex(Box::new(tex.status()))))
+    }
+
     fn recovery_store(&self) -> Result<&RecoveryStore, CoreError> {
         self.recovery.as_ref().ok_or_else(|| CoreError::new(ErrorCode::Forbidden, "recovery is not available"))
     }
@@ -549,17 +589,36 @@ fn detect_toolchain(
     mut search: ToolchainSearch,
     settings: &ProjectSettings,
     builds: Option<&BuildStore>,
-) -> ProjectEvent {
+    managed: Option<&ManagedTex>,
+) -> Result<ProjectEvent, CoreError> {
     search.cancel = task.cancel_token().clone();
+    let _tex_stays = match managed {
+        Some(managed) => {
+            let (found, stays) = managed.use_in(&search)?;
+            search = found;
+            Some(stays)
+        }
+        None => None,
+    };
     let found = toolchain::detect_with(&search, &|checked, total| {
         task.send(ProjectEvent::ToolchainProgress(ToolchainProgress { checked, total }));
     });
     let isolation = found.isolate(&search);
     // What a cancelled search found out is only half of it.
     if let Some(builds) = builds.filter(|_| !search.cancel.is_cancelled()) {
-        builds.found(&found, isolation.as_ref().ok().and_then(Option::as_ref));
+        builds.found(&found, &search, isolation.as_ref().ok().and_then(Option::as_ref));
     }
-    ProjectEvent::ToolchainDetected(found.status(settings, &isolation.map(drop)))
+    let mut status = found.status(settings, &isolation.map(drop));
+    if let Some(managed) = managed {
+        status.managed = found.path(Program::Latexmk).is_some_and(|latexmk| managed.has(latexmk));
+        let blocked = status.issues.iter().any(|issue| issue.severity == Severity::Error);
+        // Not where no build could run, whatever TeX there is.
+        status.managed_helps = blocked
+            && !status.managed
+            && managed.is_available()
+            && (status.isolated || sandbox::check_until(search.cancel.flag()).is_ok());
+    }
+    Ok(ProjectEvent::ToolchainDetected(status))
 }
 
 /// The main file, at its real location, if `pendulum.json` names it (rather than it being the

@@ -11,7 +11,6 @@ use fake_latexmk::projects::{Category, Outcome, TestProject, load_all_projects, 
 use fake_latexmk::tools::{find_tools, tex_required};
 use pendulum_core::contract::{BuildOutcome, BuildReport};
 use pendulum_core::diagnostics::{self, Diagnostic};
-use pendulum_core::process::ToolchainSearch;
 use pendulum_core::sandbox::Limits;
 use pendulum_core::toolchain::Severity;
 use std::fs;
@@ -58,7 +57,7 @@ fn cached_tex_tools() -> Option<&'static TexTools> {
     static TOOLS: OnceLock<Option<TexTools>> = OnceLock::new();
     TOOLS
         .get_or_init(|| {
-            let search = ToolchainSearch::from_environment();
+            let search = support::tex_search();
             match discover_tex_tools(&search.dirs) {
                 Ok(t) => Some(t),
                 Err(missing) => {
@@ -85,7 +84,7 @@ fn detects_the_installed_toolchain() {
     if cached_tex_tools().is_none() {
         return;
     }
-    let search = ToolchainSearch::from_environment();
+    let search = support::tex_search();
     let toolchain = detect(&search);
     let settings = ProjectSettings {
         file: "pendulum.json".into(),
@@ -230,7 +229,7 @@ fn the_chosen_bibliography_program_is_the_one_that_runs() {
         let chapter = "One \\cite{a}.\n\\begingroup\\def\\jobname{chapter}\\bibliographystyle{plain}\\bibliography{refs}\\endgroup\n";
         fs::write(work.path().join("chapter.tex"), chapter).unwrap();
         fs::write(work.path().join("refs.bib"), "@misc{a, title={One}, author={Two, T.}, year={2026}}\n").unwrap();
-        let app = App::with_search(work.path(), ToolchainSearch::from_environment(), Limits::default());
+        let app = App::with_search(work.path(), support::tex_search(), Limits::default());
         let build = |bibliography: &str| {
             app.set(serde_json::json!({ "mainFile": "main.tex", "engine": null, "bibliography": bibliography }));
             app.build("manual")
@@ -259,7 +258,7 @@ fn verify_project(project: &TestProject, tools: &TexTools) {
         let files = files_in(&folder);
         let timeout = Duration::from_millis(exp.timeout_ms.unwrap_or(180_000));
         let limits = Limits { time: timeout, ..Limits::default() };
-        let app = App::with_search(&folder, ToolchainSearch::from_environment(), limits);
+        let app = App::with_search(&folder, support::tex_search(), limits);
         app.set_up(main, exp.engine);
         let report = app.build("manual");
         let log = app.log();
@@ -512,7 +511,9 @@ fn verify_synctex(synctex: &Path, work: &Path, build_dir: &Path, pdf: &Path, rel
         .output()
         .expect("run synctex edit");
     assert!(edit.status.success(), "synctex edit failed for {rel_file}:{expected_line}");
-    let edit_out = String::from_utf8_lossy(&edit.stdout);
+    // SyncTeX prints paths in Windows' own code page there, whose accented letters are those of Latin-1.
+    let edit_out =
+        String::from_utf8(edit.stdout).unwrap_or_else(|e| e.into_bytes().into_iter().map(char::from).collect());
     let input = extract_field(&edit_out, "Input:").unwrap_or_else(|| panic!("no Input in synctex edit:\n{edit_out}"));
     let line: u32 = extract_field(&edit_out, "Line:")
         .and_then(|s| s.parse().ok())

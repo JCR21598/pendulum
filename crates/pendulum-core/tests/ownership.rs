@@ -171,7 +171,7 @@ fn requests() -> Vec<Value> {
     let args = json!({
         "id": id, "path": "main.tex", "text": "new", "version": version, "from": "main.tex", "to": "new.tex",
         "trusted": true, "task": 1, "step": "ready", "mainFile": null, "engine": "lualatex", "bibliography": null,
-        "trigger": "manual", "build": 1, "offset": 0,
+        "trigger": "manual", "build": 1, "offset": 0, "files": ["units.sty"], "packages": ["units"],
     });
     variants
         .iter()

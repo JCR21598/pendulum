@@ -1,12 +1,13 @@
 import type { CoreError, ErrorCode, FolderEntry, ProjectEvent, QaReply, Request, Response, SessionEvent } from "../platform/bindings";
 import type { Invoke } from "../platform/tauri";
-import { sampleWorkspace, versionOf } from "./fakePlatform";
+import { sampleTex, sampleWorkspace, versionOf } from "./fakePlatform";
 
 /** Commands that are not about the open project. */
 const APP_COMMANDS: ReadonlySet<Request["command"]> = new Set<Request["command"]>([
   "recovery.discard",
   "project.choose",
   "project.recent",
+  "tex.status",
   "app.close",
   "qa.reply",
 ]);
@@ -131,6 +132,8 @@ export class FakeCore {
       case "build.start":
         this.builds.push({ session: this.session, task: request.args.task });
         return { kind: "ack" };
+      case "tex.status":
+        return { kind: "managedTex", data: sampleTex() };
       case "build.cancel":
       case "recovery.discard":
       case "app.close":

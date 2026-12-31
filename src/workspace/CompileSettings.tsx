@@ -12,7 +12,9 @@ import type {
 } from "../platform";
 import { type AutoCompile, IDLE_CHOICES_MS } from "./autoCompile";
 import { Modal } from "./dialogs";
+import { ManagedTexPanel } from "./ManagedTex";
 import { Select } from "./Select";
+import type { ManagedTex } from "./useManagedTex";
 
 /** The toolchain as the workspace knows it: not checked yet, the check failed, or its result. */
 export type ToolchainState = ToolchainStatus | "error" | null;
@@ -71,11 +73,23 @@ function missing(toolchain: ToolchainState, program: Program | undefined): boole
 }
 
 /** The header badge: what was found, or that something needs attention. Opens compile settings. */
-export function ToolchainBadge({ status, disabled, onOpen }: { status: ToolchainState; disabled: boolean; onOpen(): void }) {
+export function ToolchainBadge({
+  status,
+  tex,
+  disabled,
+  onOpen,
+}: {
+  status: ToolchainState;
+  tex: ManagedTex;
+  disabled: boolean;
+  onOpen(): void;
+}) {
   let text: string;
   let tone = "";
-  if (status === null) text = "Checking for LaTeX…";
+  if (tex.status?.work?.kind === "install") text = "Installing LaTeX…";
+  else if (status === null) text = "Checking for LaTeX…";
   else if (status === "error") [text, tone] = ["LaTeX check failed", "badge-warn"];
+  else if (status.managedHelps && tex.status?.available && !tex.status.installed) [text, tone] = ["Install LaTeX…", "badge-warn"];
   else {
     const errors = status.issues.filter((i) => i.severity === "error").length;
     if (errors > 0) [text, tone] = [errors === 1 ? "LaTeX: 1 problem" : `LaTeX: ${errors} problems`, "badge-warn"];
@@ -144,6 +158,7 @@ function ToolDetails({ tools }: { tools: ToolStatus[] }) {
 export function CompileSettingsDialog({
   info,
   toolchain,
+  tex,
   checking,
   progress,
   autoCompile,
@@ -157,6 +172,7 @@ export function CompileSettingsDialog({
 }: {
   info: WorkspaceInfo;
   toolchain: ToolchainState;
+  tex: ManagedTex;
   /** The installation is being checked again; `toolchain` is the result before that. */
   checking: boolean;
   /** How far the check under way is, if that is known. */
@@ -370,6 +386,7 @@ export function CompileSettingsDialog({
               <ToolDetails tools={toolchain.tools} />
             </>
           )}
+          <ManagedTexPanel tex={tex} helps={toolchain !== null && toolchain !== "error" && toolchain.managedHelps} />
         </section>
 
         {error && (

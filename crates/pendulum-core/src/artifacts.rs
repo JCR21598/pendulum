@@ -5,11 +5,15 @@
 use crate::contract::{
     BuildArgs, BuildLog, BuildOutcome, BuildReport, BuildStart, BuildTrigger, BuiltPdf, CloseArgs, CloseStep, CopyArgs,
     DiagnosticsReport, FileArgs, FolderEntry, FolderListing, IdArgs, LogArgs, MoveArgs, ProjectArgs, ProjectChanges,
-    ProjectEvent, Recovery, Request, Response, SessionEvent, TaskArgs, TextFile, ToolchainProgress, TrustArgs,
-    WorkspaceInfo, WrittenFile,
+    ProjectEvent, Recovery, Request, Response, SessionEvent, TaskArgs, TexFilesArgs, TexPackagesArgs, TextFile,
+    ToolchainProgress, TrustArgs, WorkspaceInfo, WrittenFile,
 };
 use crate::diagnostics::Diagnostic;
 use crate::error::{CoreError, ErrorCode};
+use crate::managed::{
+    ManagedTexFinished, ManagedTexInstallation, ManagedTexOffer, ManagedTexOutcome, ManagedTexStatus, ManagedTexStep,
+    ManagedTexTask, ManagedTexWork, TexPackage,
+};
 use crate::process::Program;
 use crate::qa::{
     QaCompile, QaCompileArgs, QaCompileStatus, QaDiagnostic, QaEditArgs, QaOpenFile, QaPdf, QaPdfStatus,
@@ -46,6 +50,8 @@ pub fn typescript_bindings() -> String {
         BuildTrigger::decl(&cfg),
         LogArgs::decl(&cfg),
         BuiltPdf::decl(&cfg),
+        TexFilesArgs::decl(&cfg),
+        TexPackagesArgs::decl(&cfg),
         SettingsUpdate::decl(&cfg),
         CloseArgs::decl(&cfg),
         CloseStep::decl(&cfg),
@@ -83,6 +89,15 @@ pub fn typescript_bindings() -> String {
         Diagnostic::decl(&cfg),
         BuildLog::decl(&cfg),
         ProjectChanges::decl(&cfg),
+        ManagedTexStatus::decl(&cfg),
+        ManagedTexFinished::decl(&cfg),
+        ManagedTexOutcome::decl(&cfg),
+        ManagedTexOffer::decl(&cfg),
+        ManagedTexInstallation::decl(&cfg),
+        ManagedTexWork::decl(&cfg),
+        ManagedTexTask::decl(&cfg),
+        ManagedTexStep::decl(&cfg),
+        TexPackage::decl(&cfg),
         CoreError::decl(&cfg),
         ErrorCode::decl(&cfg),
         QaUiCommand::decl(&cfg),

@@ -11,22 +11,25 @@
 //!   other subfolders. TeX's programs look up their own path one folder at a time when they start, and
 //!   exit when that fails.
 //!
-//! Windows' own files and `Program Files` are readable to every AppContainer already.
+//! Windows' own files and `Program Files` are readable to every AppContainer already. The TeX Live that the
+//! app installed is used through a drive letter instead, so that nothing is above it (see [`drive`]).
 
-use super::{Access, IsolationCapability, Job, Limits, OPEN_TO_BUILDS, Unavailable, Usage, plain_path};
+use super::{Access, IsolationCapability, Job, Limits, OPEN_TO_BUILDS, Unavailable, Usage, drive, plain_path};
 use crate::error::{CoreError, ErrorCode};
 use std::collections::BTreeMap;
 use std::ffi::{OsStr, OsString, c_void};
-use std::io::{self, PipeReader, Read};
+use std::io::{self, PipeReader, PipeWriter, Read};
 use std::os::windows::ffi::OsStrExt;
 use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
+use std::os::windows::process::ExitStatusExt;
 use std::path::{Path, PathBuf};
+use std::process::ExitStatus;
 use std::ptr::{null, null_mut};
 use std::sync::{Mutex, MutexGuard};
 use std::time::{Duration, Instant};
 use windows_sys::Win32::Foundation::{
     ERROR_ALREADY_EXISTS, ERROR_SUCCESS, GENERIC_EXECUTE, GENERIC_READ, HANDLE, HANDLE_FLAG_INHERIT, LocalFree,
-    SetHandleInformation, WAIT_OBJECT_0,
+    SetHandleInformation, WAIT_OBJECT_0, WAIT_TIMEOUT,
 };
 use windows_sys::Win32::Security::Authorization::{
     EXPLICIT_ACCESS_W, GetNamedSecurityInfoW, SE_FILE_OBJECT, SET_ACCESS, SetEntriesInAclW, SetNamedSecurityInfoW,
@@ -368,7 +371,9 @@ fn missing_access(folders: &[PathBuf], programs: &Sid) -> Vec<(PathBuf, Reach)> 
     folders.sort_by_key(|dir| dir.components().count());
     for dir in folders {
         wanted.push((dir.clone(), Reach::Everything));
-        for above in dir.ancestors().skip(1) {
+        // Seen through a drive letter, nothing is above its root.
+        let top = drive::root_above(dir);
+        for above in dir.ancestors().skip(1).filter(|above| top.as_ref().is_none_or(|top| above.starts_with(top))) {
             if !wanted.iter().any(|(d, _)| d == above) {
                 wanted.push((above.to_path_buf(), Reach::Names));
             }
@@ -495,7 +500,9 @@ impl Tree {
         let failed = |e: io::Error| {
             CoreError::new(ErrorCode::ProcessFailed, format!("the sandboxed build could not be started ({e})"))
         };
-        let (process, stdout, stderr) = start(job, &container, &programs, &tree_job).map_err(failed)?;
+        let (stdout, stdout_end) = io::pipe().map_err(failed)?;
+        let (stderr, stderr_end) = io::pipe().map_err(failed)?;
+        let process = start(job, Some((&container, &programs)), &tree_job, &stdout_end, &stderr_end).map_err(failed)?;
         Ok(Self { job: tree_job, process, stdout: Some(stdout), stderr: Some(stderr), _container: container })
     }
 
@@ -514,29 +521,14 @@ impl Tree {
 
     pub fn usage(&self) -> Usage {
         let limits: JOBOBJECT_EXTENDED_LIMIT_INFORMATION = query(&self.job, JobObjectExtendedLimitInformation);
-        Usage { memory: limits.PeakJobMemoryUsed as u64, processes: self.active_processes() }
-    }
-
-    fn active_processes(&self) -> usize {
-        let count: JOBOBJECT_BASIC_ACCOUNTING_INFORMATION = query(&self.job, JobObjectBasicAccountingInformation);
-        count.ActiveProcesses as usize
+        Usage { memory: limits.PeakJobMemoryUsed as u64, processes: active_processes(&self.job) }
     }
 
     /// End every process of the build and return the first one's exit code, if it had exited.
     pub fn kill(&mut self) -> Option<i32> {
-        let mut code = 0;
-        let exited = self.has_exited().unwrap_or(false);
-        // SAFETY: both handles are open, and `code` is valid to write to.
-        let known = unsafe {
-            let known = GetExitCodeProcess(self.process.as_raw_handle(), &mut code) != 0;
-            TerminateJobObject(self.job.as_raw_handle(), 1);
-            known
-        };
-        let deadline = Instant::now() + Duration::from_secs(5);
-        while self.active_processes() > 0 && Instant::now() < deadline {
-            std::thread::sleep(Duration::from_millis(2));
-        }
-        (exited && known).then_some(code as i32)
+        let code = self.has_exited().unwrap_or(false).then(|| exit_code(&self.process).ok()).flatten();
+        end_job(&self.job);
+        code.map(|code| code as i32)
     }
 }
 
@@ -557,15 +549,37 @@ fn query<T: Copy>(job: &OwnedHandle, class: i32) -> T {
     }
 }
 
-fn create_job(limits: &Limits) -> io::Result<OwnedHandle> {
+fn new_job() -> io::Result<OwnedHandle> {
     // SAFETY: no name and default security. The returned handle is new and ours.
-    let job = unsafe {
+    unsafe {
         let raw = CreateJobObjectW(null(), null());
-        if raw.is_null() {
-            return Err(io::Error::last_os_error());
-        }
-        OwnedHandle::from_raw_handle(raw)
-    };
+        if raw.is_null() { Err(io::Error::last_os_error()) } else { Ok(OwnedHandle::from_raw_handle(raw)) }
+    }
+}
+
+/// Set what `class` is about, for which `info` must be the struct.
+fn set_job<T>(job: &OwnedHandle, class: i32, info: &T) -> io::Result<()> {
+    // SAFETY: `info` is a struct of the size given.
+    match unsafe {
+        SetInformationJobObject(job.as_raw_handle(), class, (&raw const *info).cast(), size_of::<T>() as u32)
+    } {
+        0 => Err(io::Error::last_os_error()),
+        _ => Ok(()),
+    }
+}
+
+/// A Job Object that ends its processes when it is closed, at the latest by the system when the app is gone.
+pub fn job_that_ends_with_the_app() -> io::Result<OwnedHandle> {
+    let job = new_job()?;
+    // SAFETY: a plain struct, valid as zeros.
+    let mut limits: JOBOBJECT_EXTENDED_LIMIT_INFORMATION = unsafe { std::mem::zeroed() };
+    limits.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
+    set_job(&job, JobObjectExtendedLimitInformation, &limits)?;
+    Ok(job)
+}
+
+fn create_job(limits: &Limits) -> io::Result<OwnedHandle> {
+    let job = new_job()?;
     // SAFETY: plain structs, valid as zeros.
     let mut extended: JOBOBJECT_EXTENDED_LIMIT_INFORMATION = unsafe { std::mem::zeroed() };
     extended.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE
@@ -586,16 +600,65 @@ fn create_job(limits: &Limits) -> io::Result<OwnedHandle> {
             | JOB_OBJECT_UILIMIT_SYSTEMPARAMETERS
             | JOB_OBJECT_UILIMIT_WRITECLIPBOARD,
     };
-    let set = |class, info: *const c_void, size: usize| {
-        // SAFETY: `info` points at the struct `class` names, of the size given.
-        match unsafe { SetInformationJobObject(job.as_raw_handle(), class, info, size as u32) } {
-            0 => Err(io::Error::last_os_error()),
-            _ => Ok(()),
-        }
-    };
-    set(JobObjectExtendedLimitInformation, (&raw const extended).cast(), size_of_val(&extended))?;
-    set(JobObjectBasicUIRestrictions, (&raw const ui).cast(), size_of_val(&ui))?;
+    set_job(&job, JobObjectExtendedLimitInformation, &extended)?;
+    set_job(&job, JobObjectBasicUIRestrictions, &ui)?;
     Ok(job)
+}
+
+/// How many processes of the job are still there.
+fn active_processes(job: &OwnedHandle) -> usize {
+    let count: JOBOBJECT_BASIC_ACCOUNTING_INFORMATION = query(job, JobObjectBasicAccountingInformation);
+    count.ActiveProcesses as usize
+}
+
+/// End every process of the job, and wait for that: until then, they keep their files from being deleted.
+fn end_job(job: &OwnedHandle) {
+    // SAFETY: the handle is open.
+    unsafe { TerminateJobObject(job.as_raw_handle(), 1) };
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while active_processes(job) > 0 && Instant::now() < deadline {
+        std::thread::sleep(Duration::from_millis(2));
+    }
+}
+
+/// The code a process ended with.
+fn exit_code(process: &OwnedHandle) -> io::Result<u32> {
+    let mut code = 0;
+    // SAFETY: the handle is open, and `code` is valid to write to.
+    match unsafe { GetExitCodeProcess(process.as_raw_handle(), &mut code) } {
+        0 => Err(io::Error::last_os_error()),
+        _ => Ok(code),
+    }
+}
+
+/// A program of the app's that runs outside the sandbox, with everything it starts. None of it outlives the
+/// app, not even when that crashes.
+pub struct Guarded {
+    job: OwnedHandle,
+    process: OwnedHandle,
+}
+
+impl Guarded {
+    /// Start it, printing to `output`.
+    pub fn spawn(program: &Job, output: PipeWriter) -> io::Result<Self> {
+        let job = job_that_ends_with_the_app()?;
+        let process = start(program, None, &job, &output, &output)?;
+        Ok(Self { job, process })
+    }
+
+    pub fn try_wait(&mut self) -> io::Result<Option<ExitStatus>> {
+        // SAFETY: the handle is open.
+        match unsafe { WaitForSingleObject(self.process.as_raw_handle(), 0) } {
+            WAIT_OBJECT_0 => exit_code(&self.process).map(|code| Some(ExitStatus::from_raw(code))),
+            WAIT_TIMEOUT => Ok(None),
+            _ => Err(io::Error::last_os_error()),
+        }
+    }
+
+    /// End all of it, also what is left once the program itself has ended.
+    pub fn kill(&mut self) {
+        end_job(&self.job);
+    }
 }
 
 /// The extra settings `CreateProcessW` takes. What they point at must outlive them.
@@ -644,17 +707,18 @@ impl Drop for Attributes {
     }
 }
 
-/// Start the program inside the container and the job, both from its first instruction.
+/// Start the program inside `tree_job`, and the container if there is one, both from its first instruction.
 fn start(
     job: &Job,
-    container: &Container,
-    programs: &Sid,
+    container: Option<(&Container, &Sid)>,
     tree_job: &OwnedHandle,
-) -> io::Result<(OwnedHandle, PipeReader, PipeReader)> {
-    let (stdout, stdout_end) = io::pipe()?;
-    let (stderr, stderr_end) = io::pipe()?;
+    stdout: &PipeWriter,
+    stderr: &PipeWriter,
+) -> io::Result<OwnedHandle> {
     let nothing = std::fs::File::open("NUL")?;
-    let handles: [HANDLE; 3] = [nothing.as_raw_handle(), stdout_end.as_raw_handle(), stderr_end.as_raw_handle()];
+    // Copies, so that other programs that are started later don't get the pipes too.
+    let (stdout, stderr) = (stdout.try_clone()?, stderr.try_clone()?);
+    let handles: [HANDLE; 3] = [nothing.as_raw_handle(), stdout.as_raw_handle(), stderr.as_raw_handle()];
     for handle in handles {
         // SAFETY: the handle is open.
         if unsafe { SetHandleInformation(handle, HANDLE_FLAG_INHERIT, HANDLE_FLAG_INHERIT) } == 0 {
@@ -662,16 +726,21 @@ fn start(
         }
     }
 
-    let mut capabilities = [SID_AND_ATTRIBUTES { Sid: programs.raw, Attributes: SE_GROUP_ENABLED }];
-    let security = [SECURITY_CAPABILITIES {
-        AppContainerSid: container.sid.raw,
-        Capabilities: capabilities.as_mut_ptr(),
-        CapabilityCount: 1,
-        Reserved: 0,
-    }];
+    let mut capabilities =
+        container.map(|(_, programs)| [SID_AND_ATTRIBUTES { Sid: programs.raw, Attributes: SE_GROUP_ENABLED }]);
+    let security = container.zip(capabilities.as_mut()).map(|((container, _), capabilities)| {
+        [SECURITY_CAPABILITIES {
+            AppContainerSid: container.sid.raw,
+            Capabilities: capabilities.as_mut_ptr(),
+            CapabilityCount: 1,
+            Reserved: 0,
+        }]
+    });
     let jobs = [tree_job.as_raw_handle()];
     let mut attributes = Attributes::new(3)?;
-    attributes.set(PROC_THREAD_ATTRIBUTE_SECURITY_CAPABILITIES, &security)?;
+    if let Some(security) = &security {
+        attributes.set(PROC_THREAD_ATTRIBUTE_SECURITY_CAPABILITIES, security)?;
+    }
     // Only these three, whatever else the app has open.
     attributes.set(PROC_THREAD_ATTRIBUTE_HANDLE_LIST, &handles)?;
     attributes.set(PROC_THREAD_ATTRIBUTE_JOB_LIST, &jobs)?;
@@ -709,11 +778,10 @@ fn start(
         return Err(io::Error::last_os_error());
     }
     // SAFETY: both handles are new and ours.
-    let handle = unsafe {
+    Ok(unsafe {
         drop(OwnedHandle::from_raw_handle(process.hThread));
         OwnedHandle::from_raw_handle(process.hProcess)
-    };
-    Ok((handle, stdout, stderr))
+    })
 }
 
 /// Quote a command line the way C programs split it.
@@ -843,6 +911,35 @@ mod tests {
         assert!(!fixed_address(&exe(0x22)));
         assert!(!fixed_address(b"MZ"));
         assert!(can_run(&windows_dir().join(r"System32\cmd.exe")));
+    }
+
+    #[test]
+    fn a_guarded_program_answers_and_ends_with_its_job() {
+        let shell = |command: &str| {
+            let mut env = base_env();
+            env.push(("PATH".into(), std::env::join_paths(system_dirs()).unwrap()));
+            let args = ["/d", "/c", command].map(OsString::from).to_vec();
+            Job { program: windows_dir().join(r"System32\cmd.exe"), args, cwd: windows_dir(), env }
+        };
+        let (mut out, out_end) = io::pipe().unwrap();
+        let mut program = Guarded::spawn(&shell("echo out& echo err>&2& exit 3"), out_end).unwrap();
+        let mut said = String::new();
+        out.read_to_string(&mut said).unwrap();
+        assert_eq!(said.split_whitespace().collect::<Vec<_>>(), ["out", "err"]);
+        let status = loop {
+            if let Some(status) = program.try_wait().unwrap() {
+                break status;
+            }
+        };
+        assert_eq!(status.code(), Some(3));
+
+        // The system closes the job when the app crashes.
+        let mut program = Guarded::spawn(&shell("ping -n 60 127.0.0.1"), io::pipe().unwrap().1).unwrap();
+        assert!(program.try_wait().unwrap().is_none());
+        let Guarded { job, process } = program;
+        drop(job);
+        // SAFETY: the handle is open.
+        assert_eq!(unsafe { WaitForSingleObject(process.as_raw_handle(), 10_000) }, WAIT_OBJECT_0);
     }
 
     #[test]

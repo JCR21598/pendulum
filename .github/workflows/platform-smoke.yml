@@ -14,13 +14,14 @@ on:
           - macos
           - windows
       scope:
-        description: "What to run: everything, or only the build sandbox checks with real TeX"
+        description: "What to run: everything, or only the build sandbox checks with real TeX, or only installing the app's own TeX Live"
         required: false
         default: sandbox
         type: choice
         options:
           - all
           - sandbox
+          - managed-tex
   schedule:
     # Full builds on all three platforms every Monday. Only manual runs have inputs.
     - cron: "0 6 * * 1"
@@ -42,7 +43,7 @@ env:
 jobs:
   linux:
     name: Linux build smoke
-    if: github.event_name == 'schedule' || inputs.platform == 'all' || inputs.platform == 'linux'
+    if: github.event_name == 'schedule' || (inputs.scope != 'managed-tex' && (inputs.platform == 'all' || inputs.platform == 'linux'))
     runs-on: ubuntu-latest
     timeout-minutes: 30
     steps:
@@ -144,7 +145,7 @@ jobs:
 
   macos:
     name: macOS build smoke
-    if: github.event_name == 'schedule' || inputs.platform == 'all' || inputs.platform == 'macos'
+    if: github.event_name == 'schedule' || (inputs.scope != 'managed-tex' && (inputs.platform == 'all' || inputs.platform == 'macos'))
     runs-on: macos-latest
     timeout-minutes: 30
     steps:
@@ -252,7 +253,7 @@ jobs:
 
   windows:
     name: Windows build smoke
-    if: github.event_name == 'schedule' || inputs.platform == 'all' || inputs.platform == 'windows'
+    if: github.event_name == 'schedule' || (inputs.scope != 'managed-tex' && (inputs.platform == 'all' || inputs.platform == 'windows'))
     runs-on: windows-latest
     timeout-minutes: 45
     steps:
@@ -343,3 +344,47 @@ jobs:
           path: target/release/bundle/nsis/*.exe
           retention-days: 7
           if-no-files-found: error
+
+  # Downloads hundreds of megabytes from public archives, so not on every PR. What it prints as MEASURED
+  # belongs in docs/managed-tex.md.
+  managed-tex:
+    name: Managed TeX Live (${{ matrix.platform }})
+    if: github.event_name == 'schedule' || inputs.scope != 'sandbox'
+    strategy:
+      fail-fast: false
+      matrix:
+        platform: ${{ (github.event_name == 'schedule' || inputs.platform == 'all') && fromJSON('["linux", "macos", "windows"]') || fromJSON(format('["{0}"]', inputs.platform)) }}
+    runs-on: ${{ matrix.platform == 'linux' && 'ubuntu-latest' || matrix.platform == 'macos' && 'macos-latest' || 'windows-latest' }}
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
+        with:
+          toolchain: stable
+
+      - name: Install Poppler
+        shell: bash
+        run: |
+          case "${{ runner.os }}" in
+            Linux) sudo apt-get update && sudo apt-get install -y --no-install-recommends poppler-utils ;;
+            macOS) brew install poppler ;;
+            Windows) /c/msys64/usr/bin/bash -lc 'pacman -Sy --noconfirm --needed mingw-w64-ucrt-x86_64-poppler' ;;
+          esac
+
+      - name: Install, use, replace and remove it
+        if: runner.os != 'Windows'
+        env:
+          PENDULUM_MANAGED_TEX: ${{ runner.temp }}/Managed TeX
+          PENDULUM_REQUIRE_TEX: "1"
+          PENDULUM_REQUIRE_BIBER: "1"
+        run: |
+          cargo test -p fake-latexmk --locked --test managed_tex installs -- --ignored --nocapture
+          cargo test -p fake-latexmk --locked --test managed_tex extends -- --ignored --nocapture
+          cargo test -p fake-latexmk --locked --no-fail-fast --test real_tex --test security -- --nocapture
+          cargo test -p fake-latexmk --locked --test managed_tex replaces -- --ignored --nocapture
+
+      - name: Install, use, replace and remove it without administrator rights
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: scripts/tex/managed-windows.ps1

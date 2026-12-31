@@ -48,7 +48,7 @@ fn parse<T: DeserializeOwned>(text: &[u8]) -> Option<T> {
 }
 
 /// What a file holds, or `None` if there is none.
-fn contents(path: &Path) -> io::Result<Option<Vec<u8>>> {
+pub(crate) fn contents(path: &Path) -> io::Result<Option<Vec<u8>>> {
     let mut tries = 0;
     loop {
         match fs::read(path) {

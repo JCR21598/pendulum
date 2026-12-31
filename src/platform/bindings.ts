@@ -1,6 +1,6 @@
 // Generated from crates/pendulum-core by `npm run contract`. Do not edit by hand.
 
-export type Request = { "command": "workspace.open" } | { "command": "file.readText", "args": FileArgs } | { "command": "file.readPdf", "args": FileArgs } | { "command": "file.writeText", "args": TextFile } | { "command": "file.writeCopy", "args": CopyArgs } | { "command": "folder.list", "args": FileArgs } | { "command": "file.create", "args": FileArgs } | { "command": "folder.create", "args": FileArgs } | { "command": "entry.move", "args": MoveArgs } | { "command": "entry.trash", "args": FileArgs } | { "command": "entry.putBack", "args": IdArgs } | { "command": "recovery.list" } | { "command": "recovery.read", "args": IdArgs } | { "command": "recovery.write", "args": RecoveryWrite } | { "command": "recovery.discard", "args": IdArgs } | { "command": "project.choose" } | { "command": "project.recent" } | { "command": "project.openRecent", "args": ProjectArgs } | { "command": "project.claim" } | { "command": "project.forgetRecent", "args": ProjectArgs } | { "command": "project.updateSettings", "args": SettingsUpdate } | { "command": "project.setBuildTrust", "args": TrustArgs } | { "command": "project.watch", "args": TaskArgs } | { "command": "toolchain.detect", "args": TaskArgs } | { "command": "build.start", "args": BuildArgs } | { "command": "build.cancel", "args": TaskArgs } | { "command": "build.readPdf", "args": BuiltPdf } | { "command": "build.readLog", "args": LogArgs } | { "command": "app.close", "args": CloseArgs } | { "command": "diagnostics.report", "args": DiagnosticsReport } | { "command": "qa.reply", "args": QaReply };
+export type Request = { "command": "workspace.open" } | { "command": "file.readText", "args": FileArgs } | { "command": "file.readPdf", "args": FileArgs } | { "command": "file.writeText", "args": TextFile } | { "command": "file.writeCopy", "args": CopyArgs } | { "command": "folder.list", "args": FileArgs } | { "command": "file.create", "args": FileArgs } | { "command": "folder.create", "args": FileArgs } | { "command": "entry.move", "args": MoveArgs } | { "command": "entry.trash", "args": FileArgs } | { "command": "entry.putBack", "args": IdArgs } | { "command": "recovery.list" } | { "command": "recovery.read", "args": IdArgs } | { "command": "recovery.write", "args": RecoveryWrite } | { "command": "recovery.discard", "args": IdArgs } | { "command": "project.choose" } | { "command": "project.recent" } | { "command": "project.openRecent", "args": ProjectArgs } | { "command": "project.claim" } | { "command": "project.forgetRecent", "args": ProjectArgs } | { "command": "project.updateSettings", "args": SettingsUpdate } | { "command": "project.setBuildTrust", "args": TrustArgs } | { "command": "project.watch", "args": TaskArgs } | { "command": "toolchain.detect", "args": TaskArgs } | { "command": "build.start", "args": BuildArgs } | { "command": "build.cancel", "args": TaskArgs } | { "command": "build.readPdf", "args": BuiltPdf } | { "command": "build.readLog", "args": LogArgs } | { "command": "tex.status" } | { "command": "tex.install" } | { "command": "tex.findPackages", "args": TexFilesArgs } | { "command": "tex.addPackages", "args": TexPackagesArgs } | { "command": "tex.cancel" } | { "command": "tex.remove" } | { "command": "app.close", "args": CloseArgs } | { "command": "diagnostics.report", "args": DiagnosticsReport } | { "command": "qa.reply", "args": QaReply };
 
 export type FileArgs = { 
 /**
@@ -82,6 +82,18 @@ export type BuiltPdf = {
  */
 build: number, };
 
+export type TexFilesArgs = { 
+/**
+ * Names without folders, e.g. `siunitx.sty`.
+ */
+files: Array<string>, };
+
+export type TexPackagesArgs = { 
+/**
+ * Packages as `tex.findPackages` names them.
+ */
+packages: Array<string>, };
+
 export type SettingsUpdate = { mainFile: string | null, engine: Engine | null, bibliography: Bibliography | null, };
 
 export type CloseArgs = { step: CloseStep, };
@@ -98,7 +110,7 @@ event: string,
  */
 metrics: { [key in string]: number }, };
 
-export type Response = { "kind": "workspace", "data": WorkspaceInfo } | { "kind": "text", "data": TextFile } | { "kind": "written", "data": WrittenFile } | { "kind": "recovery", "data": Recovery } | { "kind": "folder", "data": FolderListing } | { "kind": "recentProjects", "data": Array<RecentProject> } | { "kind": "buildLog", "data": BuildLog } | { "kind": "cancelled" } | { "kind": "ack" };
+export type Response = { "kind": "workspace", "data": WorkspaceInfo } | { "kind": "text", "data": TextFile } | { "kind": "written", "data": WrittenFile } | { "kind": "recovery", "data": Recovery } | { "kind": "folder", "data": FolderListing } | { "kind": "recentProjects", "data": Array<RecentProject> } | { "kind": "buildLog", "data": BuildLog } | { "kind": "managedTex", "data": ManagedTexStatus } | { "kind": "texPackages", "data": Array<TexPackage> } | { "kind": "cancelled" } | { "kind": "ack" };
 
 export type WorkspaceInfo = { 
 /**
@@ -277,6 +289,15 @@ compatible: boolean,
  */
 isolated: boolean, 
 /**
+ * It is the TeX Live that the app installed (see [`crate::managed`]).
+ */
+managed: boolean, 
+/**
+ * The app's own TeX Live would solve a problem here, so the UI offers to install it: there is no other
+ * that this project can be built with.
+ */
+managedHelps: boolean, 
+/**
  * What stops or limits building this project, most serious first.
  */
 issues: Array<ToolchainIssue>, };
@@ -355,7 +376,11 @@ message: string | null, diagnostics: Array<Diagnostic>,
 /**
  * The PDF it made, if it succeeded: the same as before if nothing in it changed.
  */
-built: BuiltPdf | null, elapsedMs: number, };
+built: BuiltPdf | null, 
+/**
+ * Files the document needs that the TeX installation doesn't have, as far as the log says so.
+ */
+missingFiles: Array<string>, elapsedMs: number, };
 
 export type BuildOutcome = "succeeded" | "failed" | "timedOut";
 
@@ -395,6 +420,116 @@ all: boolean,
  * The recent projects or the trusted ones may have changed.
  */
 shared: boolean, };
+
+export type ManagedTexStatus = { 
+/**
+ * Whether the app can install TeX Live on this kind of computer.
+ */
+available: boolean, 
+/**
+ * What installing it takes.
+ */
+offer: ManagedTexOffer, installed: ManagedTexInstallation | null, 
+/**
+ * What is being done right now.
+ */
+work: ManagedTexWork | null, 
+/**
+ * Another running app is working on it.
+ */
+busyElsewhere: boolean, 
+/**
+ * Why the last thing asked for wasn't done. `null` if it was, or was cancelled.
+ */
+problem: CoreError | null, 
+/**
+ * How the last thing asked for here ended.
+ */
+finished: ManagedTexFinished | null, };
+
+export type ManagedTexFinished = { 
+/**
+ * The [`ManagedTexWork::id`] it had.
+ */
+id: number, outcome: ManagedTexOutcome, };
+
+export type ManagedTexOutcome = "done" | "failed" | "cancelled";
+
+export type ManagedTexOffer = { 
+/**
+ * The TeX Live release, such as `2025`.
+ */
+release: string, 
+/**
+ * About how much is downloaded.
+ */
+downloadBytes: number, 
+/**
+ * About how much space it takes once installed.
+ */
+diskBytes: number, 
+/**
+ * How much of an interrupted download is there already.
+ */
+keptBytes: number, };
+
+export type ManagedTexInstallation = { release: string, 
+/**
+ * The folder it is in, to show.
+ */
+location: string, packages: number, diskBytes: number, 
+/**
+ * This version of the app comes with another release.
+ */
+outdated: boolean, 
+/**
+ * Some of its files are gone, so it has to be installed again.
+ */
+damaged: boolean, 
+/**
+ * Packages that were being added when that was interrupted. Adding them again finishes it.
+ */
+unfinished: Array<string>, };
+
+export type ManagedTexWork = { 
+/**
+ * Tells it from everything else asked for while this app runs.
+ */
+id: number, kind: ManagedTexTask, step: ManagedTexStep, 
+/**
+ * Bytes downloaded, or packages installed. Zero of zero while that can't be told.
+ */
+done: number, total: number, 
+/**
+ * The packages being added.
+ */
+packages: Array<string>, 
+/**
+ * Whether it can be cancelled now. Not while an installation that is in use is being changed.
+ */
+cancellable: boolean, 
+/**
+ * It was cancelled and is about to stop.
+ */
+cancelling: boolean, };
+
+export type ManagedTexTask = "install" | "addPackages" | "remove";
+
+export type ManagedTexStep = "downloading" | "waiting" | "installing" | "finishing";
+
+export type TexPackage = { name: string, 
+/**
+ * One line on what it is for.
+ */
+summary: string, 
+/**
+ * Which of the files asked for it has.
+ */
+files: Array<string>, 
+/**
+ * Its download, with what else it needs.
+ */
+downloadBytes: number, };
 
 export type CoreError = { code: ErrorCode, 
 /**

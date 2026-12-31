@@ -5,18 +5,26 @@
 //! - it runs without a shell, with a cleared environment (`shell_escape=f` set), no stdin,
 //!   capped output and a timeout that ends it and everything it started.
 //!
-//! Builds are the one exception to the fixed arguments: [`crate::build`] makes up latexmk's, and runs
+//! Builds are one exception to the fixed arguments: [`crate::build`] makes up latexmk's, and runs
 //! it inside [`crate::sandbox`]. The programs run here only print versions or folder names and never
 //! read a project, so they run outside it.
+//!
+//! Installing TeX Live is the other exception ([`run_setup`]): its programs come with a checksum the app
+//! knows, and [`crate::managed`] makes up their arguments.
 //!
 //! No command in the contract lets the UI name a program or pass arguments.
 
 use crate::error::{CoreError, ErrorCode};
+use crate::sandbox;
+#[cfg(unix)]
+use crate::sandbox::unix::Guarded;
+#[cfg(windows)]
+use crate::sandbox::{Guarded, job_that_ends_with_the_app};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use std::io::Read;
 #[cfg(windows)]
-use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
+use std::os::windows::io::{AsRawHandle, OwnedHandle};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -24,10 +32,7 @@ use std::sync::{Arc, mpsc};
 use std::time::{Duration, Instant};
 use ts_rs::TS;
 #[cfg(windows)]
-use windows_sys::Win32::System::JobObjects::{
-    AssignProcessToJobObject, CreateJobObjectW, JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE,
-    JOBOBJECT_EXTENDED_LIMIT_INFORMATION, JobObjectExtendedLimitInformation, SetInformationJobObject,
-};
+use windows_sys::Win32::System::JobObjects::AssignProcessToJobObject;
 
 /// The TeX programs the core knows how to find and run.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, TS, JsonSchema)]
@@ -293,6 +298,58 @@ pub(crate) fn texmf_trees(bins: &[PathBuf], search: &ToolchainSearch) -> Result<
     Ok(TexmfTrees { shared: expand(&shared)?, home: expand("$TEXMFHOME")?.into_iter().next() })
 }
 
+/// Run one of TeX Live's own setup programs, outside the sandbox: [`crate::managed`] checked that it is
+/// the one it expects, and it sees no project. Its environment is exactly what `program` says. `heard` gets each
+/// line it prints. It ends when it is cancelled, when it takes longer than `limit`, and with the app, however that
+/// ends.
+pub(crate) fn run_setup(
+    program: &sandbox::Job,
+    limit: Duration,
+    cancel: &CancelToken,
+    heard: &mut dyn FnMut(&str),
+) -> Result<(), CoreError> {
+    let failed = |why: String| CoreError::new(ErrorCode::ProcessFailed, why);
+    let not_started = |e: std::io::Error| failed(format!("TeX Live's setup could not be started ({e})"));
+    let (out, out_end) = std::io::pipe().map_err(not_started)?;
+    let mut tree = Guarded::spawn(program, out_end).map_err(not_started)?;
+    let (tx, rx) = mpsc::channel();
+    std::thread::spawn(move || {
+        let mut lines = std::io::BufReader::new(out);
+        let mut line = Vec::new();
+        while std::io::BufRead::read_until(&mut lines, b'\n', &mut line).is_ok_and(|n| n > 0) {
+            if tx.send(String::from_utf8_lossy(&line).trim_end().to_string()).is_err() {
+                return;
+            }
+            line.clear();
+        }
+    });
+    let started = Instant::now();
+    let status = loop {
+        if cancel.is_cancelled() {
+            tree.kill();
+            return Err(failed("TeX Live's setup was stopped".into()));
+        }
+        if started.elapsed() > limit {
+            tree.kill();
+            return Err(failed("TeX Live's setup took too long".into()));
+        }
+        match rx.recv_timeout(Duration::from_millis(50)) {
+            Ok(line) => heard(&line),
+            Err(mpsc::RecvTimeoutError::Timeout | mpsc::RecvTimeoutError::Disconnected) => match tree.try_wait() {
+                Ok(Some(status)) => break status,
+                Ok(None) => std::thread::sleep(Duration::from_millis(10)),
+                Err(_) => {
+                    tree.kill();
+                    return Err(failed("TeX Live's setup could not be waited on".into()));
+                }
+            },
+        }
+    };
+    tree.kill(); // what it may have left running
+    rx.try_iter().for_each(|line| heard(&line));
+    if status.success() { Ok(()) } else { Err(failed(format!("TeX Live's setup ended with {status}"))) }
+}
+
 /// Start `exe` outside the sandbox with a cleared environment apart from `env`, and return its stdout.
 fn run_program(
     exe: &Path,
@@ -415,27 +472,9 @@ impl Tree {
 /// A Job Object with `child` in it, which ends its processes when it is closed.
 #[cfg(windows)]
 fn job_with(child: &Child) -> Option<OwnedHandle> {
-    // SAFETY: no name and default security. The returned handle is new and ours.
-    let job = unsafe {
-        let raw = CreateJobObjectW(std::ptr::null(), std::ptr::null());
-        if raw.is_null() {
-            return None;
-        }
-        OwnedHandle::from_raw_handle(raw)
-    };
-    // SAFETY: a plain struct, valid as zeros.
-    let mut limits: JOBOBJECT_EXTENDED_LIMIT_INFORMATION = unsafe { std::mem::zeroed() };
-    limits.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
-    // SAFETY: both handles are open, and `limits` is the struct the class names, of the size given.
-    let holds = unsafe {
-        SetInformationJobObject(
-            job.as_raw_handle(),
-            JobObjectExtendedLimitInformation,
-            (&raw const limits).cast(),
-            size_of_val(&limits) as u32,
-        ) != 0
-            && AssignProcessToJobObject(job.as_raw_handle(), child.as_raw_handle()) != 0
-    };
+    let job = job_that_ends_with_the_app().ok()?;
+    // SAFETY: both handles are open.
+    let holds = unsafe { AssignProcessToJobObject(job.as_raw_handle(), child.as_raw_handle()) } != 0;
     holds.then_some(job)
 }
 
@@ -448,7 +487,9 @@ pub fn parse_latexmk_version(output: &str) -> Option<String> {
 /// line has one (`biber version: 2.22`, `This is LuaHBTeX, Version 1.24.0 (...)`), otherwise the
 /// word after the program name (`pdfTeX 3.141592653-2.6-1.40.29 (TeX Live 2026)`).
 pub fn parse_version(output: &str) -> Option<String> {
-    let line = output.lines().map(str::trim).find(|l| !l.is_empty())?;
+    let mut lines = output.lines().map(str::trim).filter(|l| !l.is_empty());
+    // On Windows, latexmk may first say that it changed the console's code page.
+    let line = lines.clone().find(|l| l.starts_with("Latexmk")).or_else(|| lines.next())?;
     let lower = line.to_ascii_lowercase();
     let word = match lower.find("version") {
         Some(at) => line[at + "version".len()..].trim_start_matches([':', ' ']).split_whitespace().next(),

@@ -8,6 +8,7 @@
 use crate::biber;
 use crate::build::{BIBER_BLOCKED, TexInstallation};
 use crate::error::CoreError;
+use crate::managed;
 use crate::process::{Program, ToolchainSearch, authorize, find_program, parse_version, run_at};
 use crate::sandbox;
 use crate::settings::{Bibliography, Engine, ProjectSettings};
@@ -37,6 +38,11 @@ pub struct ToolchainStatus {
     /// Builds can run in the sandbox on this computer. When not, every build is refused, and
     /// `issues` says which protection is missing.
     pub isolated: bool,
+    /// It is the TeX Live that the app installed (see [`crate::managed`]).
+    pub managed: bool,
+    /// The app's own TeX Live would solve a problem here, so the UI offers to install it: there is no other
+    /// that this project can be built with.
+    pub managed_helps: bool,
     /// What stops or limits building this project, most serious first.
     pub issues: Vec<ToolchainIssue>,
 }
@@ -306,7 +312,15 @@ impl Toolchain {
         }
         issues.sort_by_key(|i| i.severity != Severity::Error);
         let distribution = installation.map(|(_, d)| d);
-        ToolchainStatus { distribution, tools, compatible: self.compatible(), isolated: isolation.is_ok(), issues }
+        ToolchainStatus {
+            distribution,
+            tools,
+            compatible: self.compatible(),
+            isolated: isolation.is_ok(),
+            managed: false,
+            managed_helps: false,
+            issues,
+        }
     }
 
     fn issues(
@@ -533,13 +547,18 @@ fn failed(toolchain: &Toolchain, program: Program) -> String {
     format!("{}{at} was found but didn't run ({why}).", program.name())
 }
 
-fn install_hint() -> &'static str {
-    if cfg!(target_os = "macos") {
-        "Install MacTeX (or TeX Live), then choose Check again."
+fn install_hint() -> String {
+    let yours = if cfg!(target_os = "macos") {
+        "nstall MacTeX (or TeX Live)"
     } else if cfg!(windows) {
-        "Install TeX Live or MiKTeX, then choose Check again."
+        "nstall TeX Live"
     } else {
-        "Install TeX Live with latexmk from your package manager or tug.org, then choose Check again."
+        "nstall TeX Live with latexmk from your package manager or tug.org"
+    };
+    if managed::snapshot::platform().is_some() {
+        format!("Pendulum can install it for you in Compile Settings. Or i{yours}, then choose Check again.")
+    } else {
+        format!("I{yours}, then choose Check again.")
     }
 }
 

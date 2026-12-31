@@ -76,6 +76,13 @@ const APP_COMMANDS: &[&str] = &[
     "app.close",
     "diagnostics.report",
     "qa.reply",
+    // The app's own TeX Live is every project's.
+    "tex.status",
+    "tex.install",
+    "tex.findPackages",
+    "tex.addPackages",
+    "tex.cancel",
+    "tex.remove",
 ];
 
 /// Every command in the contract.

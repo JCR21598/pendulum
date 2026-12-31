@@ -5,6 +5,7 @@ use pendulum_core::builds::BuildStore;
 use pendulum_core::contract::{BuildReport, ProjectEvent, Reply, Response, SessionEvent, WorkspaceInfo};
 use pendulum_core::dispatch::{Core, CoreConfig};
 use pendulum_core::error::CoreError;
+use pendulum_core::managed::ManagedTex;
 use pendulum_core::ownership::Owners;
 use pendulum_core::process::ToolchainSearch;
 use pendulum_core::sandbox::Limits;
@@ -13,9 +14,9 @@ use serde_json::{Value, json};
 use std::cell::RefCell;
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::sync::Mutex;
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::mpsc::{Receiver, channel};
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 /// How long anything may take that should happen soon.
@@ -70,6 +71,12 @@ impl App {
             data: data.to_path_buf(),
             _temp: None,
         }
+    }
+
+    /// Use the app's own TeX Live.
+    pub fn with_managed_tex(mut self, tex: Arc<ManagedTex>) -> Self {
+        self.core = self.core.with_managed_tex(tex);
+        self
     }
 
     /// The app's data folder.

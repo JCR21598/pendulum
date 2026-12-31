@@ -17,6 +17,7 @@ pub mod dispatch;
 pub mod error;
 pub mod files;
 mod locks;
+pub mod managed;
 pub mod names;
 pub mod ownership;
 pub mod process;
