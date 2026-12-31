@@ -6,6 +6,7 @@
 //! stderr, and exits with the configured exit code.
 
 use fake_latexmk::scenario::{FakeScenario, RecordedInvocation, fake_pdf};
+use fake_latexmk::typeset::typeset;
 use std::fs::{self, OpenOptions};
 use std::io::Write;
 use std::path::{Path, PathBuf};
@@ -121,6 +122,12 @@ fn main() -> ExitCode {
         eprintln!("fake-latexmk: could not build the document: {e}");
         return ExitCode::from(2);
     }
+    if scenario.typesets
+        && let Err(e) = typeset_main(&args, &outdir)
+    {
+        eprintln!("fake-latexmk: could not typeset the document: {e}");
+        return ExitCode::from(2);
+    }
     for (rel, content) in &scenario.output_files {
         let target = outdir.join(rel);
         if let Some(parent) = target.parent() {
@@ -161,6 +168,15 @@ fn build_main(args: &[String], outdir: &Path) -> std::io::Result<()> {
     }
     fs::write(file("pdf"), fake_pdf(&text))?;
     fs::write(file("synctex.gz"), format!("synctex of {text}"))?;
+    fs::write(file("log"), "This is a fake engine\n")
+}
+
+fn typeset_main(args: &[String], outdir: &Path) -> std::io::Result<()> {
+    let main = args.last().expect("latexmk is given a main file");
+    let (pdf, synctex) = typeset(&std::env::current_dir()?, main)?;
+    let file = |extension: &str| outdir.join(Path::new(main).file_stem().unwrap()).with_extension(extension);
+    fs::write(file("pdf"), pdf)?;
+    fs::write(file("synctex.gz"), synctex)?;
     fs::write(file("log"), "This is a fake engine\n")
 }
 

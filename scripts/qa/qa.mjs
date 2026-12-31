@@ -2,13 +2,16 @@
 // QA mode: drive the real app from the command line, for automated checks.
 //
 //   npm run qa                                 build a QA app (if needed), start it, wait until it's ready
-//   npm run qa -- state [--text]               what the app shows, as JSON
+//   npm run qa -- state [--text]               what the app shows, as JSON; with the texts of files and the PDF page
 //   npm run qa -- open <dir> [--main <file>]   open another project folder
 //   npm run qa -- edit <file> <line> <text>    replace a line in the editor (one past the end appends)
 //   npm run qa -- save [<file>]                save one file, or every file with unsaved changes
 //   npm run qa -- recover <id> <action>        settle an entry of the state's `recovery`: restore, keepBoth or discard
 //   npm run qa -- compile [--no-wait]          compile, wait for that build, and exit 1 unless it succeeded
 //   npm run qa -- cancel                       stop the build under way
+//   npm run qa -- to-pdf <file> <line>         show a source line in the PDF; the state's `pdf.mark` says where
+//   npm run qa -- to-source <page> <x> <y>     show the source of a place in the PDF (in points from the top left)
+//   npm run qa -- preview [--page <n>] [--zoom <scale|fit>]   turn to a page and zoom
 //   npm run qa -- kill                         kill the app outright, as a crash would, and keep its run folder
 //   npm run qa -- start --resume               start again in that folder: same project, same app data
 //   npm run qa -- close [--via quit]           close the window (or quit, macOS) as the user would
@@ -296,6 +299,8 @@ async function main(argv) {
     allowPositionals: true,
     options: {
       text: { type: "boolean", default: false },
+      page: { type: "string" },
+      zoom: { type: "string" },
       main: { type: "string" },
       out: { type: "string" },
       via: { type: "string", default: "window" },
@@ -355,6 +360,25 @@ async function main(argv) {
     }
     case "cancel":
       return command("cancelCompile");
+    case "to-pdf": {
+      const [path, line] = rest;
+      if (!path || !/^\d+$/.test(line ?? "")) throw new QaError("usage", "usage: to-pdf <file> <line>");
+      return command("showInPdf", { path, line: Number(line) });
+    }
+    case "to-source": {
+      const [page, x, y] = rest.map(Number);
+      if (!Number.isInteger(page) || !Number.isFinite(x) || !Number.isFinite(y)) {
+        throw new QaError("usage", "usage: to-source <page> <x> <y>");
+      }
+      return command("showInSource", { page, x, y });
+    }
+    case "preview": {
+      const { page, zoom } = values;
+      if ((page && !/^\d+$/.test(page)) || (zoom && zoom !== "fit" && !(Number(zoom) > 0))) {
+        throw new QaError("usage", "usage: preview [--page <n>] [--zoom <scale|fit>]");
+      }
+      return command("preview", { page: page ? Number(page) : null, zoom: zoom ? (zoom === "fit" ? 0 : Number(zoom)) : null });
+    }
     case "close":
       return command("close", { via: values.via });
     case "screenshot": {

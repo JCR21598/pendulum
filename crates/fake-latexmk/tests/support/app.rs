@@ -8,6 +8,7 @@ use pendulum_core::error::CoreError;
 use pendulum_core::ownership::Owners;
 use pendulum_core::process::ToolchainSearch;
 use pendulum_core::sandbox::Limits;
+use pendulum_core::synctex::PdfPlace;
 use pendulum_core::trust::TrustStore;
 use serde_json::{Value, json};
 use std::cell::RefCell;
@@ -105,6 +106,26 @@ impl App {
 
     pub fn call(&self, request: Value) -> Result<Reply, CoreError> {
         self.core.handle_value(Some(self.core.session()), request)
+    }
+
+    /// Where the PDF of `build` shows a line of a source file.
+    #[allow(dead_code)] // each test binary uses some of these
+    pub fn forward(&self, build: u32, path: &str, line: u32) -> Result<Option<PdfPlace>, CoreError> {
+        let args = json!({ "build": build, "path": path, "line": line });
+        match self.call(json!({ "command": "synctex.forward", "args": args }))? {
+            Reply::Json(Response::PdfPlace(place)) => Ok(place),
+            other => panic!("expected a place in the PDF, got {other:?}"),
+        }
+    }
+
+    /// The file and line that made what is at a place in the PDF of `build`.
+    #[allow(dead_code)]
+    pub fn reverse(&self, build: u32, page: u32, x: f64, y: f64) -> Result<Option<(String, u32)>, CoreError> {
+        let args = json!({ "build": build, "page": page, "x": x, "y": y });
+        match self.call(json!({ "command": "synctex.reverse", "args": args }))? {
+            Reply::Json(Response::SourcePlace(place)) => Ok(place.map(|place| (place.path, place.line))),
+            other => panic!("expected a place in the source, got {other:?}"),
+        }
     }
 
     fn workspace(&self, request: Value) -> WorkspaceInfo {

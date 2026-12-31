@@ -153,6 +153,8 @@ export function fakePlatform(overrides: Partial<FakePlatform> = {}): FakePlatfor
       if (building === task) building = null;
     },
     readBuiltPdf: async (build) => new TextEncoder().encode(`%PDF-1.7 build ${build}\n%%EOF`),
+    findInPdf: async () => null,
+    findInSource: async () => null,
     readBuildLog: async () => ({ log: 1, text: "This is pdfTeX", next: null }),
     onEvent: (handler) => {
       listeners.add(handler);

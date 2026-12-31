@@ -7,7 +7,7 @@
 //! `PENDULUM_REQUIRE_TEX=1` is set in the environment. Each document prints `VERIFIED
 //! <project>/<main>` once checked, so `scripts/tex/verify.mjs` (the CI job) can tell that none was skipped.
 
-use fake_latexmk::projects::{Category, Outcome, TestProject, load_all_projects, stage_project};
+use fake_latexmk::projects::{Category, Engine, Outcome, TestProject, load_all_projects, stage_project};
 use fake_latexmk::tools::{find_tools, tex_required};
 use pendulum_core::contract::{BuildOutcome, BuildReport};
 use pendulum_core::diagnostics::{self, Diagnostic};
@@ -80,7 +80,7 @@ fn cached_tex_tools() -> Option<&'static TexTools> {
 #[test]
 fn detects_the_installed_toolchain() {
     use pendulum_core::process::Program;
-    use pendulum_core::settings::{Bibliography, Engine, ProjectSettings};
+    use pendulum_core::settings::{self, Bibliography, ProjectSettings};
     use pendulum_core::toolchain::{ToolState, detect};
     if cached_tex_tools().is_none() {
         return;
@@ -90,7 +90,7 @@ fn detects_the_installed_toolchain() {
     let settings = ProjectSettings {
         file: "pendulum.json".into(),
         main_file: Some("main.tex".into()),
-        engine: Engine::Pdflatex,
+        engine: settings::Engine::Pdflatex,
         bibliography: Bibliography::Auto,
         main_candidates: vec![],
         has_file: false,
@@ -414,7 +414,8 @@ fn verify_project(project: &TestProject, tools: &TexTools) {
 
                 // Forward + reverse SyncTeX check
                 if let Some(probe) = &exp.synctex_probe {
-                    verify_synctex(&tools.synctex, &folder, &published, &pdf_path, &probe.file, probe.line);
+                    let build = report.built.unwrap().build;
+                    verify_synctex(&tools.synctex, &app, &folder, build, &pdf_path, &probe.file, probe.line);
                 }
             }
         }
@@ -485,51 +486,92 @@ fn count_raster_images(pdfimages: &Path, pdf: &Path) -> usize {
     text.lines().skip(2).filter(|l| !l.trim().is_empty()).count()
 }
 
-fn verify_synctex(synctex: &Path, work: &Path, build_dir: &Path, pdf: &Path, rel_file: &str, expected_line: u32) {
-    let source_path = work.join(rel_file);
+/// TeX Live's own `synctex` says where the line is; the app must agree, and find the way back.
+fn verify_synctex(synctex: &Path, app: &App, work: &Path, build: u32, pdf: &Path, file: &str, line: u32) {
     let view = Command::new(synctex)
         .args(["view", "-i"])
-        .arg(format!("{expected_line}:1:{}", source_path.display()))
+        .arg(format!("{line}:1:{}", work.join(file).display()))
         .arg("-o")
         .arg(pdf)
-        .arg("-d")
-        .arg(build_dir)
         .current_dir(work)
         .output()
         .expect("run synctex view");
-    assert!(view.status.success(), "synctex view failed for {rel_file}:{expected_line}");
-    let view_out = String::from_utf8_lossy(&view.stdout);
-    let page = extract_field(&view_out, "Page:").unwrap_or_else(|| panic!("no Page in synctex view:\n{view_out}"));
-    let x = extract_field(&view_out, "x:").unwrap_or_else(|| panic!("no x in synctex view:\n{view_out}"));
-    let y = extract_field(&view_out, "y:").unwrap_or_else(|| panic!("no y in synctex view:\n{view_out}"));
+    assert!(view.status.success(), "synctex view failed for {file}:{line}");
+    let output = String::from_utf8_lossy(&view.stdout);
+    let field = |name: &str| -> f64 {
+        let value = extract_field(&output, name).and_then(|value| value.parse().ok());
+        value.unwrap_or_else(|| panic!("no {name} in synctex view:\n{output}"))
+    };
+    let (page, x, y) = (field("Page:") as u32, field("x:"), field("y:"));
 
-    let edit = Command::new(synctex)
-        .args(["edit", "-o"])
-        .arg(format!("{page}:{x}:{y}:{}", pdf.display()))
-        .arg("-d")
-        .arg(build_dir)
-        .current_dir(work)
-        .output()
-        .expect("run synctex edit");
-    assert!(edit.status.success(), "synctex edit failed for {rel_file}:{expected_line}");
-    let edit_out = String::from_utf8_lossy(&edit.stdout);
-    let input = extract_field(&edit_out, "Input:").unwrap_or_else(|| panic!("no Input in synctex edit:\n{edit_out}"));
-    let line: u32 = extract_field(&edit_out, "Line:")
-        .and_then(|s| s.parse().ok())
-        .unwrap_or_else(|| panic!("no Line in synctex edit:\n{edit_out}"));
+    let place = app.forward(build, file, line).unwrap().unwrap_or_else(|| panic!("{file}:{line} is nowhere"));
+    assert_eq!(place.page, page, "{file}:{line}: {place:?}");
+    let near = |value: f64, from: f64, size: f64| (from - 1.0..=from + size + 1.0).contains(&value);
+    assert!(near(x, place.x, place.width) && near(y, place.y, place.height), "{file}:{line}: {place:?}, not {x},{y}");
+    let back = app.reverse(build, page, x + 1.0, y - 1.0).unwrap();
+    assert_eq!(back, Some((file.to_string(), line)));
+}
 
-    let canonical_work = fs::canonicalize(work).unwrap();
-    let input_path = PathBuf::from(&input);
-    let resolved = fs::canonicalize(if input_path.is_absolute() { input_path } else { build_dir.join(input_path) })
-        .unwrap_or_else(|e| panic!("could not canonicalize synctex Input {input:?}: {e}"));
-    let actual_rel = resolved
-        .strip_prefix(&canonical_work)
-        .unwrap_or_else(|_| panic!("synctex path {} outside {}", resolved.display(), canonical_work.display()))
-        .to_string_lossy()
-        .replace('\\', "/");
+/// Every word of a paragraph that is many source lines long leads to its own line and back, with each
+/// engine. The file is deep in the project, with accents and spaces in its path.
+#[test]
+fn every_word_leads_to_its_source_line_and_back() {
+    let Some(tools) = cached_tex_tools() else { return };
+    let file = "capítulos y más/parte 1/uno dos.tex";
+    // `wbca` is word 0 of line 2. Digits could be taken apart by the font.
+    let letter = |n: usize| char::from(b'a' + n as u8);
+    let words: Vec<String> = (0..12)
+        .map(|line| (0..9).map(|n| format!("w{}{}ording", letter(line), letter(n))).collect::<Vec<_>>().join(" "))
+        .collect();
+    let source = format!("% A comment\n\n{}\n", words.join("\n"));
+    for engine in [Engine::Pdflatex, Engine::Xelatex] {
+        let work = tempfile::tempdir().unwrap();
+        let folder = work.path().canonicalize().unwrap().join("My Thèse");
+        fs::create_dir_all(folder.join(file).parent().unwrap()).unwrap();
+        fs::write(folder.join(file), &source).unwrap();
+        // `pdftotext -bbox` needs a PDF with all of these set.
+        let main = "\\documentclass{article}\n\\usepackage{hyperref}\n\
+            \\hypersetup{pdftitle=T,pdfsubject=S,pdfkeywords=K,pdfauthor=A}\n\\begin{document}\nStart.\\newpage\n\
+            \\input{\"capítulos y más/parte 1/uno dos\"}\n\\end{document}\n";
+        fs::write(folder.join("main.tex"), main).unwrap();
+        let app = App::with_search(&folder, ToolchainSearch::from_environment(), Limits::default());
+        app.set_up("main.tex", engine);
+        let report = app.build("manual");
+        assert_eq!(report.outcome, BuildOutcome::Succeeded, "{report:?}\n{}", app.log());
+        let build = report.built.unwrap().build;
+        let pdf = app.builds().join("results").join(build.to_string()).join("main.pdf");
 
-    assert_eq!(actual_rel, rel_file, "reverse SyncTeX file mismatch");
-    assert_eq!(line, expected_line, "reverse SyncTeX line mismatch for {rel_file}");
+        let out = Command::new(&tools.pdftotext).arg("-bbox").arg(&pdf).arg("-").output().expect("run pdftotext");
+        assert!(out.status.success(), "pdftotext -bbox failed");
+        let (mut page, mut found, mut wrong) = (0, 0, Vec::new());
+        for text in String::from_utf8_lossy(&out.stdout).lines() {
+            page += u32::from(text.contains("<page "));
+            let Some((attributes, word)) = text.split_once("<word ").and_then(|(_, rest)| rest.split_once('>')) else {
+                continue;
+            };
+            let word = word.trim_end_matches("</word>");
+            // Those that aren't hyphenated.
+            let Some(line) = source.lines().position(|line| line.split(' ').any(|w| w == word)) else { continue };
+            let line = line as u32 + 1;
+            let edges: Vec<f64> = attributes.split('"').skip(1).step_by(2).map(|n| n.parse().unwrap()).collect();
+            let (x, y) = ((edges[0] + edges[2]) / 2.0, (edges[1] + edges[3]) / 2.0);
+            found += 1;
+            let back = app.reverse(build, page, x, y).unwrap();
+            if back != Some((file.to_string(), line)) {
+                wrong.push(format!("{word} is on line {line}, not {back:?}"));
+            }
+            let place = app.forward(build, file, line).unwrap().unwrap();
+            assert_eq!(place.page, page);
+            // The source line begins in the line of text that is shown, and may go on in the next ones.
+            assert!(
+                place.y - 1.0 < y && y < place.y + place.height + 40.0,
+                "line {line}: {word} at {y}, not {place:?}"
+            );
+        }
+        assert!(found > 80, "{engine:?}: only {found} words found");
+        // TeX notes a line only where it has read past it, so a word at an edge can count as its neighbour's.
+        assert!(wrong.len() * 20 <= found, "{engine:?}: {} of {found} are wrong: {wrong:#?}", wrong.len());
+    }
 }
 
 fn extract_field<'a>(text: &'a str, prefix: &str) -> Option<&'a str> {

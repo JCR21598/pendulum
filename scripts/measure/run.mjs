@@ -138,6 +138,7 @@ function runApp(run, env) {
         if (!line.startsWith("PENDULUM_DIAG ")) continue;
         const report = JSON.parse(line.slice("PENDULUM_DIAG ".length));
         result.events[report.event] = { ...report.metrics, sinceProcessStartMs: report.sinceProcessStartMs };
+        if (report.event.startsWith("measure.")) result.events[report.event].memoryMb = memoryMb(child.pid, before);
         if (report.event === "visibility" && report.metrics.hidden === 1) result.hiddenEvents++;
         if (report.event === "ready") {
           result.launchToReadyMs = Math.round((performance.now() - started) * 10) / 10;

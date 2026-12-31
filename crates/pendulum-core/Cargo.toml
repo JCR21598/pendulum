@@ -16,6 +16,7 @@ cap-std = "4.0.3"
 cap-fs-ext = "4.0.3"
 trash = "5.4"
 sha2 = "0.11"
+flate2 = "1.1" # unpacks SyncTeX data
 notify = "9.0.1" # tells when files of the open project change
 
 [dev-dependencies]

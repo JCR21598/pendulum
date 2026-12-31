@@ -7,6 +7,7 @@ pub mod projects;
 pub mod runner;
 pub mod scenario;
 pub mod tools;
+pub mod typeset;
 
 use scenario::FakeScenario;
 use std::fs;

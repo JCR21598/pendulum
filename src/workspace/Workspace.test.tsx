@@ -1,28 +1,17 @@
 import { act, cleanup, render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { PlatformProvider } from "../platform/context";
 import { type Platform, PlatformError } from "../platform/platform";
 import { fakePlatform, sampleToolchain } from "../test/fakePlatform";
+import { fakeViewer } from "../test/fakeViewer";
+import { PdfViewer } from "./pdf/viewer";
 import { Workspace } from "./Workspace";
 
 // jsdom has no canvas, so the pdf.js viewer is replaced with a stand-in that records zoom calls.
-const viewer = vi.hoisted(() => ({
-  pageCount: 31,
-  scale: 1,
-  fitWidth: true,
-  firstRender: Promise.resolve(12),
-  zoomBy: vi.fn(),
-  fitToWidth: vi.fn(),
-  onChange: vi.fn(() => () => {}),
-  destroy: vi.fn(),
-}));
-vi.mock("./pdf/viewer", () => ({
-  loadPdf: vi.fn(() => ({ promise: Promise.resolve({ numPages: 31 }), destroy: vi.fn(async () => {}) })),
-  openPdf: vi.fn(async () => ({ numPages: 31 })),
-  closePdf: vi.fn(async () => {}),
-  PdfViewer: { create: vi.fn(async () => viewer) },
-}));
+const viewer = fakeViewer({ pageCount: 31 });
+vi.mock("./pdf/viewer", async () => (await import("../test/fakeViewer")).fakeViewerModule());
+beforeEach(() => void vi.mocked(PdfViewer.create).mockResolvedValue(viewer as unknown as PdfViewer));
 
 afterEach(() => {
   cleanup();

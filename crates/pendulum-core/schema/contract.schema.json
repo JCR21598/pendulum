@@ -536,6 +536,33 @@
       ],
       "type": "object"
     },
+    "ForwardArgs": {
+      "additionalProperties": false,
+      "properties": {
+        "build": {
+          "description": "The build that made the PDF, as in [`BuiltPdf`].",
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "line": {
+          "description": "1-based.",
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "path": {
+          "description": "The source file, project-relative.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "build",
+        "path",
+        "line"
+      ],
+      "type": "object"
+    },
     "IdArgs": {
       "additionalProperties": false,
       "properties": {
@@ -588,6 +615,42 @@
       "required": [
         "from",
         "to"
+      ],
+      "type": "object"
+    },
+    "PdfPlace": {
+      "description": "A place in a PDF, in points (1/72 inch) from the top left corner of the page as TeX made it.",
+      "properties": {
+        "height": {
+          "format": "double",
+          "type": "number"
+        },
+        "page": {
+          "description": "1-based.",
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "width": {
+          "format": "double",
+          "type": "number"
+        },
+        "x": {
+          "description": "The line of text, formula or the like that the source line made (the first one, if several).",
+          "format": "double",
+          "type": "number"
+        },
+        "y": {
+          "format": "double",
+          "type": "number"
+        }
+      },
+      "required": [
+        "page",
+        "x",
+        "y",
+        "width",
+        "height"
       ],
       "type": "object"
     },
@@ -861,7 +924,7 @@
       "additionalProperties": false,
       "properties": {
         "wait": {
-          "description": "Answer once this build has ended and its PDF is on screen. `compile` and `diagnostics` in the\nstate are then about this build, also when another one has taken its place.",
+          "description": "Answer once this build has ended and the pages of its PDF that are in view are drawn. `compile` and\n`diagnostics` in the state are then about this build, also when another one has taken its place. If\nthat one's PDF is shown before this one's could be, `compile` is `superseded`.",
           "type": "boolean"
         }
       },
@@ -962,6 +1025,66 @@
       ],
       "type": "object"
     },
+    "QaLineArgs": {
+      "additionalProperties": false,
+      "properties": {
+        "line": {
+          "description": "1-based line number.",
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "path": {
+          "description": "A project-relative path, as for `file.readText`.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "path",
+        "line"
+      ],
+      "type": "object"
+    },
+    "QaMark": {
+      "additionalProperties": false,
+      "description": "A place that is marked in the preview, in points from the top left corner of the page.",
+      "properties": {
+        "height": {
+          "format": "double",
+          "type": "number"
+        },
+        "inView": {
+          "description": "It is in the part of the PDF that is on screen, at least partly.",
+          "type": "boolean"
+        },
+        "page": {
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "width": {
+          "format": "double",
+          "type": "number"
+        },
+        "x": {
+          "format": "double",
+          "type": "number"
+        },
+        "y": {
+          "format": "double",
+          "type": "number"
+        }
+      },
+      "required": [
+        "page",
+        "x",
+        "y",
+        "width",
+        "height",
+        "inView"
+      ],
+      "type": "object"
+    },
     "QaOpenFile": {
       "additionalProperties": false,
       "properties": {
@@ -1001,6 +1124,15 @@
     "QaPdf": {
       "additionalProperties": false,
       "properties": {
+        "build": {
+          "description": "The number of the build that made the PDF on screen; `null` without one, or if it came with the project.",
+          "format": "uint32",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
         "currentPage": {
           "description": "The page at the top of the preview; 0 until the PDF is open.",
           "format": "uint32",
@@ -1013,6 +1145,17 @@
             "string",
             "null"
           ]
+        },
+        "mark": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/QaMark"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "The place in the PDF that was shown last for a source line."
         },
         "message": {
           "description": "Why the PDF is missing or could not be shown.",
@@ -1027,14 +1170,32 @@
           "minimum": 0,
           "type": "integer"
         },
+        "shown": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/QaShownPage"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "What the page at the top shows, when the state was asked for with `text`."
+        },
         "status": {
-          "$ref": "#/$defs/QaPdfStatus"
+          "$ref": "#/$defs/QaPdfStatus",
+          "description": "About the PDF that should be on screen now. After an error the one before it can still be there."
+        },
+        "zoom": {
+          "description": "The preview's scale, where 1 is one CSS pixel per point; 0 until the PDF is open.",
+          "format": "double",
+          "type": "number"
         }
       },
       "required": [
         "status",
         "pages",
-        "currentPage"
+        "currentPage",
+        "zoom"
       ],
       "type": "object"
     },
@@ -1046,6 +1207,55 @@
         "error"
       ],
       "type": "string"
+    },
+    "QaPointArgs": {
+      "additionalProperties": false,
+      "properties": {
+        "page": {
+          "description": "1-based.",
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "x": {
+          "description": "In points (1/72 inch) from the top left corner of the page.",
+          "format": "double",
+          "type": "number"
+        },
+        "y": {
+          "format": "double",
+          "type": "number"
+        }
+      },
+      "required": [
+        "page",
+        "x",
+        "y"
+      ],
+      "type": "object"
+    },
+    "QaPreviewArgs": {
+      "additionalProperties": false,
+      "properties": {
+        "page": {
+          "description": "The page to put at the top, 1-based; `null` stays where it is.",
+          "format": "uint32",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "zoom": {
+          "description": "The scale, where 1 is one CSS pixel per point; `null` leaves it, and 0 fits the page's width.",
+          "format": "double",
+          "type": [
+            "number",
+            "null"
+          ]
+        }
+      },
+      "type": "object"
     },
     "QaRecoverAction": {
       "oneOf": [
@@ -1139,6 +1349,25 @@
       ],
       "type": "string"
     },
+    "QaShownPage": {
+      "additionalProperties": false,
+      "description": "What can be read off a page in the preview.",
+      "properties": {
+        "ink": {
+          "description": "The share of its pixels, as drawn, that aren't white; 0 while it isn't drawn.",
+          "format": "double",
+          "type": "number"
+        },
+        "text": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "text",
+        "ink"
+      ],
+      "type": "object"
+    },
     "QaState": {
       "additionalProperties": false,
       "description": "What the app is showing, as JSON for automated checks.",
@@ -1147,6 +1376,15 @@
           "description": "The file shown in the editor.",
           "type": [
             "string",
+            "null"
+          ]
+        },
+        "activeLine": {
+          "description": "The 1-based line the cursor is on in that file.",
+          "format": "uint32",
+          "minimum": 0,
+          "type": [
+            "integer",
             "null"
           ]
         },
@@ -1177,7 +1415,7 @@
           "$ref": "#/$defs/QaPdf"
         },
         "ready": {
-          "description": "The workspace has loaded: the source is in the editor and the PDF has settled (its first\npage is on screen, or it is missing or failed).",
+          "description": "The workspace has loaded: the source is in the editor and the PDF has settled (the pages in view\nare drawn, or it is missing or failed).",
           "type": "boolean"
         },
         "recovery": {
@@ -1223,7 +1461,7 @@
       "additionalProperties": false,
       "properties": {
         "text": {
-          "description": "Include the full text of every open file.",
+          "description": "Include the full text of every open file, and what the page at the top of the preview shows.",
           "type": "boolean"
         }
       },
@@ -1359,6 +1597,57 @@
           },
           "required": [
             "command"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "Show in the preview what is on a line of a source file, which is opened with the cursor there. As\nthe user does it. Fails with `notFound` if the PDF doesn't show anything of that file.",
+          "properties": {
+            "args": {
+              "$ref": "#/$defs/QaLineArgs"
+            },
+            "command": {
+              "const": "showInPdf",
+              "type": "string"
+            }
+          },
+          "required": [
+            "command",
+            "args"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "Put the editor's cursor on the source of what is at a place in the PDF, as a double-click there does.\nFails with `notFound` if that doesn't come from a file of the project.",
+          "properties": {
+            "args": {
+              "$ref": "#/$defs/QaPointArgs"
+            },
+            "command": {
+              "const": "showInSource",
+              "type": "string"
+            }
+          },
+          "required": [
+            "command",
+            "args"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "Turn to a page of the preview, zoom it, or both. Answers once the pages in view are drawn.",
+          "properties": {
+            "args": {
+              "$ref": "#/$defs/QaPreviewArgs"
+            },
+            "command": {
+              "const": "preview",
+              "type": "string"
+            }
+          },
+          "required": [
+            "command",
+            "args"
           ],
           "type": "object"
         },
@@ -1980,6 +2269,42 @@
         },
         {
           "additionalProperties": false,
+          "description": "Where a line of a source file is in the PDF a build made. The reply is `null` when nothing in the PDF\ncomes from that file, and otherwise the place closest to it. Fails with `notFound` like\n`build.readPdf`, and when the build made no SyncTeX data.",
+          "properties": {
+            "args": {
+              "$ref": "#/$defs/ForwardArgs"
+            },
+            "command": {
+              "const": "synctex.forward",
+              "type": "string"
+            }
+          },
+          "required": [
+            "command",
+            "args"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "Which line of a source file made what is at a place in the PDF a build made, or closest to it. The\nreply is `null` when that is nothing in the project. Fails like `synctex.forward`.",
+          "properties": {
+            "args": {
+              "$ref": "#/$defs/ReverseArgs"
+            },
+            "command": {
+              "const": "synctex.reverse",
+              "type": "string"
+            }
+          },
+          "required": [
+            "command",
+            "args"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
           "description": "Read part of everything the last build had to say.",
           "properties": {
             "args": {
@@ -2172,6 +2497,52 @@
           "type": "object"
         },
         {
+          "properties": {
+            "data": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/PdfPlace"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "kind": {
+              "const": "pdfPlace",
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind",
+            "data"
+          ],
+          "type": "object"
+        },
+        {
+          "properties": {
+            "data": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/SourcePlace"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "kind": {
+              "const": "sourcePlace",
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind",
+            "data"
+          ],
+          "type": "object"
+        },
+        {
           "description": "The user closed the folder picker without choosing a folder.",
           "properties": {
             "kind": {
@@ -2197,6 +2568,39 @@
           "type": "object"
         }
       ]
+    },
+    "ReverseArgs": {
+      "additionalProperties": false,
+      "properties": {
+        "build": {
+          "description": "The build that made the PDF, as in [`BuiltPdf`].",
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "page": {
+          "description": "1-based.",
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "x": {
+          "description": "In points (1/72 inch) from the top left corner of the page.",
+          "format": "double",
+          "type": "number"
+        },
+        "y": {
+          "format": "double",
+          "type": "number"
+        }
+      },
+      "required": [
+        "build",
+        "page",
+        "x",
+        "y"
+      ],
+      "type": "object"
     },
     "SessionEvent": {
       "description": "What the core tells the UI about background work, unasked. It says which session the work belongs\nto, and which task of it; none is sent once the session has ended or the task was replaced, but\none may still be on its way then, so the UI looks too.",
@@ -2290,6 +2694,26 @@
           "type": "string"
         }
       ]
+    },
+    "SourcePlace": {
+      "description": "A line of a source file.",
+      "properties": {
+        "line": {
+          "description": "1-based. The file can have become shorter since the PDF was made.",
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "path": {
+          "description": "Project-relative and canonical, as `file.readText` names it.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "path",
+        "line"
+      ],
+      "type": "object"
     },
     "StrandedEntry": {
       "description": "An entry that was on its way to the Trash when the app was interrupted: see\n[`Scope::trash_entry`].",

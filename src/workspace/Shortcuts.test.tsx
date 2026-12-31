@@ -1,23 +1,12 @@
 // Mod is Command on a Mac and Control elsewhere. The platform is read when the modules load, so each
 // case loads the workspace afresh under that platform's user agent.
-import { act, cleanup, fireEvent, screen } from "@testing-library/react";
+import { act, cleanup, fireEvent, screen, waitFor } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import type { WorkspaceInfo } from "../platform";
 import { fakeProject } from "../test/fakeProject";
 
-const viewer = vi.hoisted(() => ({
-  pageCount: 1,
-  scale: 1,
-  fitWidth: true,
-  firstRender: Promise.resolve(5),
-  zoomBy: vi.fn(),
-  fitToWidth: vi.fn(),
-  onChange: vi.fn(() => () => {}),
-  destroy: vi.fn(),
-}));
-vi.mock("./pdf/viewer", () => ({
-  loadPdf: vi.fn(() => ({ promise: Promise.resolve({ numPages: 1 }), destroy: vi.fn(async () => {}) })),
-  PdfViewer: { create: vi.fn(async () => viewer) },
-}));
+const viewer = await vi.hoisted(async () => (await import("../test/fakeViewer")).fakeViewer());
+vi.mock("./pdf/viewer", async () => (await import("../test/fakeViewer")).fakeViewerModule(viewer));
 
 afterEach(() => {
   cleanup();
@@ -26,13 +15,17 @@ afterEach(() => {
   vi.resetModules();
 });
 
-async function openOn(userAgent: string) {
+async function openOn(userAgent: string, info: Partial<WorkspaceInfo> = {}) {
   vi.spyOn(navigator, "userAgent", "get").mockReturnValue(userAgent);
   vi.resetModules();
   const { editor, item, openWorkspace } = await import("../test/workspace");
-  await openWorkspace(fakeProject({ "main.tex": "Hello\n" }));
+  const project = fakeProject({ "main.tex": "Hello\n" });
+  const { platform } = project;
+  const open = platform.openWorkspace;
+  platform.openWorkspace = async () => ({ ...(await open()), ...info });
+  await openWorkspace(project);
   const preview = await screen.findByRole("region", { name: "PDF preview, 1 pages" });
-  return { files: await item("main.tex"), tab: screen.getByRole("tab"), source: await editor("main.tex"), preview };
+  return { files: await item("main.tex"), tab: screen.getByRole("tab"), source: await editor("main.tex"), preview, platform };
 }
 
 describe.each([
@@ -65,6 +58,26 @@ describe.each([
     expect(document.activeElement).toBe(preview);
     expect(viewer.fitToWidth).not.toHaveBeenCalled();
     expect(viewer.zoomBy).not.toHaveBeenCalled();
+  });
+
+  it("Mod+J looks up the cursor's line in the PDF or, from the preview, the source of its middle", async () => {
+    const { source, preview, platform } = await openOn(userAgent, { builtPdf: { build: 3 } });
+    const place = { page: 1, x: 72, y: 144, width: 200, height: 10 };
+    const findInPdf = vi.spyOn(platform, "findInPdf").mockResolvedValue(place);
+    const findInSource = vi.spyOn(platform, "findInSource").mockResolvedValue({ path: "main.tex", line: 1 });
+    act(() => source.focus());
+    press("j", other);
+    expect(findInPdf).not.toHaveBeenCalled();
+    expect(press("j", mod)).toBe(true);
+    await waitFor(() => expect(viewer.reveal).toHaveBeenCalledWith(place));
+    expect(findInPdf).toHaveBeenCalledWith(3, "main.tex", 1);
+
+    viewer.middle = { page: 1, x: 300, y: 400 };
+    act(() => preview.focus());
+    expect(press("j", mod)).toBe(true);
+    await waitFor(() => expect(document.activeElement).toBe(source));
+    expect(findInSource).toHaveBeenCalledWith(3, 1, 300, 400);
+    viewer.middle = null;
   });
 
   it("Mod+1 and Mod+2 move to the editor and preview, where Mod+9 fits the width", async () => {

@@ -19,6 +19,7 @@ use crate::recent::RecentProject;
 use crate::recovery::{RecoveryEdit, RecoveryWrite, check_id};
 use crate::scope::{EntryKind, StrandedEntry};
 use crate::settings::{ProjectSettings, SettingsUpdate};
+use crate::synctex::{PdfPlace, SourcePlace};
 pub use crate::toolchain::ToolchainStatus;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
@@ -146,6 +147,15 @@ pub enum Request {
     /// bytes. Fails with `notFound` once a newer build has replaced it.
     #[serde(rename = "build.readPdf")]
     BuildReadPdf(BuiltPdf),
+    /// Where a line of a source file is in the PDF a build made. The reply is `null` when nothing in the PDF
+    /// comes from that file, and otherwise the place closest to it. Fails with `notFound` like
+    /// `build.readPdf`, and when the build made no SyncTeX data.
+    #[serde(rename = "synctex.forward")]
+    SynctexForward(ForwardArgs),
+    /// Which line of a source file made what is at a place in the PDF a build made, or closest to it. The
+    /// reply is `null` when that is nothing in the project. Fails like `synctex.forward`.
+    #[serde(rename = "synctex.reverse")]
+    SynctexReverse(ReverseArgs),
     /// Read part of everything the last build had to say.
     #[serde(rename = "build.readLog")]
     BuildReadLog(LogArgs),
@@ -249,6 +259,29 @@ pub struct BuiltPdf {
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS, JsonSchema)]
 #[serde(deny_unknown_fields)]
+pub struct ForwardArgs {
+    /// The build that made the PDF, as in [`BuiltPdf`].
+    pub build: u32,
+    /// The source file, project-relative.
+    pub path: String,
+    /// 1-based.
+    pub line: u32,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct ReverseArgs {
+    /// The build that made the PDF, as in [`BuiltPdf`].
+    pub build: u32,
+    /// 1-based.
+    pub page: u32,
+    /// In points (1/72 inch) from the top left corner of the page.
+    pub x: f64,
+    pub y: f64,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS, JsonSchema)]
+#[serde(deny_unknown_fields)]
 pub struct CloseArgs {
     pub step: CloseStep,
 }
@@ -287,6 +320,8 @@ pub enum Response {
     Folder(FolderListing),
     RecentProjects(Vec<RecentProject>),
     BuildLog(BuildLog),
+    PdfPlace(Option<PdfPlace>),
+    SourcePlace(Option<SourcePlace>),
     /// The user closed the folder picker without choosing a folder.
     Cancelled,
     Ack,
@@ -579,6 +614,8 @@ impl Request {
             | Request::ToolchainDetect(_)
             | Request::BuildReadPdf(_)
             | Request::BuildReadLog(_)
+            | Request::SynctexForward(_)
+            | Request::SynctexReverse(_)
             | Request::AppClose(_)
             | Request::DiagnosticsReport(_)
             | Request::QaReply(_) => false,
@@ -611,6 +648,14 @@ impl Request {
                 .and_then(|()| check_version(&write.version)),
             Request::RecoveryRead(args) | Request::RecoveryDiscard(args) => check_id(&args.id),
             Request::EntryPutBack(args) => check_path(&args.id),
+            Request::SynctexForward(args) if args.line == 0 => Err(CoreError::invalid("lines start at 1")),
+            Request::SynctexForward(args) => check_path(&args.path),
+            Request::SynctexReverse(args) => {
+                if args.page == 0 || !args.x.is_finite() || !args.y.is_finite() {
+                    return Err(CoreError::invalid("that is not a place in a PDF"));
+                }
+                Ok(())
+            }
             Request::QaReply(reply) => reply.validate(),
             Request::DiagnosticsReport(report) => {
                 if !is_metric_name(&report.event) {

@@ -303,6 +303,66 @@ fn a_pdf_is_never_published_with_the_synctex_data_of_another() {
     assert_eq!(app.info().built_pdf.unwrap().build, build);
 }
 
+/// Each build's PDF has SyncTeX data of its own.
+#[test]
+fn places_in_a_pdf_and_its_sources_lead_to_each_other() {
+    let (_temp, dir) = project(&[("main.tex", MAIN), ("capítulos y más/uno dos.tex", "One.\n\nTwo.\n")]);
+    let nested = "capítulos y más/uno dos.tex";
+    let made = |line: u32| {
+        let data = format!(
+            "SyncTeX Version:1\nInput:1:{0}/./main.tex\nInput:2:{0}/./{nested}\nInput:3:/elsewhere/article.cls\n\
+             Unit:65782\nContent:\n{{1\n[1,1:0,200:200,200,0\n(2,{line}:20,50:100,10,0\ng2,{line}:60,50\n)\n\
+             (3,7:20,90:100,10,0\ng3,7:60,90\n)\n]\n}}1\n",
+            dir.to_str().unwrap()
+        );
+        FakeScenario::version_only("4.87-fake")
+            .with_output_file("main.pdf", fake_pdf(&format!("from line {line}")))
+            .with_output_file("main.synctex.gz", data)
+    };
+    let tex = install(&made(3));
+    let app = App::open(&dir, &tex.bin_dir(), Limits::default());
+    let first = published(&app, &app.build("manual"));
+    let place = app.forward(first, nested, 3).unwrap().unwrap();
+    assert_eq!((place.page, place.x.round(), place.y.round()), (1, 20.0, 40.0));
+    assert_eq!((place.width.round(), place.height.round()), (100.0, 10.0));
+    assert_eq!(app.forward(first, "main.tex", 1).unwrap(), None, "it made nothing");
+    let there = |line| Ok(Some((nested.to_string(), line)));
+    assert_eq!(app.reverse(first, 1, 30.0, 45.0), there(3));
+
+    tex.update_scenario(&made(1)).unwrap();
+    let second = published(&app, &app.build("manual"));
+    assert_eq!(app.reverse(second, 1, 30.0, 45.0), there(1));
+
+    let code = |result: Result<_, CoreError>| result.unwrap_err().code;
+    assert_eq!(code(app.forward(first, nested, 1)), ErrorCode::NotFound, "that PDF was replaced");
+    assert_eq!(code(app.forward(second, "gone.tex", 1)), ErrorCode::NotFound);
+    assert_eq!(code(app.forward(second, "../main.tex", 1)), ErrorCode::PathRejected);
+    let none = FakeScenario::version_only("4.87-fake").with_output_file("main.pdf", fake_pdf("no data"));
+    tex.update_scenario(&none).unwrap();
+    let third = published(&app, &app.build("manual"));
+    let error = app.reverse(third, 1, 30.0, 45.0).unwrap_err();
+    assert_eq!(error.code, ErrorCode::NotFound);
+    assert!(error.message.contains("no SyncTeX data"), "{error}");
+}
+
+/// The fake engine that the checks of the whole app rely on.
+#[test]
+fn a_typeset_document_leads_to_its_lines() {
+    let nested = "Kapitel eins/Einführung.tex";
+    let main = format!("\\begin{{document}}\nFirst\n\\newpage\nSecond\n\\input{{{nested}}}\n\\end{{document}}\n");
+    let (_temp, dir) = project(&[("main.tex", &main), (nested, "Eins\n\nZwei (ü)\n")]);
+    let tex = install(&FakeScenario { typesets: true, ..FakeScenario::version_only("4.87-fake") });
+    let app = App::open(&dir, &tex.bin_dir(), Limits::default());
+    let build = published(&app, &app.build("manual"));
+    for (path, line, page, y) in
+        [("main.tex", 2, 1, 92.0), ("main.tex", 4, 2, 92.0), (nested, 1, 2, 112.0), (nested, 3, 2, 132.0)]
+    {
+        let place = app.forward(build, path, line).unwrap().unwrap();
+        assert_eq!((place.page, (place.y + 9.0).round()), (page, y), "{path}:{line}");
+        assert_eq!(app.reverse(build, page, 80.0, y - 4.0), Ok(Some((path.to_string(), line))));
+    }
+}
+
 /// However often a build starts over, it has one time limit and one log.
 #[test]
 fn starting_over_counts_towards_the_same_limit_and_log() {

@@ -15,7 +15,8 @@ use pendulum_core::dispatch::{Core, CoreConfig, QaSink};
 use pendulum_core::error::CoreError;
 use pendulum_core::process::ToolchainSearch;
 use pendulum_core::qa::{
-    QaCompileArgs, QaEditArgs, QaRecoverArgs, QaReply, QaSaveArgs, QaState, QaStateArgs, QaUiCommand,
+    QaCompileArgs, QaEditArgs, QaLineArgs, QaPointArgs, QaPreviewArgs, QaRecoverArgs, QaReply, QaSaveArgs, QaState,
+    QaStateArgs, QaUiCommand,
 };
 use pendulum_core::sandbox::Limits;
 use serde::{Deserialize, Serialize};
@@ -259,7 +260,10 @@ impl Bridge {
         let id = self.next_id.fetch_add(1, Ordering::Relaxed).wrapping_add(1);
         let (sender, receiver) = sync_channel(1);
         // What a build saves first carries its session, so the core refuses it once that is over.
-        let changes = !matches!(command, QaUiCommand::State(_) | QaUiCommand::Compile(_) | QaUiCommand::CancelCompile);
+        let changes = matches!(
+            command,
+            QaUiCommand::Edit(_) | QaUiCommand::Save(_) | QaUiCommand::Recover(_) | QaUiCommand::Reload
+        );
         self.pending.lock().unwrap_or_else(|e| e.into_inner()).insert(id, Pending { reply: sender, changes });
         let forget = || self.pending.lock().unwrap_or_else(|e| e.into_inner()).remove(&id);
         let json = serde_json::to_string(command).map_err(|e| QaError::new("io", e.to_string()))?;
@@ -335,6 +339,9 @@ enum QaCommand {
     Recover(QaRecoverArgs),
     Compile(QaCompileArgs),
     CancelCompile,
+    ShowInPdf(QaLineArgs),
+    ShowInSource(QaPointArgs),
+    Preview(QaPreviewArgs),
     /// Switch to another project folder and wait until it is on screen.
     Open(OpenArgs),
     /// Save a PNG of the web view.
@@ -495,6 +502,9 @@ impl Server {
                 json(self.ask(&QaUiCommand::Compile(args), timeout)?)
             }
             QaCommand::CancelCompile => json(self.ask(&QaUiCommand::CancelCompile, UI_TIMEOUT)?),
+            QaCommand::ShowInPdf(args) => json(self.ask(&QaUiCommand::ShowInPdf(args), UI_TIMEOUT)?),
+            QaCommand::ShowInSource(args) => json(self.ask(&QaUiCommand::ShowInSource(args), UI_TIMEOUT)?),
+            QaCommand::Preview(args) => json(self.ask(&QaUiCommand::Preview(args), UI_TIMEOUT)?),
             QaCommand::Open(args) => {
                 let config = project_config(Path::new(&args.dir), args.main.as_deref())?;
                 ensure_settled(&self.bridge)?;
@@ -584,13 +594,24 @@ mod tests {
             workspace: None,
             error: None,
             active_file: None,
+            active_line: None,
             open_files: vec![],
             unsaved_changes: false,
             recovery: Recovery { edits: vec![], stranded: vec![] },
             toolchain: QaToolchain { status: QaToolchainStatus::Checking },
             compile: QaCompile { status: QaCompileStatus::NotCompiled, message: None },
             diagnostics: vec![],
-            pdf: QaPdf { status: QaPdfStatus::Loading, file: None, pages: 0, current_page: 0, message: None },
+            pdf: QaPdf {
+                status: QaPdfStatus::Loading,
+                build: None,
+                file: None,
+                pages: 0,
+                current_page: 0,
+                zoom: 0.0,
+                mark: None,
+                shown: None,
+                message: None,
+            },
             window: QaWindow { visible: true, rendering: true },
         }
     }

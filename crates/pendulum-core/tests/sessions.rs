@@ -106,6 +106,8 @@ fn project_request(command: &str) -> Value {
         "toolchain.detect" | "project.watch" | "build.cancel" => json!({ "task": 1 }),
         "build.start" => json!({ "task": 1, "trigger": "manual" }),
         "build.readPdf" => json!({ "build": 1 }),
+        "synctex.forward" => json!({ "build": 1, "path": "main.tex", "line": 1 }),
+        "synctex.reverse" => json!({ "build": 1, "page": 1, "x": 1.5, "y": 2.5 }),
         "build.readLog" => json!({ "log": null, "offset": 0 }),
         "recovery.list" | "project.claim" => return json!({ "command": command }),
         other => panic!("{other} is new: add it here, or to APP_COMMANDS if it isn't about the open project"),

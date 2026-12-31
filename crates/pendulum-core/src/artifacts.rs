@@ -4,22 +4,23 @@
 
 use crate::contract::{
     BuildArgs, BuildLog, BuildOutcome, BuildReport, BuildStart, BuildTrigger, BuiltPdf, CloseArgs, CloseStep, CopyArgs,
-    DiagnosticsReport, FileArgs, FolderEntry, FolderListing, IdArgs, LogArgs, MoveArgs, ProjectArgs, ProjectChanges,
-    ProjectEvent, Recovery, Request, Response, SessionEvent, TaskArgs, TextFile, ToolchainProgress, TrustArgs,
-    WorkspaceInfo, WrittenFile,
+    DiagnosticsReport, FileArgs, FolderEntry, FolderListing, ForwardArgs, IdArgs, LogArgs, MoveArgs, ProjectArgs,
+    ProjectChanges, ProjectEvent, Recovery, Request, Response, ReverseArgs, SessionEvent, TaskArgs, TextFile,
+    ToolchainProgress, TrustArgs, WorkspaceInfo, WrittenFile,
 };
 use crate::diagnostics::Diagnostic;
 use crate::error::{CoreError, ErrorCode};
 use crate::process::Program;
 use crate::qa::{
-    QaCompile, QaCompileArgs, QaCompileStatus, QaDiagnostic, QaEditArgs, QaOpenFile, QaPdf, QaPdfStatus,
-    QaRecoverAction, QaRecoverArgs, QaReply, QaSaveArgs, QaSeverity, QaState, QaStateArgs, QaToolchain,
-    QaToolchainStatus, QaUiCommand, QaWindow,
+    QaCompile, QaCompileArgs, QaCompileStatus, QaDiagnostic, QaEditArgs, QaLineArgs, QaMark, QaOpenFile, QaPdf,
+    QaPdfStatus, QaPointArgs, QaPreviewArgs, QaRecoverAction, QaRecoverArgs, QaReply, QaSaveArgs, QaSeverity,
+    QaShownPage, QaState, QaStateArgs, QaToolchain, QaToolchainStatus, QaUiCommand, QaWindow,
 };
 use crate::recent::RecentProject;
 use crate::recovery::{DiskState, RecoveryEdit, RecoveryWrite};
 use crate::scope::{EntryKind, StrandedEntry};
 use crate::settings::{Bibliography, Engine, ProjectSettings, SettingsIssue, SettingsUpdate};
+use crate::synctex::{PdfPlace, SourcePlace};
 use crate::toolchain::{
     Distribution, DistributionKind, Severity, ToolState, ToolStatus, ToolchainIssue, ToolchainStatus,
 };
@@ -45,6 +46,8 @@ pub fn typescript_bindings() -> String {
         BuildArgs::decl(&cfg),
         BuildTrigger::decl(&cfg),
         LogArgs::decl(&cfg),
+        ForwardArgs::decl(&cfg),
+        ReverseArgs::decl(&cfg),
         BuiltPdf::decl(&cfg),
         SettingsUpdate::decl(&cfg),
         CloseArgs::decl(&cfg),
@@ -82,6 +85,8 @@ pub fn typescript_bindings() -> String {
         BuildOutcome::decl(&cfg),
         Diagnostic::decl(&cfg),
         BuildLog::decl(&cfg),
+        PdfPlace::decl(&cfg),
+        SourcePlace::decl(&cfg),
         ProjectChanges::decl(&cfg),
         CoreError::decl(&cfg),
         ErrorCode::decl(&cfg),
@@ -90,6 +95,9 @@ pub fn typescript_bindings() -> String {
         QaEditArgs::decl(&cfg),
         QaSaveArgs::decl(&cfg),
         QaRecoverArgs::decl(&cfg),
+        QaLineArgs::decl(&cfg),
+        QaPointArgs::decl(&cfg),
+        QaPreviewArgs::decl(&cfg),
         QaRecoverAction::decl(&cfg),
         QaReply::decl(&cfg),
         QaState::decl(&cfg),
@@ -103,6 +111,8 @@ pub fn typescript_bindings() -> String {
         QaSeverity::decl(&cfg),
         QaPdf::decl(&cfg),
         QaPdfStatus::decl(&cfg),
+        QaMark::decl(&cfg),
+        QaShownPage::decl(&cfg),
         QaWindow::decl(&cfg),
     ];
     let mut out =

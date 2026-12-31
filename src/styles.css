@@ -359,6 +359,82 @@ kbd {
   height: 100%;
 }
 
+.pdf-page[data-problem]::after {
+  content: attr(data-problem);
+  position: absolute;
+  inset: 0;
+  display: grid;
+  place-items: center;
+  padding: 24px;
+  color: #5f6878;
+  text-align: center;
+}
+
+/* What a source line became. Shown for a moment, in colors for the page, which is white in dark mode too. */
+.pdf-mark {
+  position: absolute;
+  border-radius: 2px;
+  outline: 3px solid rgba(255, 193, 7, 0.35);
+  background: rgba(255, 193, 7, 0.35);
+  pointer-events: none;
+  animation: pdf-mark 3s ease-in forwards;
+}
+
+@keyframes pdf-mark {
+  0%,
+  50% {
+    opacity: 1;
+  }
+  100% {
+    opacity: 0;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .pdf-mark {
+    animation-timing-function: step-end;
+  }
+}
+
+.pdf-problem {
+  flex: none;
+  margin: 0;
+  padding: 6px 12px;
+  border-bottom: 1px solid var(--border);
+  background: var(--on-disk);
+  color: var(--warn);
+  font-size: 12.5px;
+}
+
+/* Its controls go on a second row in a narrow preview. */
+.pdf-header {
+  flex-wrap: wrap;
+  row-gap: 4px;
+}
+
+.page-input {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  color: var(--text-muted);
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+.page-input input {
+  box-sizing: content-box;
+  min-width: 2ch;
+  height: 24px;
+  padding: 0 6px;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  background: var(--surface);
+  color: var(--text);
+  font: inherit;
+  text-align: right;
+}
+
 .divider {
   width: 6px;
   background: var(--border);

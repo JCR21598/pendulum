@@ -33,9 +33,7 @@ export async function runDiagnostics(platform: Platform, ctx: DiagnosticsContext
     });
     if (platform.diagnostics === "measure") {
       const { measureWorkload } = await import("./measure");
-      for (const [event, metrics] of await measureWorkload(ctx)) {
-        await platform.reportDiagnostics(event, metrics);
-      }
+      await measureWorkload(ctx, (event, metrics) => platform.reportDiagnostics(event, metrics));
     }
     await platform.reportDiagnostics("done", {});
   } catch (error) {

@@ -1,6 +1,6 @@
 // Generated from crates/pendulum-core by `npm run contract`. Do not edit by hand.
 
-export type Request = { "command": "workspace.open" } | { "command": "file.readText", "args": FileArgs } | { "command": "file.readPdf", "args": FileArgs } | { "command": "file.writeText", "args": TextFile } | { "command": "file.writeCopy", "args": CopyArgs } | { "command": "folder.list", "args": FileArgs } | { "command": "file.create", "args": FileArgs } | { "command": "folder.create", "args": FileArgs } | { "command": "entry.move", "args": MoveArgs } | { "command": "entry.trash", "args": FileArgs } | { "command": "entry.putBack", "args": IdArgs } | { "command": "recovery.list" } | { "command": "recovery.read", "args": IdArgs } | { "command": "recovery.write", "args": RecoveryWrite } | { "command": "recovery.discard", "args": IdArgs } | { "command": "project.choose" } | { "command": "project.recent" } | { "command": "project.openRecent", "args": ProjectArgs } | { "command": "project.claim" } | { "command": "project.forgetRecent", "args": ProjectArgs } | { "command": "project.updateSettings", "args": SettingsUpdate } | { "command": "project.setBuildTrust", "args": TrustArgs } | { "command": "project.watch", "args": TaskArgs } | { "command": "toolchain.detect", "args": TaskArgs } | { "command": "build.start", "args": BuildArgs } | { "command": "build.cancel", "args": TaskArgs } | { "command": "build.readPdf", "args": BuiltPdf } | { "command": "build.readLog", "args": LogArgs } | { "command": "app.close", "args": CloseArgs } | { "command": "diagnostics.report", "args": DiagnosticsReport } | { "command": "qa.reply", "args": QaReply };
+export type Request = { "command": "workspace.open" } | { "command": "file.readText", "args": FileArgs } | { "command": "file.readPdf", "args": FileArgs } | { "command": "file.writeText", "args": TextFile } | { "command": "file.writeCopy", "args": CopyArgs } | { "command": "folder.list", "args": FileArgs } | { "command": "file.create", "args": FileArgs } | { "command": "folder.create", "args": FileArgs } | { "command": "entry.move", "args": MoveArgs } | { "command": "entry.trash", "args": FileArgs } | { "command": "entry.putBack", "args": IdArgs } | { "command": "recovery.list" } | { "command": "recovery.read", "args": IdArgs } | { "command": "recovery.write", "args": RecoveryWrite } | { "command": "recovery.discard", "args": IdArgs } | { "command": "project.choose" } | { "command": "project.recent" } | { "command": "project.openRecent", "args": ProjectArgs } | { "command": "project.claim" } | { "command": "project.forgetRecent", "args": ProjectArgs } | { "command": "project.updateSettings", "args": SettingsUpdate } | { "command": "project.setBuildTrust", "args": TrustArgs } | { "command": "project.watch", "args": TaskArgs } | { "command": "toolchain.detect", "args": TaskArgs } | { "command": "build.start", "args": BuildArgs } | { "command": "build.cancel", "args": TaskArgs } | { "command": "build.readPdf", "args": BuiltPdf } | { "command": "synctex.forward", "args": ForwardArgs } | { "command": "synctex.reverse", "args": ReverseArgs } | { "command": "build.readLog", "args": LogArgs } | { "command": "app.close", "args": CloseArgs } | { "command": "diagnostics.report", "args": DiagnosticsReport } | { "command": "qa.reply", "args": QaReply };
 
 export type FileArgs = { 
 /**
@@ -76,6 +76,34 @@ log: number | null,
  */
 offset: number, };
 
+export type ForwardArgs = { 
+/**
+ * The build that made the PDF, as in [`BuiltPdf`].
+ */
+build: number, 
+/**
+ * The source file, project-relative.
+ */
+path: string, 
+/**
+ * 1-based.
+ */
+line: number, };
+
+export type ReverseArgs = { 
+/**
+ * The build that made the PDF, as in [`BuiltPdf`].
+ */
+build: number, 
+/**
+ * 1-based.
+ */
+page: number, 
+/**
+ * In points (1/72 inch) from the top left corner of the page.
+ */
+x: number, y: number, };
+
 export type BuiltPdf = { 
 /**
  * The build's number in this project. Later ones are higher.
@@ -98,7 +126,7 @@ event: string,
  */
 metrics: { [key in string]: number }, };
 
-export type Response = { "kind": "workspace", "data": WorkspaceInfo } | { "kind": "text", "data": TextFile } | { "kind": "written", "data": WrittenFile } | { "kind": "recovery", "data": Recovery } | { "kind": "folder", "data": FolderListing } | { "kind": "recentProjects", "data": Array<RecentProject> } | { "kind": "buildLog", "data": BuildLog } | { "kind": "cancelled" } | { "kind": "ack" };
+export type Response = { "kind": "workspace", "data": WorkspaceInfo } | { "kind": "text", "data": TextFile } | { "kind": "written", "data": WrittenFile } | { "kind": "recovery", "data": Recovery } | { "kind": "folder", "data": FolderListing } | { "kind": "recentProjects", "data": Array<RecentProject> } | { "kind": "buildLog", "data": BuildLog } | { "kind": "pdfPlace", "data": PdfPlace | null } | { "kind": "sourcePlace", "data": SourcePlace | null } | { "kind": "cancelled" } | { "kind": "ack" };
 
 export type WorkspaceInfo = { 
 /**
@@ -381,6 +409,26 @@ log: number, text: string,
  */
 next: number | null, };
 
+export type PdfPlace = { 
+/**
+ * 1-based.
+ */
+page: number, 
+/**
+ * The line of text, formula or the like that the source line made (the first one, if several).
+ */
+x: number, y: number, width: number, height: number, };
+
+export type SourcePlace = { 
+/**
+ * Project-relative and canonical, as `file.readText` names it.
+ */
+path: string, 
+/**
+ * 1-based. The file can have become shorter since the PDF was made.
+ */
+line: number, };
+
 export type ProjectChanges = { 
 /**
  * Project-relative paths of files and folders that were created, changed, moved or removed. For a
@@ -405,11 +453,11 @@ message: string, };
 
 export type ErrorCode = "invalidRequest" | "payloadTooLarge" | "pathRejected" | "notFound" | "fileTooLarge" | "changedOnDisk" | "alreadyExists" | "permissionDenied" | "invalidName" | "notText" | "notPdf" | "processRejected" | "processFailed" | "isolationUnavailable" | "sessionEnded" | "readOnly" | "forbidden" | "io";
 
-export type QaUiCommand = { "command": "state", "args": QaStateArgs } | { "command": "edit", "args": QaEditArgs } | { "command": "save", "args": QaSaveArgs } | { "command": "recover", "args": QaRecoverArgs } | { "command": "compile", "args": QaCompileArgs } | { "command": "cancelCompile" } | { "command": "reload" };
+export type QaUiCommand = { "command": "state", "args": QaStateArgs } | { "command": "edit", "args": QaEditArgs } | { "command": "save", "args": QaSaveArgs } | { "command": "recover", "args": QaRecoverArgs } | { "command": "compile", "args": QaCompileArgs } | { "command": "cancelCompile" } | { "command": "showInPdf", "args": QaLineArgs } | { "command": "showInSource", "args": QaPointArgs } | { "command": "preview", "args": QaPreviewArgs } | { "command": "reload" };
 
 export type QaStateArgs = { 
 /**
- * Include the full text of every open file.
+ * Include the full text of every open file, and what the page at the top of the preview shows.
  */
 text: boolean, };
 
@@ -439,14 +487,44 @@ export type QaRecoverArgs = {
  */
 id: string, action: QaRecoverAction, };
 
+export type QaLineArgs = { 
+/**
+ * A project-relative path, as for `file.readText`.
+ */
+path: string, 
+/**
+ * 1-based line number.
+ */
+line: number, };
+
+export type QaPointArgs = { 
+/**
+ * 1-based.
+ */
+page: number, 
+/**
+ * In points (1/72 inch) from the top left corner of the page.
+ */
+x: number, y: number, };
+
+export type QaPreviewArgs = { 
+/**
+ * The page to put at the top, 1-based; `null` stays where it is.
+ */
+page: number | null, 
+/**
+ * The scale, where 1 is one CSS pixel per point; `null` leaves it, and 0 fits the page's width.
+ */
+zoom: number | null, };
+
 export type QaRecoverAction = "restore" | "keepBoth" | "discard";
 
 export type QaReply = { id: number, state: QaState | null, error: CoreError | null, };
 
 export type QaState = { 
 /**
- * The workspace has loaded: the source is in the editor and the PDF has settled (its first
- * page is on screen, or it is missing or failed).
+ * The workspace has loaded: the source is in the editor and the PDF has settled (the pages in view
+ * are drawn, or it is missing or failed).
  */
 ready: boolean, 
 /**
@@ -460,7 +538,11 @@ error: string | null,
 /**
  * The file shown in the editor.
  */
-activeFile: string | null, openFiles: Array<QaOpenFile>, 
+activeFile: string | null, 
+/**
+ * The 1-based line the cursor is on in that file.
+ */
+activeLine: number | null, openFiles: Array<QaOpenFile>, 
 /**
  * Some open file has changes that are not saved.
  */
@@ -498,8 +580,9 @@ export type QaToolchainStatus = "checking" | "checked" | "failed";
 
 export type QaCompileArgs = { 
 /**
- * Answer once this build has ended and its PDF is on screen. `compile` and `diagnostics` in the
- * state are then about this build, also when another one has taken its place.
+ * Answer once this build has ended and the pages of its PDF that are in view are drawn. `compile` and
+ * `diagnostics` in the state are then about this build, also when another one has taken its place. If
+ * that one's PDF is shown before this one's could be, `compile` is `superseded`.
  */
 wait: boolean, };
 
@@ -515,7 +598,15 @@ export type QaDiagnostic = { severity: QaSeverity, message: string, file: string
 
 export type QaSeverity = "error" | "warning" | "info";
 
-export type QaPdf = { status: QaPdfStatus, 
+export type QaPdf = { 
+/**
+ * About the PDF that should be on screen now. After an error the one before it can still be there.
+ */
+status: QaPdfStatus, 
+/**
+ * The number of the build that made the PDF on screen; `null` without one, or if it came with the project.
+ */
+build: number | null, 
 /**
  * The PDF, relative to the build output folder.
  */
@@ -529,11 +620,35 @@ pages: number,
  */
 currentPage: number, 
 /**
+ * The preview's scale, where 1 is one CSS pixel per point; 0 until the PDF is open.
+ */
+zoom: number, 
+/**
+ * The place in the PDF that was shown last for a source line.
+ */
+mark: QaMark | null, 
+/**
+ * What the page at the top shows, when the state was asked for with `text`.
+ */
+shown: QaShownPage | null, 
+/**
  * Why the PDF is missing or could not be shown.
  */
 message: string | null, };
 
 export type QaPdfStatus = "loading" | "ready" | "missing" | "error";
+
+export type QaMark = { page: number, x: number, y: number, width: number, height: number, 
+/**
+ * It is in the part of the PDF that is on screen, at least partly.
+ */
+inView: boolean, };
+
+export type QaShownPage = { text: string, 
+/**
+ * The share of its pixels, as drawn, that aren't white; 0 while it isn't drawn.
+ */
+ink: number, };
 
 export type QaWindow = { 
 /**

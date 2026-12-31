@@ -2,7 +2,7 @@
 // asks the bridge to drain it; each command runs against the workspace and is answered with a
 // `qa.reply` request carrying the same id. Loaded only in QA builds started in QA mode.
 import { isErrorCode, type Platform, PlatformError, type QaRecoverAction, type QaState, type QaUiCommand } from "../platform";
-import type { CoreError, QaReply } from "../platform/bindings";
+import type { CoreError, QaPointArgs, QaPreviewArgs, QaReply } from "../platform/bindings";
 
 /** What QA commands act on: the workspace, in the app. */
 export interface QaTarget {
@@ -13,10 +13,16 @@ export interface QaTarget {
   save(path: string | null): Promise<void>;
   /** Settle one thing an interrupted session left behind. */
   recover(id: string, action: QaRecoverAction): Promise<void>;
-  /** Compile the project. With `wait`, resolves once that build has ended, to a state that tells how it went. */
+  /** Compile the project. With `wait`, resolves once that build has ended and its PDF is drawn, to a state that tells how it went. */
   compile(wait: boolean): Promise<QaState>;
   /** Stop the build under way. */
   cancelCompile(): void;
+  /** Open a file with the cursor on a 1-based line, and show that in the PDF. Resolves to a state in which it is in view. */
+  showInPdf(path: string, line: number): Promise<QaState>;
+  /** Put the cursor on the source of what is at a place in the PDF, in points from the page's top left corner. Resolves to a state in which it is there. */
+  showInSource(point: QaPointArgs): Promise<QaState>;
+  /** Turn to a page of the preview, and zoom it. Resolves to the state once that is drawn. */
+  preview(view: QaPreviewArgs): Promise<QaState>;
   /** Load the workspace again and wait until it is ready. */
   reload(): Promise<void>;
 }
@@ -54,6 +60,12 @@ export async function runQaCommand(target: QaTarget, command: QaUiCommand): Prom
     case "cancelCompile":
       target.cancelCompile();
       return target.state(false);
+    case "showInPdf":
+      return target.showInPdf(command.args.path, command.args.line);
+    case "showInSource":
+      return target.showInSource(command.args);
+    case "preview":
+      return target.preview(command.args);
     case "reload":
       await target.reload();
       return target.state(false);

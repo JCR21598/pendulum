@@ -166,6 +166,21 @@ describe("Tauri platform adapter", () => {
     ]);
   });
 
+  it("finds places in a PDF and its sources, or none", async () => {
+    const place = { page: 2, x: 72, y: 100.5, width: 300, height: 12 };
+    const { invoke, calls } = fakeInvoke((request) => {
+      if (request.command === "synctex.forward") return { kind: "pdfPlace", data: place };
+      return { kind: "sourcePlace", data: null };
+    });
+    const project = createTauriPlatform(invoke, "off").project(7);
+    await expect(project.findInPdf(3, "chapters/capítulo 1.tex", 12)).resolves.toEqual(place);
+    await expect(project.findInSource(3, 2, 72, 100.5)).resolves.toBeNull();
+    expect(calls.map(([, args]) => args)).toEqual([
+      { session: 7, request: { command: "synctex.forward", args: { build: 3, path: "chapters/capítulo 1.tex", line: 12 } } },
+      { session: 7, request: { command: "synctex.reverse", args: { build: 3, page: 2, x: 72, y: 100.5 } } },
+    ]);
+  });
+
   it("answers QA commands only in QA mode", async () => {
     const reply = { id: 3, state: null, error: { code: "notFound" as const, message: "x.tex does not exist" } };
     const { invoke, calls } = fakeInvoke(() => ({ kind: "ack" }));

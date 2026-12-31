@@ -67,6 +67,9 @@ pub struct FakeScenario {
     /// Make the PDF and its SyncTeX data out of the main file's text, so a test can tell what was built.
     #[serde(default)]
     pub pdf_from_main: bool,
+    /// Typeset the document instead: see [`crate::typeset`].
+    #[serde(default)]
+    pub typesets: bool,
     /// Fail while this file is in the output folder, blaming the `.aux` file in there.
     #[serde(default)]
     pub fails_with: Option<String>,

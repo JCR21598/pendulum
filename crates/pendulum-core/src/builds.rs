@@ -211,6 +211,17 @@ impl ProjectBuilds {
         read_pdf(&scope, &note.pdf, MAX_PDF_BYTES)
     }
 
+    /// The file that says which source lines made what in the PDF of build number `build`, for [`crate::synctex::SyncTex::read`].
+    pub fn synctex(&self, build: u32) -> Result<Vec<u8>, CoreError> {
+        let gone = || CoreError::new(ErrorCode::NotFound, "that build's PDF was replaced by a newer one");
+        let note = self.note(build).ok_or_else(gone)?;
+        let name = note.synctex.ok_or_else(|| {
+            CoreError::new(ErrorCode::NotFound, "this PDF has no SyncTeX data: the document turns it off")
+        })?;
+        let scope = Scope::new(self.result(build)).map_err(|_| gone())?;
+        read_bytes(&scope, &name, MAX_PDF_BYTES)
+    }
+
     fn log(&self, number: u32) -> PathBuf {
         self.dir.join(format!("log-{number}.txt"))
     }
